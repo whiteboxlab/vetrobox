@@ -217,6 +217,210 @@ export interface PackBackground {
 }
 
 export type PetMood = "idle" | "focus" | "remind" | "sleep" | "pout";
+export type PetBubbleKind = "chat" | "remind" | "pout" | "alert" | "digest";
+
+export type ModuleKind = "headless" | "bundle" | "local_app";
+export type ModuleSource = "local_link" | "zip" | "registry";
+export type ModuleNotifyLevel = "bento" | "queue" | "pet";
+export type ModuleCategory = "ops" | "dev" | "personal" | string;
+
+export interface ModuleNavConfig {
+  enabled: boolean;
+  label?: string | null;
+  order?: number | null;
+}
+
+export interface ModulePulseConfig {
+  default_pinned?: boolean;
+  label?: string | null;
+}
+
+export interface ModuleSurfaceConfig {
+  type?: "bundle" | "local_app" | null;
+  entry?: string | null;
+  url?: string | null;
+  health_url?: string | null;
+  transparent?: boolean;
+  start_hint?: string | null;
+  mode?: "bridged" | "framed" | "auto" | null;
+}
+
+export interface ModulePermissions {
+  signals?: boolean;
+  pulse?: boolean;
+  items_write?: boolean;
+  pet_bubble?: boolean;
+  network?: string[];
+}
+
+export interface ModuleAiCommandParam {
+  name: string;
+  required?: boolean;
+  description?: string | null;
+}
+
+export interface ModuleAiCommand {
+  name: string;
+  summary: string;
+  transport?: "http" | "host_action" | "local_exec";
+  params?: ModuleAiCommandParam[];
+}
+
+export interface ModuleManifest {
+  schema_version: number;
+  id: string;
+  name: string;
+  short_label?: string | null;
+  version: string;
+  description?: string | null;
+  category?: ModuleCategory | null;
+  icon?: string | null;
+  kind?: ModuleKind;
+  nav?: ModuleNavConfig | null;
+  pulse?: ModulePulseConfig | null;
+  surface?: ModuleSurfaceConfig | null;
+  permissions?: ModulePermissions | null;
+  ai_commands?: ModuleAiCommand[];
+}
+
+export interface ModuleRecord {
+  id: string;
+  source: ModuleSource;
+  manifest_path?: string | null;
+  manifest: ModuleManifest;
+  enabled: boolean;
+  nav_order: number;
+  notify_level: ModuleNotifyLevel;
+  granted_perms?: ModulePermissions | null;
+  installed_at: number;
+  updated_at: number;
+}
+
+export type PulseStatus = "ok" | "warn" | "critical" | "idle";
+export type DeltaTone = "ok" | "warn" | "critical" | "neutral";
+
+export interface PulseWidget {
+  module_id: string;
+  label: string;
+  value: string;
+  delta?: string | null;
+  delta_tone?: DeltaTone | null;
+  status: PulseStatus;
+  footer_text?: string | null;
+  pending_count?: number;
+  target_route?: string | null;
+  ttl_sec?: number | null;
+  updated_at: number;
+}
+
+export interface UpsertPulseWidgetInput {
+  module_id: string;
+  label: string;
+  value: string;
+  delta?: string | null;
+  delta_tone?: DeltaTone | null;
+  status: PulseStatus;
+  footer_text?: string | null;
+  pending_count?: number;
+  target_route?: string | null;
+  ttl_sec?: number | null;
+}
+
+export type SignalKind = "milestone" | "window" | "decision" | "incident";
+export type SignalSeverity = "info" | "warn" | "critical";
+export type SignalRouteHint = "bento_only" | "queue" | "pet";
+export type SignalStatus = "unread" | "acked" | "resolved" | "expired";
+export type SignalActionType =
+  | "open_url"
+  | "promote_to_item"
+  | "snooze"
+  | "dismiss"
+  | "enqueue"
+  | "navigate_module"
+  | "webhook";
+
+export interface SignalAction {
+  id: string;
+  label: string;
+  style?: "primary" | "subtle" | "ghost" | "danger";
+  type: SignalActionType;
+  target?: string | null;
+  minutes?: number | null;
+  payload?: Record<string, unknown> | null;
+}
+
+export interface SignalMetric {
+  value: string;
+  delta?: string | null;
+  tone?: DeltaTone | null;
+}
+
+export interface SignalRecord {
+  id: string;
+  module_id: string;
+  module_label?: string | null;
+  dedup_key?: string | null;
+  hit_count: number;
+  kind: SignalKind;
+  severity: SignalSeverity;
+  route_hint: SignalRouteHint;
+  title: string;
+  summary?: string | null;
+  metric?: SignalMetric | null;
+  actions: SignalAction[];
+  linked_item_id?: string | null;
+  status: SignalStatus;
+  snoozed_until?: number | null;
+  expires_at?: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface PushSignalInput {
+  module_id: string;
+  module_label?: string | null;
+  dedup_key?: string | null;
+  kind: SignalKind;
+  severity: SignalSeverity;
+  route_hint: SignalRouteHint;
+  title: string;
+  summary?: string | null;
+  metric?: SignalMetric | null;
+  actions?: SignalAction[];
+  expires_at?: number | null;
+}
+
+export interface SignalActResult {
+  signal: SignalRecord;
+  promoted_item?: Item | null;
+  navigate_module_id?: string | null;
+  navigate_route?: string | null;
+  opened_url?: string | null;
+  outbox_seq?: number | null;
+  message?: string | null;
+}
+
+export interface SkillSyncReport {
+  modules_hash: string;
+  synced_clients: string[];
+  skipped_clients: string[];
+  warnings: string[];
+}
+
+export interface ModuleHealthProbe {
+  module_id: string;
+  reachable: boolean;
+  status_code?: number | null;
+  latency_ms?: number | null;
+  error?: string | null;
+  checked_at: number;
+}
+
+export interface SendTestSignalResult {
+  module: ModuleRecord;
+  widget: PulseWidget;
+  signal: SignalRecord;
+}
 
 export interface PetPack {
   id: string;
@@ -256,6 +460,9 @@ export interface BootstrapPayload {
   analytics: AnalyticsReport;
   packs_dir: string;
   data_dir: string;
+  modules: ModuleRecord[];
+  pulse_widgets: PulseWidget[];
+  signals: SignalRecord[];
 }
 
 export interface CreateItemInput {
@@ -361,4 +568,4 @@ export interface DemoSeedResult {
   cleared_previous: number;
 }
 
-export type ActiveTab = "timetable" | "daily" | "analytics" | "audit" | "studio";
+export type ActiveTab = "timetable" | "plan" | "analytics" | "studio";

@@ -119,4 +119,74 @@ CREATE TABLE IF NOT EXISTS reminder_dispatches (
     key TEXT PRIMARY KEY,
     dispatched_at INTEGER NOT NULL
 );
+
+-- VetroBox 2.0 Host Platform: linked/installed sub-workbenches, unified Pulse tiles, signals & action outbox
+CREATE TABLE IF NOT EXISTS modules (
+    id TEXT PRIMARY KEY,
+    source TEXT NOT NULL CHECK (source IN ('local_link','zip','registry')),
+    manifest_path TEXT,
+    manifest_json TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    nav_order INTEGER NOT NULL DEFAULT 100,
+    notify_level TEXT NOT NULL DEFAULT 'pet' CHECK (notify_level IN ('bento','queue','pet')),
+    granted_perms_json TEXT NOT NULL DEFAULT '{}',
+    installed_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS module_widgets (
+    module_id TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    value TEXT NOT NULL,
+    delta TEXT,
+    delta_tone TEXT CHECK (delta_tone IS NULL OR delta_tone IN ('neutral','ok','warn','critical')),
+    status TEXT NOT NULL DEFAULT 'ok' CHECK (status IN ('ok','warn','critical','idle')),
+    footer_text TEXT,
+    pending_count INTEGER NOT NULL DEFAULT 0,
+    target_route TEXT,
+    ttl_sec INTEGER,
+    updated_at INTEGER NOT NULL,
+    CONSTRAINT fk_widget_module FOREIGN KEY (module_id) REFERENCES modules(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS signals (
+    id TEXT PRIMARY KEY,
+    module_id TEXT NOT NULL,
+    module_label TEXT,
+    dedup_key TEXT,
+    hit_count INTEGER NOT NULL DEFAULT 1,
+    kind TEXT NOT NULL DEFAULT 'decision' CHECK (kind IN ('milestone','window','decision','incident')),
+    severity TEXT NOT NULL DEFAULT 'info' CHECK (severity IN ('info','warn','critical')),
+    route_hint TEXT NOT NULL DEFAULT 'queue' CHECK (route_hint IN ('bento_only','queue','pet')),
+    title TEXT NOT NULL,
+    summary TEXT,
+    metric_json TEXT,
+    actions_json TEXT NOT NULL DEFAULT '[]',
+    linked_item_id TEXT,
+    status TEXT NOT NULL DEFAULT 'unread' CHECK (status IN ('unread','acked','resolved','expired')),
+    snoozed_until INTEGER,
+    expires_at INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    CONSTRAINT fk_signal_module FOREIGN KEY (module_id) REFERENCES modules(id) ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_signals_active_dedup
+    ON signals(module_id, dedup_key)
+    WHERE dedup_key IS NOT NULL AND status IN ('unread', 'acked');
+CREATE INDEX IF NOT EXISTS idx_signals_status_updated ON signals(status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_signals_module ON signals(module_id, status);
+
+CREATE TABLE IF NOT EXISTS module_actions_outbox (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    module_id TEXT NOT NULL,
+    signal_id TEXT,
+    action_id TEXT NOT NULL,
+    payload_json TEXT,
+    created_at INTEGER NOT NULL,
+    consumed_at INTEGER,
+    CONSTRAINT fk_outbox_module FOREIGN KEY (module_id) REFERENCES modules(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_outbox_module_seq ON module_actions_outbox(module_id, seq);
 "#;

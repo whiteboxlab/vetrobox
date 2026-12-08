@@ -3,14 +3,20 @@ import { api, isTauri } from "./lib/api";
 import { DEFAULT_PRISM_PACK } from "./lib/demoSeed";
 import { syncLiquidGlassFilters } from "./lib/liquidGlass";
 import { formatOverdueAgo, getCharacterVoice } from "./lib/petDialogue";
-import type { BootstrapPayload, PetMood, PetPack, ReminderPayload } from "./lib/types";
+import { isNightSleepHour, PetSignalRouter } from "./lib/signalRouter";
+import type {
+  BootstrapPayload,
+  PetMood,
+  PetPack,
+  ReminderPayload,
+  SignalRecord,
+} from "./lib/types";
 import { PetMedia } from "./components/PetMedia";
-import { PetSpeechBubble, type PetBubbleState } from "./components/PetSpeechBubble";
-
-function isNightSleepHour(): boolean {
-  const h = new Date().getHours();
-  return h >= 1 && h < 6;
-}
+import {
+  PetSpeechBubble,
+  type PetBubbleState,
+  type PetDigestEntry,
+} from "./components/PetSpeechBubble";
 
 const DRAG_THRESHOLD_PX = 5;
 const EXPAND_COOLDOWN_MS = 400;
@@ -46,12 +52,21 @@ export default function PetApp() {
   const packRef = useRef<PetPack>(DEFAULT_PRISM_PACK);
   packRef.current = pack;
   const bootRef = useRef<BootstrapPayload | null>(null);
+  const bubbleStateRef = useRef<PetBubbleState | null>(null);
+  bubbleStateRef.current = bubble;
   const dirtyRef = useRef(false);
   const lastExpandAtRef = useRef(0);
   const soothedUntilRef = useRef(0);
+  const showcaseActiveRef = useRef(false);
   const pokeTimesRef = useRef<number[]>([]);
   const pokeIndexRef = useRef(0);
   const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  // Pure 4-gate signal router + burst timer + recent signal cache
+  const signalRouterRef = useRef(new PetSignalRouter());
+  const burstTimerRef = useRef<number | null>(null);
+  const recentSignalsRef = useRef<Map<string, SignalRecord>>(new Map());
+
   const lastSampleRef = useRef<{
     x: number;
     y: number;
@@ -132,6 +147,158 @@ export default function PetApp() {
     }, 430);
   }, []);
 
+  const flushBurstSignals = useCallback(() => {
+    burstTimerRef.current = null;
+    const cur = bubbleStateRef.current;
+    const decision = signalRouterRef.current.flushBurst({
+      petVisible: petVisibleRef.current,
+      focusActive: Boolean(bootRef.current?.active_focus),
+      showcaseActive: showcaseActiveRef.current,
+      activeBubbleKind: cur?.kind ?? null,
+    });
+    if (decision.action === "none") return;
+
+    const voice = getCharacterVoice(packRef.current.id);
+    triggerBounce();
+
+    if (decision.action === "show_single") {
+      const sig = decision.signal;
+      const modLabel = sig.module_label || sig.module_id;
+      const primaryAct = sig.actions[0];
+      const secondaryAct = sig.actions[1];
+      if (sig.kind === "milestone" || sig.severity === "info") {
+        presentBubble(
+          {
+            kind: "chat",
+            message: voice.celebrateLead(modLabel),
+            title: sig.title,
+            moduleId: sig.module_id,
+            moduleLabel: modLabel,
+            signalId: sig.id,
+            dedupKey: decision.dedupKey,
+            tone: "ok",
+            metricValue: sig.metric?.value,
+            metricDelta: sig.metric?.delta ?? undefined,
+            autoHideMs: 5800,
+          },
+          "idle",
+        );
+      } else {
+        presentBubble(
+          {
+            kind: "remind",
+            title: sig.title,
+            subtitle: sig.summary || voice.signalRemindLead(modLabel),
+            message: voice.signalRemindLead(modLabel),
+            signalId: sig.id,
+            dedupKey: decision.dedupKey,
+            moduleId: sig.module_id,
+            moduleLabel: modLabel,
+            tone: "warn",
+            hitCount: sig.hit_count,
+            primaryLabel: primaryAct?.label || "去处理",
+            secondaryLabel: secondaryAct?.label || "15m",
+            autoHideMs: 14000,
+          },
+          "remind",
+        );
+      }
+      return;
+    }
+
+    const digestItems: PetDigestEntry[] = decision.signals.map((s) => ({
+      id: s.id,
+      moduleLabel: s.module_label || s.module_id,
+      title: s.title,
+      severity: s.severity,
+    }));
+    presentBubble(
+      {
+        kind: "digest",
+        message: voice.digestLead(digestItems.length),
+        digestItems,
+        autoHideMs: 10500,
+      },
+      "remind",
+    );
+  }, [presentBubble, triggerBounce]);
+
+  /**
+   * 4-Gate Signal Router for Desktop Pet (delegated to pure testable PetSignalRouter).
+   */
+  const routeIncomingSignal = useCallback(
+    (sig: SignalRecord) => {
+      if (!sig) return;
+      recentSignalsRef.current.set(sig.id, sig);
+      if (!petVisibleRef.current) {
+        dirtyRef.current = true;
+        return;
+      }
+
+      const mod = bootRef.current?.modules?.find((m) => m.id === sig.module_id);
+      const cur = bubbleStateRef.current;
+      const decision = signalRouterRef.current.evaluateIncoming(sig, {
+        petVisible: petVisibleRef.current,
+        focusActive: Boolean(bootRef.current?.active_focus),
+        showcaseActive: showcaseActiveRef.current,
+        moduleNotifyLevel: mod?.notify_level ?? "pet",
+        activeBubbleKind: cur?.kind ?? null,
+        activeAlertModuleId: cur?.moduleId ?? null,
+        activeAlertSignalId: cur?.signalId ?? null,
+        activeAlertTitle: cur?.title ?? null,
+      });
+
+      if (decision.action === "drop") return;
+
+      if (decision.action === "update_active_alert") {
+        setBubble((prev) =>
+          prev
+            ? {
+                ...prev,
+                hitCount: sig.hit_count,
+                subtitle: sig.summary || prev.subtitle,
+                metricValue: sig.metric?.value || prev.metricValue,
+              }
+            : prev,
+        );
+        return;
+      }
+
+      if (decision.action === "show_alert") {
+        const modLabel = sig.module_label || mod?.manifest.name || sig.module_id;
+        const voice = getCharacterVoice(packRef.current.id);
+        const primaryAct = sig.actions[0];
+        triggerBounce();
+        presentBubble(
+          {
+            kind: "alert",
+            title: sig.title,
+            subtitle: sig.summary || undefined,
+            message: voice.alertLead(modLabel),
+            signalId: sig.id,
+            dedupKey: decision.dedupKey,
+            moduleId: sig.module_id,
+            moduleLabel: modLabel,
+            tone: "critical",
+            metricValue: sig.metric?.value,
+            metricDelta: sig.metric?.delta ?? undefined,
+            hitCount: sig.hit_count,
+            primaryLabel: primaryAct?.label || "立即排查",
+            secondaryLabel: "静音 30m",
+            autoHideMs: undefined, // sticky until user acts, mutes, or closes
+          },
+          "remind",
+        );
+        return;
+      }
+
+      if (decision.action === "enqueue_burst" && burstTimerRef.current === null) {
+        burstTimerRef.current = window.setTimeout(flushBurstSignals, decision.waitMs);
+      }
+    },
+    [flushBurstSignals, presentBubble, triggerBounce],
+  );
+
   const surfaceOverduePoutIfAny = useCallback(
     (boot: BootstrapPayload, activePack: PetPack, forceAnnounce = false) => {
       if (Date.now() < soothedUntilRef.current) return false;
@@ -193,7 +360,7 @@ export default function PetApp() {
           setBaseMood("idle");
         }
 
-        // Browser preview query hooks (`?mood=remind|pout|chat`) for instant visual inspection
+        // Browser preview query hooks (`?mood=remind|pout|chat|alert|digest`) for instant visual inspection
         if (!isTauri()) {
           const params = new URLSearchParams(window.location.search);
           const qMood = params.get("mood");
@@ -202,7 +369,7 @@ export default function PetApp() {
             presentBubble(
               {
                 kind: "remind",
-                title: "Webhook 异步队列代码复核",
+                title: "复核 Webhook 异步队列",
                 subtitle: "15 分钟后开始 · 包含 3 个检查步骤",
                 message: voice.remindLead,
                 itemId: boot.items[0]?.id ?? "demo-1",
@@ -223,6 +390,37 @@ export default function PetApp() {
               },
               "pout",
             );
+          } else if (qMood === "alert") {
+            presentBubble(
+              {
+                kind: "alert",
+                title: "Webhook 回调失败率飙升",
+                subtitle: "最近 5 分钟 47 次请求返回 502",
+                message: voice.alertLead("应用监控"),
+                signalId: "preview-alert-1",
+                moduleId: "service-monitor",
+                moduleLabel: "应用监控",
+                tone: "critical",
+                metricValue: "18.4%",
+                hitCount: 47,
+                primaryLabel: "立即排查",
+                secondaryLabel: "静音 30m",
+              },
+              "remind",
+            );
+          } else if (qMood === "digest") {
+            presentBubble(
+              {
+                kind: "digest",
+                message: voice.digestLead(3),
+                digestItems: [
+                  { id: "d1", moduleLabel: "内容运营", title: "20:00 终稿待确认", severity: "warn" },
+                  { id: "d2", moduleLabel: "应用监控", title: "服务状态已恢复正常", severity: "info" },
+                  { id: "d3", moduleLabel: "Claude", title: "续费个人域名核对清单", severity: "warn" },
+                ],
+              },
+              "remind",
+            );
           } else if (qMood === "chat") {
             presentBubble({ kind: "chat", message: voice.pokes[0] }, "idle");
           }
@@ -242,9 +440,17 @@ export default function PetApp() {
     const onVis = () => setDocHidden(document.hidden);
     document.addEventListener("visibilitychange", onVis);
 
+    const onPreviewSignal = (ev: Event) => {
+      const detail = (ev as CustomEvent<SignalRecord>).detail;
+      if (detail) routeIncomingSignal(detail);
+    };
+    window.addEventListener("vetrobox:preview-signal", onPreviewSignal);
+
     if (!isTauri()) {
       return () => {
         document.removeEventListener("visibilitychange", onVis);
+        window.removeEventListener("vetrobox:preview-signal", onPreviewSignal);
+        if (burstTimerRef.current !== null) window.clearTimeout(burstTimerRef.current);
       };
     }
 
@@ -275,6 +481,18 @@ export default function PetApp() {
         }),
       );
       unsubs.push(
+        await listen<boolean>("vetrobox://showcase-changed", (ev) => {
+          showcaseActiveRef.current = Boolean(ev.payload);
+        }),
+      );
+      unsubs.push(
+        await listen<SignalRecord>("vetrobox://signal-arrived", (ev) => {
+          if (ev.payload) {
+            routeIncomingSignal(ev.payload);
+          }
+        }),
+      );
+      unsubs.push(
         await listen<{ actor?: string; message?: string }>("vetrobox://db-changed", (ev) => {
           if (!petVisibleRef.current) {
             dirtyRef.current = true;
@@ -283,6 +501,11 @@ export default function PetApp() {
           void syncPack(false);
           const msg = ev.payload?.message?.trim();
           if (msg) {
+            const isShielded =
+              Boolean(bootRef.current?.active_focus) ||
+              isNightSleepHour() ||
+              showcaseActiveRef.current;
+            if (isShielded || bubbleStateRef.current?.kind === "alert") return;
             // Skipping an item triggers a quick tsundere pout!
             if (msg.includes("跳过")) {
               const titleMatch = msg.match(/「(.+?)」/);
@@ -303,7 +526,16 @@ export default function PetApp() {
       );
       unsubs.push(
         await listen<{ message: string }>("vetrobox://pet-bubble", (ev) => {
-          if (petVisibleRef.current && ev.payload?.message) {
+          const isShielded =
+            Boolean(bootRef.current?.active_focus) ||
+            isNightSleepHour() ||
+            showcaseActiveRef.current;
+          if (
+            petVisibleRef.current &&
+            !isShielded &&
+            bubbleStateRef.current?.kind !== "alert" &&
+            ev.payload?.message
+          ) {
             presentBubble({ kind: "chat", message: ev.payload.message, autoHideMs: 5600 });
           }
         }),
@@ -314,6 +546,7 @@ export default function PetApp() {
             dirtyRef.current = true;
             return;
           }
+          if (bubbleStateRef.current?.kind === "alert") return;
           const payload = ev.payload;
           const voice = getCharacterVoice(packRef.current.id);
           triggerBounce();
@@ -368,12 +601,21 @@ export default function PetApp() {
     return () => {
       alive = false;
       document.removeEventListener("visibilitychange", onVis);
+      window.removeEventListener("vetrobox:preview-signal", onPreviewSignal);
       clearBubbleTimer();
       if (bounceTimer.current) window.clearTimeout(bounceTimer.current);
+      if (burstTimerRef.current !== null) window.clearTimeout(burstTimerRef.current);
       dragCleanupRef.current?.();
       unsubs.forEach((f) => f());
     };
-  }, [syncPack, presentBubble, dismissBubble, triggerBounce, clearBubbleTimer]);
+  }, [
+    syncPack,
+    presentBubble,
+    dismissBubble,
+    triggerBounce,
+    clearBubbleTimer,
+    routeIncomingSignal,
+  ]);
 
   const setPass = useCallback((ignore: boolean) => {
     if (!isTauri() || lastPassthrough.current === ignore) return;
@@ -413,7 +655,14 @@ export default function PetApp() {
     const inRect = (el: HTMLElement | null) => {
       if (!el) return false;
       const r = el.getBoundingClientRect();
-      return r.width > 0 && r.height > 0 && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+      return (
+        r.width > 0 &&
+        r.height > 0 &&
+        x >= r.left &&
+        x <= r.right &&
+        y >= r.top &&
+        y <= r.bottom
+      );
     };
     if (inRect(bubbleRef.current)) return true;
 
@@ -535,16 +784,95 @@ export default function PetApp() {
     };
   }, [isActive, videoSrc, pointHitsOpaque, setPass]);
 
-  const handleExpand = useCallback(async (itemId?: string) => {
-    const now = performance.now();
-    if (now - lastExpandAtRef.current < EXPAND_COOLDOWN_MS) return;
-    lastExpandAtRef.current = now;
-    if (isTauri()) {
-      await api.expandFromPet(itemId);
-    } else {
-      window.location.href = "/index.html";
-    }
-  }, []);
+  const handleExpand = useCallback(
+    async (itemId?: string, moduleNav?: { moduleId: string; route?: string | null; signalId?: string }) => {
+      const now = performance.now();
+      if (now - lastExpandAtRef.current < EXPAND_COOLDOWN_MS) return;
+      lastExpandAtRef.current = now;
+      if (isTauri()) {
+        await api.expandFromPet(itemId);
+        if (moduleNav?.moduleId && !itemId) {
+          import("@tauri-apps/api/event")
+            .then(({ emit }) => emit("vetrobox://focus-module", moduleNav))
+            .catch(() => {});
+        }
+      } else {
+        const q = new URLSearchParams();
+        if (itemId) q.set("open", itemId);
+        if (moduleNav?.moduleId && !itemId) {
+          q.set("module", moduleNav.moduleId);
+          if (moduleNav.route) q.set("route", moduleNav.route);
+        }
+        const qs = q.toString();
+        window.location.href = qs ? `/index.html?${qs}` : "/index.html";
+      }
+    },
+    [],
+  );
+
+  const handleSignalPrimary = useCallback(
+    async (b: PetBubbleState) => {
+      if (!b.signalId) {
+        await handleExpand(
+          b.itemId,
+          b.moduleId ? { moduleId: b.moduleId, signalId: b.signalId } : undefined,
+        );
+        return;
+      }
+      const sig =
+        recentSignalsRef.current.get(b.signalId) ??
+        bootRef.current?.signals?.find((s) => s.id === b.signalId);
+      const act = sig?.actions?.[0];
+      let targetItemId = b.itemId;
+      let moduleNav: { moduleId: string; route?: string | null; signalId?: string } | undefined =
+        b.moduleId ? { moduleId: b.moduleId, signalId: b.signalId } : undefined;
+      try {
+        if (act) {
+          const res = await api.actSignal(b.signalId, act.type, act.id, act.payload ?? null);
+          if (res.promoted_item?.id) {
+            targetItemId = res.promoted_item.id;
+          }
+          if (res.navigate_module_id) {
+            moduleNav = {
+              moduleId: res.navigate_module_id,
+              route: res.navigate_route ?? act.target ?? null,
+              signalId: b.signalId,
+            };
+          }
+        }
+      } catch {
+        // fallback to opening main window
+      }
+      dismissBubble();
+      await handleExpand(targetItemId, moduleNav);
+    },
+    [dismissBubble, handleExpand],
+  );
+
+  const handleSignalMute = useCallback(
+    async (b: PetBubbleState, minutes: number) => {
+      const key =
+        b.dedupKey || `${b.moduleId || "global"}:${b.signalId || b.title || "alert"}`;
+      signalRouterRef.current.muteKey(key, minutes, Date.now());
+      if (b.signalId) {
+        try {
+          await api.actSignal(b.signalId, "snooze", null, { minutes });
+        } catch {
+          // still mute locally even if preview/store lacks signal id
+        }
+      }
+      triggerBounce();
+      presentBubble(
+        {
+          kind: "chat",
+          message: `已静音 ${minutes} 分钟，期间不会再打扰你。`,
+          autoHideMs: 3600,
+        },
+        "idle",
+      );
+    },
+    [presentBubble, triggerBounce],
+  );
 
   const handleBubbleComplete = useCallback(
     async (itemId: string) => {
@@ -552,10 +880,17 @@ export default function PetApp() {
         await api.completeItem(itemId);
         soothedUntilRef.current = Date.now() + 60_000;
         triggerBounce();
-        presentBubble({ kind: "chat", message: "已标记完成，继续保持节奏~", autoHideMs: 3600 }, "idle");
+        presentBubble(
+          { kind: "chat", message: "已标记完成，继续保持节奏~", autoHideMs: 3600 },
+          "idle",
+        );
         void syncPack(false);
       } catch {
-        presentBubble({ kind: "chat", message: "标记完成失败，请点我进主界面处理", autoHideMs: 4200 });
+        presentBubble({
+          kind: "chat",
+          message: "标记完成失败，请点我进主界面处理",
+          autoHideMs: 4200,
+        });
       }
     },
     [presentBubble, syncPack, triggerBounce],
@@ -580,12 +915,20 @@ export default function PetApp() {
         soothedUntilRef.current = Date.now() + minutes * 60_000;
         triggerBounce();
         presentBubble(
-          { kind: "chat", message: `好吧，帮你往后延 ${minutes} 分钟，到时候再叫你~`, autoHideMs: 4000 },
+          {
+            kind: "chat",
+            message: `好吧，帮你往后延 ${minutes} 分钟，到时候再叫你~`,
+            autoHideMs: 4000,
+          },
           "idle",
         );
         void syncPack(false);
       } catch {
-        presentBubble({ kind: "chat", message: "顺延失败，点我打开主界面调整", autoHideMs: 4200 });
+        presentBubble({
+          kind: "chat",
+          message: "顺延失败，点我打开主界面调整",
+          autoHideMs: 4200,
+        });
       }
     },
     [presentBubble, syncPack, triggerBounce],
@@ -689,6 +1032,8 @@ export default function PetApp() {
             onSnooze={(id, mins) => void handleBubbleSnooze(id, mins)}
             onOpenDetail={(id) => void handleExpand(id)}
             onSoothe={bubble.kind === "pout" ? handleSoothe : undefined}
+            onSignalPrimary={(b) => void handleSignalPrimary(b)}
+            onSignalMute={(b, mins) => void handleSignalMute(b, mins)}
             onHoverChange={handleBubbleHover}
           />
         </div>

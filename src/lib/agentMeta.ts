@@ -123,13 +123,13 @@ export function getColorHex(tag: string): string {
 export function kindLabel(k: TimeKind): string {
   switch (k) {
     case "fixed":
-      return "固定时段";
+      return "固定时间";
     case "open_day":
       return "当天开始";
     case "ongoing":
-      return "长期跟进";
+      return "长期事项";
     case "inbox":
-      return "待办清单";
+      return "待办";
   }
 }
 

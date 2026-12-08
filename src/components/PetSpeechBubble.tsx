@@ -1,20 +1,47 @@
-import { Bell, Check, Clock, ExternalLink, Heart, X } from "lucide-react";
+import { Bell, Check, Clock, ExternalLink, Heart, VolumeX, X } from "lucide-react";
 import { getAgentStyle } from "../lib/agentMeta";
-import type { PetPack } from "../lib/types";
+import type { PetBubbleKind, PetPack } from "../lib/types";
 
-export type PetBubbleKind = "chat" | "remind" | "pout";
+export type { PetBubbleKind };
+
+export interface PetDigestEntry {
+  id: string;
+  moduleLabel: string;
+  title: string;
+  severity: "info" | "warn" | "critical";
+}
 
 export interface PetBubbleState {
   id: string;
   kind: PetBubbleKind;
   /** Primary dialogue / message body */
   message: string;
-  /** Optional task title shown inside remind / pout inset card */
+  /** Optional task or signal title shown inside remind / pout / alert card */
   title?: string;
   /** Secondary time/status note (e.g. "15 分钟后开始") */
   subtitle?: string;
   /** Associated item id for inline complete / snooze / jump-to-detail */
   itemId?: string;
+  /** Associated external signal id (for sub-workbench signals) */
+  signalId?: string;
+  /** Canonical dedup key (`module_id:dedup_key`) for reliable 30m mute matching */
+  dedupKey?: string;
+  /** Associated sub-workbench module id */
+  moduleId?: string;
+  /** Clean short module label (e.g. "内容运营", "应用监控") */
+  moduleLabel?: string;
+  /** Optional status tone for subtle 6px dot on chat/remind bubbles */
+  tone?: "ok" | "warn" | "critical" | "neutral";
+  /** Optional compact metric readout shown inside alert/chat inset strip */
+  metricValue?: string;
+  metricDelta?: string;
+  /** Collapsed duplicate hit count (renders ×N when > 1) */
+  hitCount?: number;
+  /** Coalesced digest items (when kind === "digest") */
+  digestItems?: PetDigestEntry[];
+  /** Custom inline button labels for signal actions */
+  primaryLabel?: string;
+  secondaryLabel?: string;
   /** Origin AI agent key (claude / gemini / deepseek / gpt / manual) */
   agent?: string;
   /** Compact overdue duration pill (e.g. "2小时") */
@@ -34,6 +61,9 @@ interface PetSpeechBubbleProps {
   onSnooze?: (itemId: string, minutes: number) => void;
   onOpenDetail?: (itemId?: string) => void;
   onSoothe?: () => void;
+  /** Signal-specific 1-click callbacks (alert / remind / digest) */
+  onSignalPrimary?: (bubble: PetBubbleState) => void;
+  onSignalMute?: (bubble: PetBubbleState, minutes: number) => void;
   onHoverChange?: (hovered: boolean) => void;
 }
 
@@ -41,8 +71,9 @@ interface PetSpeechBubbleProps {
  * Architectural neutral liquid-glass speech bubble with seamless curved SVG pointer tail.
  *
  * Strictly monochrome smoked-obsidian / porcelain-daylight glass matching VetroBox's core
- * workbench aesthetic (zero harsh warning red borders, zero neon glow bars, zero `scale()`
+ * workbench aesthetic (zero cheap red/pink backgrounds, zero neon glow bars, zero `scale()`
  * transforms so CJK typography remains razor-sharp on Windows WebView2 transparent windows).
+ * Real `alert` bubbles communicate urgency strictly via a 2px left vermilion hairline + 6px dot.
  */
 export function PetSpeechBubble({
   bubble,
@@ -54,17 +85,27 @@ export function PetSpeechBubble({
   onSnooze,
   onOpenDetail,
   onSoothe,
+  onSignalPrimary,
+  onSignalMute,
   onHoverChange,
 }: PetSpeechBubbleProps) {
   const isPout = bubble.kind === "pout";
   const isRemind = bubble.kind === "remind";
   const isChat = bubble.kind === "chat";
+  const isAlert = bubble.kind === "alert";
+  const isDigest = bubble.kind === "digest";
   const isPrism = pack.id === "default-prism";
   const ag = bubble.agent ? getAgentStyle(bubble.agent) : null;
   const avatarSrc = pack.avatarUrl || (isPrism ? "/favicon.png" : undefined);
 
-  const renderAvatar = (showOverdueRing = false) => {
+  const renderAvatar = (ringTone: "none" | "warn" | "danger" = "none") => {
     if (avatarSrc) {
+      const ring =
+        ringTone === "danger"
+          ? "0 0 0 1.25px var(--danger)"
+          : ringTone === "warn"
+            ? "0 0 0 1.25px var(--warn)"
+            : "0 0 0 1px rgba(255,255,255,0.18)";
       return (
         <img
           src={avatarSrc}
@@ -72,30 +113,45 @@ export function PetSpeechBubble({
           aria-hidden="true"
           draggable={false}
           className="w-[22px] h-[22px] rounded-full object-cover shrink-0 select-none"
-          style={{
-            boxShadow: showOverdueRing
-              ? "0 0 0 1.25px var(--warn)"
-              : "0 0 0 1px rgba(255,255,255,0.18)",
-          }}
+          style={{ boxShadow: ring }}
         />
       );
     }
+    const dotBg =
+      ringTone === "danger"
+        ? "var(--danger)"
+        : ringTone === "warn"
+          ? "var(--warn)"
+          : "var(--text-secondary)";
     return (
       <span
         aria-hidden="true"
         className="w-1.5 h-1.5 rounded-full shrink-0"
-        style={{ background: showOverdueRing ? "var(--warn)" : "var(--text-secondary)", opacity: showOverdueRing ? 1 : 0.75 }}
+        style={{ background: dotBg, opacity: ringTone === "none" ? 0.75 : 1 }}
+      />
+    );
+  };
+
+  const renderToneDot = (tone?: "ok" | "warn" | "critical" | "neutral") => {
+    if (!tone || tone === "neutral") return null;
+    const bg =
+      tone === "critical" ? "var(--danger)" : tone === "warn" ? "var(--warn)" : "var(--ok)";
+    return (
+      <span
+        aria-hidden="true"
+        className="w-1.5 h-1.5 rounded-full shrink-0"
+        style={{ background: bg }}
       />
     );
   };
 
   const widthClass = isChat
     ? compact
-      ? "max-w-[264px]"
-      : "max-w-[280px]"
+      ? "max-w-[268px]"
+      : "max-w-[292px]"
     : compact
-      ? "w-[286px] max-w-full"
-      : "w-[316px] max-w-[334px]";
+      ? "w-[292px] max-w-full"
+      : "w-[324px] max-w-[340px]";
 
   return (
     <div
@@ -118,14 +174,24 @@ export function PetSpeechBubble({
           boxShadow: "var(--bubble-shadow), inset 0 1px 0 0 var(--bubble-top-sheen)",
         }}
       >
-        {/* Mode 1: Lightweight chat / poke / sync toast */}
+        {/* Strictly architectural 2.5px left vermilion strip inset cleanly from corners */}
+        {isAlert && (
+          <span
+            aria-hidden="true"
+            className="absolute left-[1px] top-4 bottom-4 w-[2.5px] rounded-full"
+            style={{ background: "var(--danger)" }}
+          />
+        )}
+
+        {/* Mode 1: Lightweight chat / poke / positive milestone toast */}
         {isChat && (
           <div className="px-3.5 py-2.5 flex flex-col gap-1.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
-                {renderAvatar(false)}
+                {renderAvatar("none")}
+                {renderToneDot(bubble.tone)}
                 <span className="text-[11.5px] font-semibold tracking-wide text-[var(--text-secondary)] truncate">
-                  {pack.name}
+                  {bubble.moduleLabel || pack.name}
                 </span>
               </div>
               {onClose && (
@@ -136,37 +202,63 @@ export function PetSpeechBubble({
                     e.stopPropagation();
                     onClose();
                   }}
-                  className="p-0.5 -mr-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                  className="w-7 h-7 -mr-1.5 inline-flex items-center justify-center rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer shrink-0"
                 >
-                  <X className="w-3 h-3" />
+                  <X className="w-3.5 h-3.5" />
                 </button>
               )}
             </div>
             <p className="m-0 text-[12.5px] leading-[1.52] text-[var(--text-primary)] break-words">
               {bubble.message}
             </p>
+            {(bubble.title || bubble.metricValue) && (
+              <div
+                className="px-2.5 py-1.5 rounded-xl border border-[var(--hairline)] flex items-center justify-between gap-2"
+                style={{ background: "var(--bubble-inset-bg)" }}
+              >
+                <span className="text-[11.5px] font-medium text-[var(--text-secondary)] truncate">
+                  {bubble.title || bubble.moduleLabel}
+                </span>
+                {bubble.metricValue && (
+                  <span className="text-[11.5px] font-semibold tabular-nums shrink-0 text-[var(--ok)]">
+                    {bubble.metricValue}
+                    {bubble.metricDelta ? ` ${bubble.metricDelta}` : ""}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
         )}
 
-        {/* Mode 2: Actionable Schedule Reminder Bubble */}
+        {/* Mode 2: Actionable Schedule or Sub-Workbench Reminder Bubble */}
         {isRemind && (
           <div className="p-3.5 flex flex-col gap-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
                 {avatarSrc ? (
-                  renderAvatar(false)
+                  renderAvatar("none")
                 ) : (
                   <Bell className="w-3.5 h-3.5 text-[var(--text-primary)] opacity-85 shrink-0" />
                 )}
-                <span className="text-[11.5px] font-semibold text-[var(--text-primary)] shrink-0">
-                  {isPrism ? "日程提醒" : pack.name}
+                {renderToneDot(bubble.tone ?? (bubble.signalId ? "warn" : undefined))}
+                <span className="text-[11.5px] font-semibold text-[var(--text-primary)] truncate">
+                  {bubble.moduleLabel
+                    ? bubble.moduleLabel
+                    : isPrism
+                      ? "日程提醒"
+                      : pack.name}
                 </span>
-                <span className="text-[11px] text-[var(--text-muted)] shrink-0">
-                  {isPrism ? "" : "提醒"}
-                </span>
+                {!bubble.moduleLabel && !isPrism && (
+                  <span className="text-[11px] text-[var(--text-muted)] shrink-0">提醒</span>
+                )}
                 {ag && (
-                  <span className="px-1.5 py-0.5 rounded-md text-[10.5px] font-mono bg-[var(--bubble-inset-bg)] border border-[var(--hairline)] text-[var(--text-muted)] truncate">
+                  <span className="px-1.5 py-0.5 rounded-md text-[11px] font-mono bg-[var(--bubble-inset-bg)] border border-[var(--hairline)] text-[var(--text-muted)] truncate">
                     {ag.short}
+                  </span>
+                )}
+                {bubble.hitCount && bubble.hitCount > 1 && (
+                  <span className="px-1.5 py-0.5 rounded-md text-[11px] font-mono tabular-nums bg-[var(--bubble-inset-bg)] border border-[var(--hairline)] text-[var(--text-muted)] shrink-0">
+                    ×{bubble.hitCount}
                   </span>
                 )}
               </div>
@@ -175,7 +267,7 @@ export function PetSpeechBubble({
                   type="button"
                   aria-label="关闭提醒气泡"
                   onClick={onClose}
-                  className="p-1 -mr-1 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer"
+                  className="w-7 h-7 -mr-1.5 inline-flex items-center justify-center rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer shrink-0"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -200,35 +292,60 @@ export function PetSpeechBubble({
             </div>
 
             <div className="flex items-center gap-1.5 pt-0.5">
-              {bubble.itemId && onComplete && (
-                <button
-                  type="button"
-                  onClick={() => onComplete(bubble.itemId!)}
-                  className="flex-1 h-7.5 px-3 rounded-xl text-[11.5px] font-semibold inline-flex items-center justify-center gap-1 bg-[var(--text-primary)] text-[var(--bg-base)] hover:opacity-90 cursor-pointer whitespace-nowrap transition-opacity"
-                >
-                  <Check className="w-3.5 h-3.5 stroke-[2.4]" />
-                  已完成
-                </button>
-              )}
-              {bubble.itemId && onSnooze && (
-                <button
-                  type="button"
-                  onClick={() => onSnooze(bubble.itemId!, 15)}
-                  className="h-7.5 px-2.5 rounded-xl text-[11.5px] font-medium inline-flex items-center justify-center gap-1 bg-[var(--bubble-inset-bg)] border border-[var(--hairline)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer whitespace-nowrap tabular-nums"
-                >
-                  <Clock className="w-3 h-3" />
-                  15m
-                </button>
-              )}
-              {onOpenDetail && (
-                <button
-                  type="button"
-                  onClick={() => onOpenDetail(bubble.itemId)}
-                  className="h-7.5 px-2.5 rounded-xl text-[11.5px] font-medium inline-flex items-center justify-center gap-1 bg-[var(--bubble-inset-bg)] border border-[var(--hairline)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer whitespace-nowrap"
-                >
-                  <ExternalLink className="w-3 h-3" />
-                  详情
-                </button>
+              {bubble.signalId && onSignalPrimary ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onSignalPrimary(bubble)}
+                    className="flex-1 h-7.5 px-3 rounded-xl text-[11.5px] font-semibold inline-flex items-center justify-center gap-1 bg-[var(--text-primary)] text-[var(--bg-base)] hover:opacity-90 cursor-pointer whitespace-nowrap transition-opacity"
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                    {bubble.primaryLabel || "去处理"}
+                  </button>
+                  {onSignalMute && (
+                    <button
+                      type="button"
+                      onClick={() => onSignalMute(bubble, 15)}
+                      className="h-7.5 px-2.5 rounded-xl text-[11.5px] font-medium inline-flex items-center justify-center gap-1 bg-[var(--bubble-inset-bg)] border border-[var(--hairline)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer whitespace-nowrap tabular-nums"
+                    >
+                      <Clock className="w-3 h-3" />
+                      {bubble.secondaryLabel || "15m"}
+                    </button>
+                  )}
+                </>
+              ) : (
+                <>
+                  {bubble.itemId && onComplete && (
+                    <button
+                      type="button"
+                      onClick={() => onComplete(bubble.itemId!)}
+                      className="flex-1 h-7.5 px-3 rounded-xl text-[11.5px] font-semibold inline-flex items-center justify-center gap-1 bg-[var(--text-primary)] text-[var(--bg-base)] hover:opacity-90 cursor-pointer whitespace-nowrap transition-opacity"
+                    >
+                      <Check className="w-3.5 h-3.5 stroke-[2.4]" />
+                      已完成
+                    </button>
+                  )}
+                  {bubble.itemId && onSnooze && (
+                    <button
+                      type="button"
+                      onClick={() => onSnooze(bubble.itemId!, 15)}
+                      className="h-7.5 px-2.5 rounded-xl text-[11.5px] font-medium inline-flex items-center justify-center gap-1 bg-[var(--bubble-inset-bg)] border border-[var(--hairline)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer whitespace-nowrap tabular-nums"
+                    >
+                      <Clock className="w-3 h-3" />
+                      15m
+                    </button>
+                  )}
+                  {onOpenDetail && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenDetail(bubble.itemId)}
+                      className="h-7.5 px-2.5 rounded-xl text-[11.5px] font-medium inline-flex items-center justify-center gap-1 bg-[var(--bubble-inset-bg)] border border-[var(--hairline)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer whitespace-nowrap"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      详情
+                    </button>
+                  )}
+                </>
               )}
             </div>
           </div>
@@ -239,12 +356,12 @@ export function PetSpeechBubble({
           <div className="p-3.5 flex flex-col gap-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
-                {renderAvatar(true)}
+                {renderAvatar("warn")}
                 <span className="text-[11.5px] font-semibold text-[var(--text-primary)] shrink-0">
                   {isPrism ? "待办已逾期" : pack.name}
                 </span>
                 {bubble.overdueLabel && (
-                  <span className="px-1.5 py-0.5 rounded-md text-[10.5px] font-medium bg-[var(--bubble-inset-bg)] border border-[var(--hairline)] text-[var(--text-muted)] tabular-nums truncate">
+                  <span className="px-1.5 py-0.5 rounded-md text-[11px] font-medium bg-[var(--bubble-inset-bg)] border border-[var(--hairline)] text-[var(--text-muted)] tabular-nums truncate">
                     已逾期 {bubble.overdueLabel}
                   </span>
                 )}
@@ -254,7 +371,7 @@ export function PetSpeechBubble({
                   type="button"
                   aria-label="关闭气泡"
                   onClick={onClose}
-                  className="p-1 -mr-1 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer"
+                  className="w-7 h-7 -mr-1.5 inline-flex items-center justify-center rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer shrink-0"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -274,7 +391,7 @@ export function PetSpeechBubble({
                   {bubble.title}
                 </span>
                 {ag && (
-                  <span className="text-[10.5px] font-mono text-[var(--text-muted)] shrink-0">
+                  <span className="text-[11px] font-mono text-[var(--text-muted)] shrink-0">
                     {ag.short}
                   </span>
                 )}
@@ -310,6 +427,188 @@ export function PetSpeechBubble({
                 >
                   {isPrism ? <Check className="w-3 h-3" /> : <Heart className="w-3 h-3" />}
                   {isPrism ? "知道了" : "先哄哄"}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Mode 4: Critical Alert Bubble — Monochrome glass + 2px left vermilion hairline */}
+        {isAlert && (
+          <div className="pl-4 pr-3.5 py-3.5 flex flex-col gap-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                {renderAvatar("danger")}
+                <span
+                  aria-hidden="true"
+                  className="w-1.5 h-1.5 rounded-full shrink-0"
+                  style={{ background: "var(--danger)" }}
+                />
+                <span className="text-[11.5px] font-semibold text-[var(--text-primary)] truncate">
+                  {bubble.moduleLabel || "系统告警"}
+                </span>
+                <span
+                  className="text-[11px] font-semibold shrink-0"
+                  style={{ color: "color-mix(in srgb, var(--danger) 82%, var(--text-primary))" }}
+                >
+                  异常
+                </span>
+                {bubble.hitCount && bubble.hitCount > 1 && (
+                  <span className="px-1.5 py-0.5 rounded-md text-[11px] font-mono tabular-nums bg-[var(--bubble-inset-bg)] border border-[var(--hairline)] text-[var(--text-primary)] shrink-0">
+                    ×{bubble.hitCount}
+                  </span>
+                )}
+              </div>
+              {onClose && (
+                <button
+                  type="button"
+                  aria-label="关闭异常提醒"
+                  onClick={onClose}
+                  className="w-7 h-7 -mr-1.5 inline-flex items-center justify-center rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            <p className="m-0 text-[12px] leading-[1.48] text-[var(--text-secondary)]">
+              {bubble.message}
+            </p>
+
+            {(bubble.title || bubble.subtitle || bubble.metricValue) && (
+              <div
+                className="px-2.5 py-2 rounded-xl border border-[var(--hairline)] flex flex-col gap-1"
+                style={{ background: "var(--bubble-inset-bg)" }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[12.5px] font-semibold text-[var(--text-primary)] truncate">
+                    {bubble.title || "检测到紧急异常"}
+                  </span>
+                  {bubble.metricValue && (
+                    <span
+                      className="text-[12px] font-mono font-semibold tabular-nums shrink-0"
+                      style={{ color: "color-mix(in srgb, var(--danger) 82%, var(--text-primary))" }}
+                    >
+                      {bubble.metricValue}
+                    </span>
+                  )}
+                </div>
+                {bubble.subtitle && (
+                  <span className="text-[11px] leading-[1.4] text-[var(--text-muted)] line-clamp-2">
+                    {bubble.subtitle}
+                  </span>
+                )}
+              </div>
+            )}
+
+            <div className="flex items-center gap-1.5 pt-0.5">
+              <button
+                type="button"
+                onClick={() =>
+                  onSignalPrimary ? onSignalPrimary(bubble) : onOpenDetail?.(bubble.itemId)
+                }
+                className="flex-1 h-7.5 px-3 rounded-xl text-[11.5px] font-semibold inline-flex items-center justify-center gap-1 bg-[var(--text-primary)] text-[var(--bg-base)] hover:opacity-90 cursor-pointer whitespace-nowrap transition-opacity"
+              >
+                <ExternalLink className="w-3 h-3" />
+                {bubble.primaryLabel || "立即排查"}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onSignalMute ? onSignalMute(bubble, 30) : onClose?.()
+                }
+                className="h-7.5 px-2.5 rounded-xl text-[11.5px] font-medium inline-flex items-center justify-center gap-1 bg-[var(--bubble-inset-bg)] border border-[var(--hairline)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer whitespace-nowrap tabular-nums"
+              >
+                <VolumeX className="w-3 h-3" />
+                {bubble.secondaryLabel || "静音 30m"}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Mode 5: Anti-Flood Coalesced Digest Bubble */}
+        {isDigest && (
+          <div className="p-3.5 flex flex-col gap-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                {renderAvatar("none")}
+                <span className="text-[11.5px] font-semibold text-[var(--text-primary)] truncate">
+                  {isPrism ? "消息汇总" : pack.name}
+                </span>
+                {bubble.digestItems && bubble.digestItems.length > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-md text-[11px] font-mono tabular-nums bg-[var(--bubble-inset-bg)] border border-[var(--hairline)] text-[var(--text-muted)] shrink-0">
+                    {bubble.digestItems.length} 条
+                  </span>
+                )}
+              </div>
+              {onClose && (
+                <button
+                  type="button"
+                  aria-label="关闭消息汇总"
+                  onClick={onClose}
+                  className="w-7 h-7 -mr-1.5 inline-flex items-center justify-center rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            <p className="m-0 text-[12px] leading-[1.48] text-[var(--text-secondary)]">
+              {bubble.message}
+            </p>
+
+            {bubble.digestItems && bubble.digestItems.length > 0 && (
+              <div
+                className="px-2.5 py-2 rounded-xl border border-[var(--hairline)] flex flex-col gap-1.5"
+                style={{ background: "var(--bubble-inset-bg)" }}
+              >
+                {bubble.digestItems.slice(0, 3).map((entry) => {
+                  const dotColor =
+                    entry.severity === "critical"
+                      ? "var(--danger)"
+                      : entry.severity === "warn"
+                        ? "var(--warn)"
+                        : "var(--ok)";
+                  return (
+                    <div key={entry.id} className="flex items-center gap-2 min-w-0">
+                      <span
+                        aria-hidden="true"
+                        className="w-1.5 h-1.5 rounded-full shrink-0"
+                        style={{ background: dotColor }}
+                      />
+                      <span className="text-[11px] font-medium text-[var(--text-muted)] shrink-0">
+                        {entry.moduleLabel}
+                      </span>
+                      <span className="text-[11.5px] text-[var(--text-primary)] truncate">
+                        {entry.title}
+                      </span>
+                    </div>
+                  );
+                })}
+                {bubble.digestItems.length > 3 && (
+                  <div className="text-[11px] text-[var(--text-muted)] tabular-nums pl-3.5">
+                    还有 {bubble.digestItems.length - 3} 条新动态
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex items-center gap-1.5 pt-0.5">
+              <button
+                type="button"
+                onClick={() => onOpenDetail?.()}
+                className="flex-1 h-7.5 px-3 rounded-xl text-[11.5px] font-semibold inline-flex items-center justify-center gap-1 bg-[var(--text-primary)] text-[var(--bg-base)] hover:opacity-90 cursor-pointer whitespace-nowrap transition-opacity"
+              >
+                <ExternalLink className="w-3 h-3" />
+                展开查看
+              </button>
+              {onClose && (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="h-7.5 px-2.5 rounded-xl text-[11.5px] font-medium inline-flex items-center justify-center gap-1 bg-[var(--bubble-inset-bg)] border border-[var(--hairline)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer whitespace-nowrap"
+                >
+                  知道了
                 </button>
               )}
             </div>

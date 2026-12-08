@@ -6,7 +6,10 @@ import type {
   DailyItemView,
   DailyOccurrence,
   Item,
+  ModuleRecord,
   PetPack,
+  PulseWidget,
+  SignalRecord,
 } from "./types";
 
 export const DEFAULT_PRISM_PACK: PetPack = {
@@ -158,32 +161,7 @@ export function createBrowserDemoBootstrap(): BootstrapPayload {
       created_at: now - 86_400_000,
       updated_at: now - 3_600_000,
     },
-    // Fixed timetable blocks
-    {
-      id: "019af002-0001-7000-8000-000000000011",
-      title: "英语精听与影子跟读",
-      time_kind: "fixed",
-      status: "completed",
-      priority: "normal",
-      color_tag: "glacier",
-      tags: ["english"],
-      start_at: slot(todayIdx, 8, 30),
-      end_at: slot(todayIdx, 9, 15),
-      planned_min: 45,
-      actual_start_at: slot(todayIdx, 8, 32),
-      actual_end_at: slot(todayIdx, 9, 14),
-      completed_at: slot(todayIdx, 9, 14),
-      completion_note: "完成 S03E04 精听，生词已导入 Anki。",
-      is_daily: false,
-      reminder_tier: "bubble",
-      remind_before_min: 10,
-      source: { agent: "manual" },
-      has_detail: false,
-      version: 2,
-      device_id: "local-preview",
-      created_at: now - 10 * 3_600_000,
-      updated_at: slot(todayIdx, 9, 14),
-    },
+    // Fixed timetable blocks (no duplicate with 08:00 daily habit!)
     {
       id: "019af002-0002-7000-8000-000000000012",
       title: "核对核心数据库并发测试",
@@ -272,7 +250,7 @@ export function createBrowserDemoBootstrap(): BootstrapPayload {
       source: { agent: "gemini", session_id: "vb-ui-01", project: "VetroBox" },
       has_detail: true,
       playbook: {
-        summary_md: "右端点开放式时段：做到视觉 2x 截图满意为止，完成后自动记录实际结束时刻并写入统计。",
+        summary_md: "设定开始时间，不限结束时刻；做到 2x 截图目检满意后标记完成，系统自动记录实际用时。",
         steps: [
           { id: "u1", text: "深空黑曜 + 日光通透双主题切换", done: true },
           { id: "u2", text: "连续模糊度（0–24 px）与面板通透度调节", done: true },
@@ -831,5 +809,222 @@ export function createBrowserDemoBootstrap(): BootstrapPayload {
     analytics,
     packs_dir: "%LOCALAPPDATA%\\whiteboxlab\\VetroBox\\data\\packs",
     data_dir: "%LOCALAPPDATA%\\whiteboxlab\\VetroBox\\data",
+    modules: [],
+    pulse_widgets: [],
+    signals: [],
   };
+}
+
+/**
+ * Clean MIT-safe demo sub-workbenches for browser preview & 1-click simulation.
+ * Zero private paths, zero personal secrets.
+ */
+export function createDemoSubWorkbenches(): {
+  modules: ModuleRecord[];
+  pulse_widgets: PulseWidget[];
+  signals: SignalRecord[];
+} {
+  const now = Date.now();
+  const modules: ModuleRecord[] = [
+    {
+      id: "content-ops",
+      source: "local_link",
+      manifest_path: "./examples/content-ops/module.json",
+      manifest: {
+        schema_version: 1,
+        id: "content-ops",
+        name: "内容运营",
+        short_label: "内容",
+        version: "0.1.0",
+        description: "追踪阅读增长、发文时间窗与终稿确认",
+        category: "ops",
+        icon: "feather",
+        kind: "local_app",
+        nav: { enabled: true, label: "内容运营", order: 10 },
+        pulse: { default_pinned: true, label: "内容运营" },
+        surface: {
+          type: "local_app",
+          url: "http://127.0.0.1:3841",
+          health_url: "http://127.0.0.1:3841/api/health",
+          transparent: true,
+          start_hint: "pnpm --dir ./examples/content-ops dev",
+        },
+        permissions: { signals: true, pulse: true, items_write: true, pet_bubble: true },
+      },
+      enabled: true,
+      nav_order: 10,
+      notify_level: "pet",
+      granted_perms: { signals: true, pulse: true, items_write: true, pet_bubble: true },
+      installed_at: now - 86_400_000,
+      updated_at: now - 120_000,
+    },
+    {
+      id: "service-monitor",
+      source: "local_link",
+      manifest_path: "./examples/service-monitor/module.json",
+      manifest: {
+        schema_version: 1,
+        id: "service-monitor",
+        name: "应用监控",
+        short_label: "监控",
+        version: "0.1.0",
+        description: "追踪月度收入、同步健康度与高优工单",
+        category: "dev",
+        icon: "activity",
+        kind: "headless",
+        nav: { enabled: true, label: "应用监控", order: 20 },
+        pulse: { default_pinned: true, label: "应用监控" },
+        permissions: { signals: true, pulse: true, items_write: true, pet_bubble: true },
+      },
+      enabled: true,
+      nav_order: 20,
+      notify_level: "pet",
+      granted_perms: { signals: true, pulse: true, items_write: true, pet_bubble: true },
+      installed_at: now - 86_400_000,
+      updated_at: now - 60_000,
+    },
+  ];
+
+  const pulse_widgets: PulseWidget[] = [
+    {
+      module_id: "content-ops",
+      label: "内容运营",
+      value: "504",
+      delta: "+28",
+      delta_tone: "ok",
+      status: "ok",
+      footer_text: "20:00 发文窗口 · 1 篇待确认",
+      pending_count: 1,
+      target_route: "/drafts",
+      updated_at: now - 120_000,
+    },
+    {
+      module_id: "service-monitor",
+      label: "应用监控",
+      value: "$1,280",
+      delta: "+$79",
+      delta_tone: "ok",
+      status: "warn",
+      footer_text: "1 条高优工单待回复",
+      pending_count: 1,
+      target_route: "/tickets/418",
+      updated_at: now - 60_000,
+    },
+  ];
+
+  const signals: SignalRecord[] = [
+    {
+      id: "sig-demo-001",
+      module_id: "service-monitor",
+      module_label: "应用监控",
+      dedup_key: "ticket:418",
+      hit_count: 1,
+      kind: "decision",
+      severity: "warn",
+      route_hint: "queue",
+      title: "回复客户工单 #418（退款单重复入账核对）",
+      summary: "AI 已比对差异记录并备好回复草稿，建议 2 小时内确认发出",
+      metric: { value: "剩 2h", delta: null, tone: "warn" },
+      actions: [
+        { id: "promote", label: "转为任务", style: "primary", type: "promote_to_item" },
+        { id: "done", label: "已处理", style: "subtle", type: "dismiss" },
+      ],
+      linked_item_id: null,
+      status: "unread",
+      expires_at: null,
+      created_at: now - 18 * 60_000,
+      updated_at: now - 18 * 60_000,
+    },
+    {
+      id: "sig-demo-002",
+      module_id: "content-ops",
+      module_label: "内容运营",
+      dedup_key: "draft:2000",
+      hit_count: 1,
+      kind: "window",
+      severity: "warn",
+      route_hint: "pet",
+      title: "20:00 确认长文终稿并安排发布",
+      summary: "正文与配图已核对完，距离上次发布已满 3 小时",
+      metric: { value: "20:00", delta: null, tone: "ok" },
+      actions: [
+        { id: "approve", label: "确认排期", style: "primary", type: "enqueue" },
+        { id: "skip", label: "今晚跳过", style: "subtle", type: "dismiss" },
+      ],
+      linked_item_id: null,
+      status: "unread",
+      expires_at: now + 6 * 3_600_000,
+      created_at: now - 8 * 60_000,
+      updated_at: now - 8 * 60_000,
+    },
+  ];
+
+  return { modules, pulse_widgets, signals };
+}
+
+export function createTestSignalBundle(): {
+  module: ModuleRecord;
+  widget: PulseWidget;
+  signal: SignalRecord;
+} {
+  const now = Date.now();
+  const module: ModuleRecord = {
+    id: "demo-feed",
+    source: "local_link",
+    manifest_path: "./examples/hello-module/module.json",
+    manifest: {
+      schema_version: 1,
+      id: "demo-feed",
+      name: "示例连接",
+      short_label: "示例",
+      version: "0.1.0",
+      description: "用于验证主屏状态卡、任务列表与桌宠气泡联动的测试源",
+      category: "dev",
+      icon: "radio",
+      kind: "headless",
+      nav: { enabled: false, label: "示例连接", order: 90 },
+      pulse: { default_pinned: true, label: "示例连接" },
+      permissions: { signals: true, pulse: true, items_write: true, pet_bubble: true },
+    },
+    enabled: true,
+    nav_order: 90,
+    notify_level: "pet",
+    granted_perms: { signals: true, pulse: true, items_write: true, pet_bubble: true },
+    installed_at: now,
+    updated_at: now,
+  };
+  const widget: PulseWidget = {
+    module_id: "demo-feed",
+    label: "示例连接",
+    value: "正常",
+    delta: "42ms",
+    delta_tone: "ok",
+    status: "ok",
+    footer_text: "测试链路已连通 · 1 条待确认",
+    pending_count: 1,
+    updated_at: now,
+  };
+  const signal: SignalRecord = {
+    id: `sig-test-${now}`,
+    module_id: "demo-feed",
+    module_label: "示例连接",
+    dedup_key: "demo:hello-signal",
+    hit_count: 1,
+    kind: "decision",
+    severity: "warn",
+    route_hint: "pet",
+    title: "测试信号已送达：确认外部通知联动",
+    summary: "点击「确认收到」将自动清理此条测试记录，或点「转为任务」生成一条正式任务",
+    metric: { value: "42ms", delta: null, tone: "ok" },
+    actions: [
+      { id: "ack", label: "确认收到", style: "primary", type: "dismiss" },
+      { id: "todo", label: "转为任务", style: "subtle", type: "promote_to_item" },
+    ],
+    linked_item_id: null,
+    status: "unread",
+    expires_at: now + 3_600_000,
+    created_at: now,
+    updated_at: now,
+  };
+  return { module, widget, signal };
 }

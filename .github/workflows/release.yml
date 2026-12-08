@@ -33,9 +33,11 @@ jobs:
       - name: Cache Rust build
         uses: swatinem/rust-cache@v2
 
-      - name: Install frontend dependencies
+      - name: Install frontend dependencies & run Vitest suite
         shell: pwsh
-        run: pnpm install --frozen-lockfile
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm test
 
       - name: Verify zero third-party packs in MIT repository
         shell: pwsh

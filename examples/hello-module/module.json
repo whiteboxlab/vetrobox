@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "id": "hello-monitor",
+  "name": "示例监控台",
+  "short_label": "监控",
+  "version": "0.1.0",
+  "description": "MIT 开源示例子工作台：演示透明液态玻璃 vetromod:// 界面 + <30 行脚本零重编译接入 VetroBox",
+  "category": "dev",
+  "icon": "activity",
+  "kind": "bundle",
+  "nav": {
+    "enabled": true,
+    "label": "示例监控",
+    "order": 80
+  },
+  "pulse": {
+    "default_pinned": true,
+    "label": "构建状态"
+  },
+  "surface": {
+    "type": "bundle",
+    "entry": "ui/index.html",
+    "transparent": true,
+    "mode": "bridged"
+  },
+  "permissions": {
+    "signals": true,
+    "pulse": true,
+    "items_write": true,
+    "pet_bubble": true
+  },
+  "ai_commands": [
+    {
+      "name": "ping-status",
+      "summary": "记录一次巡检请求到待消费动作队列",
+      "args": [
+        {
+          "name": "note",
+          "type": "string",
+          "required": false,
+          "desc": "可选巡检备注"
+        }
+      ],
+      "handler": {
+        "type": "host_action",
+        "action": "enqueue"
+      }
+    }
+  ]
+}

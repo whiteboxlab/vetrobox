@@ -1,61 +1,119 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
+  Activity,
   BarChart3,
+  Blocks,
   CalendarDays,
   Check,
-  CheckSquare,
+  Code2,
+  Database,
+  Feather,
+  Globe,
+  Layers,
+  LayoutGrid,
+  ListChecks,
   Moon,
   Plus,
+  Radio,
+  Settings,
   SlidersHorizontal,
   Sparkles,
   Sun,
-  Timer,
+  Terminal,
 } from "lucide-react";
-import type { ActiveTab, AppSettings, PetPack } from "../lib/types";
+import type {
+  ActiveTab,
+  AppSettings,
+  ModuleRecord,
+  PetPack,
+  PulseWidget,
+  SignalRecord,
+} from "../lib/types";
 import { Tooltip } from "./Tooltip";
 
 interface SideDockProps {
   activeTab: ActiveTab;
+  activeModuleId: string | null;
   onTabChange: (t: ActiveTab) => void;
+  onSelectModule: (moduleId: string) => void;
+  onOpenModuleDrawer: () => void;
+  modules: ModuleRecord[];
+  pulseWidgets: PulseWidget[];
+  signals: SignalRecord[];
   settings: AppSettings;
   onPatchSettings: (p: Partial<AppSettings>) => void;
   packs: PetPack[];
   activePack: PetPack;
   onOpenCreate: () => void;
-  onToggleFocus: () => void;
-  focusRunning: boolean;
   unsettledBadge: number;
 }
 
-const TABS: Array<{ id: ActiveTab; label: string; icon: typeof CalendarDays }> = [
-  { id: "timetable", label: "日程", icon: CalendarDays },
-  { id: "daily", label: "每日习惯", icon: CheckSquare },
-  { id: "analytics", label: "统计", icon: BarChart3 },
-  { id: "studio", label: "外观与设置", icon: Sparkles },
+const CORE_TABS: Array<{
+  id: ActiveTab;
+  label: string;
+  shortcut: string;
+  icon: typeof CalendarDays;
+}> = [
+  { id: "timetable", label: "今天", shortcut: "Ctrl+1", icon: CalendarDays },
+  { id: "plan", label: "计划", shortcut: "Ctrl+2", icon: ListChecks },
+  { id: "analytics", label: "统计", shortcut: "Ctrl+3", icon: BarChart3 },
 ];
 
-/**
- * Ergonomic eye-level left vertical dock (Arc / Linear / Notion Calendar style).
- * Keeps navigation, creation, quick search, focus, and appearance settings within
- * effortless horizontal reach — eliminating top-ceiling craning and cluttered icon strips.
- */
+function renderModuleIcon(icon?: string | null, shortLabel?: string | null) {
+  const cls = "w-[16px] h-[16px]";
+  switch ((icon || "").toLowerCase()) {
+    case "feather":
+      return <Feather className={cls} />;
+    case "activity":
+      return <Activity className={cls} />;
+    case "globe":
+      return <Globe className={cls} />;
+    case "terminal":
+      return <Terminal className={cls} />;
+    case "radio":
+      return <Radio className={cls} />;
+    case "code":
+      return <Code2 className={cls} />;
+    case "database":
+      return <Database className={cls} />;
+    case "sparkles":
+      return <Sparkles className={cls} />;
+    case "layers":
+      return <Layers className={cls} />;
+    default:
+      return (
+        <span className="text-[11.5px] font-bold tracking-tight">
+          {(shortLabel || "M").slice(0, 2)}
+        </span>
+      );
+  }
+}
+
 export function SideDock({
   activeTab,
+  activeModuleId,
   onTabChange,
+  onSelectModule,
+  onOpenModuleDrawer,
+  modules,
+  pulseWidgets,
+  signals,
   settings,
   onPatchSettings,
   packs,
   activePack,
   onOpenCreate,
-  onToggleFocus,
-  focusRunning,
   unsettledBadge,
 }: SideDockProps) {
   const [appearanceOpen, setAppearanceOpen] = useState(false);
+  const [allModulesOpen, setAllModulesOpen] = useState(false);
   const [popPos, setPopPos] = useState<{ left: number; bottom: number } | null>(null);
+  const [modPopPos, setModPopPos] = useState<{ left: number; top: number } | null>(null);
   const appearBtnRef = useRef<HTMLButtonElement>(null);
   const appearPopRef = useRef<HTMLDivElement>(null);
+  const allModBtnRef = useRef<HTMLButtonElement>(null);
+  const allModPopRef = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
     if (!appearanceOpen) return;
@@ -72,16 +130,45 @@ export function SideDock({
     return () => window.removeEventListener("resize", sync);
   }, [appearanceOpen]);
 
+  useLayoutEffect(() => {
+    if (!allModulesOpen) return;
+    const sync = () => {
+      const r = allModBtnRef.current?.getBoundingClientRect();
+      if (!r) return;
+      setModPopPos({
+        left: Math.round(r.right + 12),
+        top: Math.max(56, Math.min(window.innerHeight - 280, Math.round(r.top - 40))),
+      });
+    };
+    sync();
+    window.addEventListener("resize", sync);
+    return () => window.removeEventListener("resize", sync);
+  }, [allModulesOpen]);
+
   useEffect(() => {
-    if (!appearanceOpen) return;
+    if (!appearanceOpen && !allModulesOpen) return;
     const onDown = (e: MouseEvent) => {
       const t = e.target as Node;
-      if (!appearBtnRef.current?.contains(t) && !appearPopRef.current?.contains(t)) {
+      if (
+        appearanceOpen &&
+        !appearBtnRef.current?.contains(t) &&
+        !appearPopRef.current?.contains(t)
+      ) {
         setAppearanceOpen(false);
+      }
+      if (
+        allModulesOpen &&
+        !allModBtnRef.current?.contains(t) &&
+        !allModPopRef.current?.contains(t)
+      ) {
+        setAllModulesOpen(false);
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setAppearanceOpen(false);
+      if (e.key === "Escape") {
+        setAppearanceOpen(false);
+        setAllModulesOpen(false);
+      }
     };
     window.addEventListener("mousedown", onDown);
     window.addEventListener("keydown", onKey);
@@ -89,26 +176,46 @@ export function SideDock({
       window.removeEventListener("mousedown", onDown);
       window.removeEventListener("keydown", onKey);
     };
-  }, [appearanceOpen]);
+  }, [appearanceOpen, allModulesOpen]);
 
   const liveBgOn = settings.breath_mode !== "off";
 
+  // Enabled sub-workbenches shown in Zone 2
+  const navModules = modules
+    .filter((m) => m.enabled && m.manifest.nav?.enabled !== false)
+    .sort((a, b) => a.nav_order - b.nav_order);
+
+  const pinnedModules = navModules.length > 5 ? navModules.slice(0, 5) : navModules;
+  const hasOverflowModules = navModules.length > 5;
+
+  // Determine 2px quiet status dot ONLY when warn/critical signal or pulse status exists
+  const getModuleAlertTone = (modId: string): "critical" | "warn" | null => {
+    const activeSigs = signals.filter(
+      (s) => s.module_id === modId && (s.status === "unread" || s.status === "acked"),
+    );
+    if (activeSigs.some((s) => s.severity === "critical")) return "critical";
+    const w = pulseWidgets.find((x) => x.module_id === modId);
+    if (w?.status === "critical") return "critical";
+    if (activeSigs.some((s) => s.severity === "warn") || w?.status === "warn") return "warn";
+    return null;
+  };
+
   return (
     <nav
-      aria-label="主导航与快捷操作"
+      aria-label="主导航与子工作台"
       data-glass-region="dock"
-      className="lg-panel lg-sheen w-[54px] shrink-0 rounded-[20px] py-2.5 flex flex-col items-center justify-between gap-2 select-none z-20"
+      className="lg-panel lg-sheen w-[56px] shrink-0 rounded-[20px] py-2.5 flex flex-col items-center justify-between gap-2 select-none z-20"
     >
-      {/* Top: Primary Navigation + Quick Actions at natural eye level */}
-      <div className="relative z-10 flex flex-col items-center gap-1.5">
-        {TABS.map(({ id, label, icon: Icon }) => {
-          const active = activeTab === id;
+      {/* ZONE 1: Host Core (locked at 3 items) + Fixed Create Action */}
+      <div className="relative z-10 flex flex-col items-center gap-1.5 shrink-0">
+        {CORE_TABS.map(({ id, label, shortcut, icon: Icon }) => {
+          const active = !activeModuleId && activeTab === id;
           const tipLabel =
-            id === "daily" && unsettledBadge > 0
-              ? `${label}（昨日 ${unsettledBadge} 项待确认）`
+            id === "plan" && unsettledBadge > 0
+              ? `${label}（昨晚 ${unsettledBadge} 项未打卡）`
               : label;
           return (
-            <Tooltip key={id} label={tipLabel} side="right">
+            <Tooltip key={id} label={tipLabel} shortcut={shortcut} side="right">
               <button
                 type="button"
                 aria-label={label}
@@ -121,17 +228,20 @@ export function SideDock({
                 }`}
               >
                 <Icon className="w-[17px] h-[17px]" />
+                {id === "plan" && unsettledBadge > 0 && !active && (
+                  <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-[var(--warn)]" />
+                )}
               </button>
             </Tooltip>
           );
         })}
 
-        <span className="w-5 h-px bg-[var(--hairline-strong)] my-1" />
+        <span className="w-5 h-px bg-[var(--hairline-strong)] my-0.5" />
 
-        <Tooltip label="新建任务" shortcut="N" side="right">
+        <Tooltip label="新建事项" shortcut="N" side="right">
           <button
             type="button"
-            aria-label="新建任务"
+            aria-label="新建事项"
             onClick={onOpenCreate}
             className="w-9 h-9 rounded-xl inline-flex items-center justify-center bg-[var(--accent)] text-[var(--text-on-accent)] hover:opacity-90 active:scale-[0.96] transition-[opacity,transform] cursor-pointer"
           >
@@ -139,27 +249,80 @@ export function SideDock({
           </button>
         </Tooltip>
 
-        <Tooltip label={focusRunning ? "结束并保存本次用时" : "开始计时"} side="right">
+        <span className="w-5 h-px bg-[var(--hairline-strong)] my-0.5" />
+      </div>
+
+      {/* ZONE 2: Sub-Workbenches Rail (0 -> 1-5 -> 6+ scalable, scrollable middle slot) */}
+      <div className="relative z-10 flex-1 min-h-0 w-full flex flex-col items-center gap-1.5 overflow-y-auto glass-scroll py-0.5">
+        {pinnedModules.map((m, idx) => {
+          const active = activeModuleId === m.id;
+          const alertTone = getModuleAlertTone(m.id);
+          const label = m.manifest.nav?.label || m.manifest.name;
+          return (
+            <Tooltip
+              key={m.id}
+              label={label}
+              shortcut={idx < 5 ? `Ctrl+${idx + 4}` : undefined}
+              side="right"
+            >
+              <button
+                type="button"
+                aria-label={label}
+                aria-current={active ? "page" : undefined}
+                onClick={() => onSelectModule(m.id)}
+                className={`relative w-9 h-9 rounded-xl border inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+                  active
+                    ? "bg-[var(--glass-active-pill)] border-[var(--hairline-strong)] text-[var(--text-primary)] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]"
+                    : "border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)]"
+                }`}
+              >
+                {renderModuleIcon(m.manifest.icon, m.manifest.short_label || label)}
+                {alertTone && (
+                  <span
+                    className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full"
+                    style={{
+                      background: alertTone === "critical" ? "var(--danger)" : "var(--warn)",
+                    }}
+                  />
+                )}
+              </button>
+            </Tooltip>
+          );
+        })}
+
+        {hasOverflowModules && (
+          <Tooltip label={`全部工作台 (${navModules.length})`} side="right" disabled={allModulesOpen}>
+            <button
+              ref={allModBtnRef}
+              type="button"
+              aria-label="全部工作台"
+              onClick={() => setAllModulesOpen((v) => !v)}
+              className={`w-9 h-9 rounded-xl border inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+                allModulesOpen
+                  ? "bg-[var(--glass-active-pill)] border-[var(--hairline-strong)] text-[var(--text-primary)]"
+                  : "border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)]"
+              }`}
+            >
+              <LayoutGrid className="w-4 h-4" />
+            </button>
+          </Tooltip>
+        )}
+
+        {/* Solid hairline plug-in button (distinct Blocks icon so it never looks like a duplicate '+') */}
+        <Tooltip label="接入与管理子工作台" side="right">
           <button
             type="button"
-            aria-label={focusRunning ? "结束并保存本次用时" : "开始计时"}
-            onClick={onToggleFocus}
-            className={`relative w-9 h-9 rounded-xl inline-flex items-center justify-center transition-colors cursor-pointer ${
-              focusRunning
-                ? "bg-[var(--glass-active-pill)] text-[var(--text-primary)]"
-                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)]"
-            }`}
+            aria-label="接入与管理子工作台"
+            onClick={onOpenModuleDrawer}
+            className="w-9 h-9 rounded-xl border border-[var(--hairline-strong)] bg-[var(--glass-surface-soft)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] inline-flex items-center justify-center transition-colors cursor-pointer shrink-0"
           >
-            <Timer className="w-4 h-4" />
-            {focusRunning && (
-              <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-[var(--ok)] open-pulse" />
-            )}
+            <Blocks className="w-[16px] h-[16px]" />
           </button>
         </Tooltip>
       </div>
 
-      {/* Bottom: Quiet 1-click theme toggle + consolidated Appearance popover */}
-      <div className="relative z-10 flex flex-col items-center gap-1.5">
+      {/* ZONE 3: Bottom Host Chrome (Theme, Appearance Sliders, Settings) */}
+      <div className="relative z-10 flex flex-col items-center gap-1.5 shrink-0 pt-1 border-t border-[var(--hairline)]">
         <Tooltip
           label={settings.theme === "obsidian" ? "切换浅色模式" : "切换深色模式"}
           side="right"
@@ -198,8 +361,85 @@ export function SideDock({
             <SlidersHorizontal className="w-4 h-4" />
           </button>
         </Tooltip>
+
+        <Tooltip label="设置" side="right">
+          <button
+            type="button"
+            aria-label="设置"
+            aria-current={!activeModuleId && activeTab === "studio" ? "page" : undefined}
+            onClick={() => onTabChange("studio")}
+            className={`w-9 h-9 rounded-xl border inline-flex items-center justify-center transition-colors cursor-pointer ${
+              !activeModuleId && activeTab === "studio"
+                ? "bg-[var(--glass-active-pill)] border-[var(--hairline-strong)] text-[var(--text-primary)]"
+                : "border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)]"
+            }`}
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+        </Tooltip>
       </div>
 
+      {/* All Sub-Workbenches Overflow Popover (6+ modules) */}
+      {allModulesOpen &&
+        modPopPos &&
+        createPortal(
+          <div
+            ref={allModPopRef}
+            className="lg-popover anim-fade-up fixed w-[240px] rounded-2xl p-2.5 flex flex-col gap-1.5 z-[1500]"
+            style={{ left: modPopPos.left, top: modPopPos.top }}
+          >
+            <div className="px-2 py-1 flex items-center justify-between border-b border-[var(--hairline)]">
+              <span className="text-[12px] font-semibold text-[var(--text-primary)]">
+                全部子工作台
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setAllModulesOpen(false);
+                  onOpenModuleDrawer();
+                }}
+                className="text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                管理
+              </button>
+            </div>
+            <div className="flex flex-col gap-1 max-h-[260px] overflow-y-auto glass-scroll">
+              {navModules.map((m) => {
+                const active = activeModuleId === m.id;
+                const tone = getModuleAlertTone(m.id);
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => {
+                      setAllModulesOpen(false);
+                      onSelectModule(m.id);
+                    }}
+                    className={`h-8.5 px-2.5 rounded-xl flex items-center justify-between gap-2 text-[12px] cursor-pointer transition-colors ${
+                      active
+                        ? "bg-[var(--glass-active-pill)] text-[var(--text-primary)] font-semibold"
+                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)]"
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2 min-w-0 truncate">
+                      {renderModuleIcon(m.manifest.icon, m.manifest.short_label || m.manifest.name)}
+                      <span className="truncate">{m.manifest.nav?.label || m.manifest.name}</span>
+                    </span>
+                    {tone && (
+                      <span
+                        className="w-1.5 h-1.5 rounded-full shrink-0"
+                        style={{ background: tone === "critical" ? "var(--danger)" : "var(--warn)" }}
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>,
+          document.body,
+        )}
+
+      {/* Appearance & Wallpaper Quick Popover */}
       {appearanceOpen &&
         popPos &&
         createPortal(
@@ -225,7 +465,6 @@ export function SideDock({
               </button>
             </div>
 
-            {/* Continuous optical blur & panel translucency sliders */}
             <div className="flex flex-col gap-3">
               <div className="flex flex-col gap-1.5">
                 <div className="flex items-center justify-between text-[11.5px] text-[var(--text-muted)]">
@@ -268,7 +507,6 @@ export function SideDock({
               </div>
             </div>
 
-            {/* Background pack quick picker */}
             {packs.length > 1 && (
               <div className="flex flex-col gap-1.5">
                 <span className="text-[11px] text-[var(--text-muted)]">壁纸主题</span>
@@ -301,7 +539,6 @@ export function SideDock({
               </div>
             )}
 
-            {/* Clean boolean toggles (zero parallax!) */}
             <div className="flex flex-col gap-1.5 pt-2 border-t border-[var(--hairline)]">
               <button
                 type="button"
@@ -329,9 +566,7 @@ export function SideDock({
                 onClick={() => onPatchSettings({ pure_mode: !settings.pure_mode })}
                 className="flex items-center justify-between py-1 px-1 rounded-lg hover:bg-[var(--glass-surface-hover)] cursor-pointer text-left"
               >
-                <span className="text-[12px] text-[var(--text-secondary)]">
-                  隐藏背景
-                </span>
+                <span className="text-[12px] text-[var(--text-secondary)]">隐藏背景</span>
                 <span
                   className={`w-8 h-4.5 rounded-full p-0.5 transition-colors ${
                     settings.pure_mode ? "bg-[var(--ok)]" : "bg-[var(--hairline-strong)]"

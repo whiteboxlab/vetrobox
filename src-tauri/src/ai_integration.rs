@@ -1,13 +1,14 @@
 //! Automatic local AI assistant & CLI integration manager (zero manual terminal commands).
 //!
-//! Scans known local AI coding/agent skill directories (Antigravity, Claude Code, Codex, Cursor),
-//! installs the bundled `vetrobox` CLI + `vb` shim into user-local bin (adding to HKCU User PATH
-//! safely via PowerShell .NET API without `setx` 1024-char truncation), and writes `SKILL.md`.
+//! Delegates `SKILL.md` managed-block rendering, prompt-injection sanitization, and atomic file
+//! writes to `vetrobox_core::skill_sync` so CLI and GUI share one authoritative sync path.
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-
-const EMBEDDED_SKILL_MD: &str = include_str!("../../skills/vetrobox/SKILL.md");
+use vetrobox_core::models::ModuleRecord;
+use vetrobox_core::skill_sync::{
+    atomic_write_file, is_skill_up_to_date, render_skill_md, user_home_dir, CLIENT_SPECS,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AiClientStatus {
@@ -35,53 +36,6 @@ pub struct AiInstallResult {
     pub installed_clients: Vec<String>,
     pub notes: Vec<String>,
     pub status: AiIntegrationStatus,
-}
-
-struct ClientSpec {
-    id: &'static str,
-    name: &'static str,
-    /// Relative probe directories under user home that indicate this client is installed
-    probe_dirs: &'static [&'static str],
-    /// Relative path to `skills/vetrobox/SKILL.md` under user home
-    skill_rel: &'static str,
-}
-
-const CLIENT_SPECS: &[ClientSpec] = &[
-    ClientSpec {
-        id: "antigravity",
-        name: "Antigravity / 通用 Agent",
-        probe_dirs: &[".agents", ".gemini"],
-        skill_rel: ".agents/skills/vetrobox/SKILL.md",
-    },
-    ClientSpec {
-        id: "claude",
-        name: "Claude Code",
-        probe_dirs: &[".claude"],
-        skill_rel: ".claude/skills/vetrobox/SKILL.md",
-    },
-    ClientSpec {
-        id: "codex",
-        name: "Codex",
-        probe_dirs: &[".codex"],
-        skill_rel: ".codex/skills/vetrobox/SKILL.md",
-    },
-    ClientSpec {
-        id: "cursor",
-        name: "Cursor",
-        probe_dirs: &[".cursor"],
-        skill_rel: ".cursor/skills/vetrobox/SKILL.md",
-    },
-];
-
-fn user_home_dir() -> Option<PathBuf> {
-    #[cfg(target_os = "windows")]
-    {
-        std::env::var_os("USERPROFILE").map(PathBuf::from)
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        std::env::var_os("HOME").map(PathBuf::from)
-    }
 }
 
 pub fn user_cli_bin_dir(data_dir: &Path) -> PathBuf {
@@ -113,7 +67,6 @@ fn find_bundled_cli_exe() -> Option<PathBuf> {
             if sidecar.is_file() {
                 return Some(sidecar);
             }
-            // In `cargo tauri dev` with custom CARGO_TARGET_DIR, vetrobox.exe sits in the same debug/ folder
             if let Some(parent) = dir.parent() {
                 let dbg = parent.join("debug").join(bin_name);
                 if dbg.is_file() {
@@ -190,7 +143,6 @@ fn ensure_dir_in_user_path(bin_dir: &Path) -> std::result::Result<bool, String> 
         use std::process::Command;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let dir_str = bin_dir.to_string_lossy().replace('\'', "''");
-        // Uses .NET SetEnvironmentVariable('Path', ..., 'User') — avoids `setx` 1024-char truncation!
         let script = format!(
             "$d = '{dir_str}'; \
              $cur = [Environment]::GetEnvironmentVariable('Path', 'User'); \
@@ -208,7 +160,7 @@ fn ensure_dir_in_user_path(bin_dir: &Path) -> std::result::Result<bool, String> 
         if !out.status.success() {
             return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
         }
-        return Ok(true);
+        Ok(true)
     }
 
     #[cfg(not(target_os = "windows"))]
@@ -218,7 +170,11 @@ fn ensure_dir_in_user_path(bin_dir: &Path) -> std::result::Result<bool, String> 
     }
 }
 
-pub fn inspect_status_in(home: Option<&Path>, data_dir: &Path) -> AiIntegrationStatus {
+pub fn inspect_status_in(
+    home: Option<&Path>,
+    data_dir: &Path,
+    modules: &[ModuleRecord],
+) -> AiIntegrationStatus {
     let bin_dir = user_cli_bin_dir(data_dir);
     let bin_name = if cfg!(target_os = "windows") {
         "vetrobox.exe"
@@ -238,7 +194,7 @@ pub fn inspect_status_in(home: Option<&Path>, data_dir: &Path) -> AiIntegrationS
             (false, PathBuf::from(spec.skill_rel))
         };
         let (installed, up_to_date) = match std::fs::read_to_string(&skill_path) {
-            Ok(existing) => (true, existing.trim() == EMBEDDED_SKILL_MD.trim()),
+            Ok(existing) => (true, is_skill_up_to_date(&existing, modules)),
             Err(_) => (false, false),
         };
         clients.push(AiClientStatus {
@@ -260,9 +216,9 @@ pub fn inspect_status_in(home: Option<&Path>, data_dir: &Path) -> AiIntegrationS
     }
 }
 
-pub fn get_status(data_dir: &Path) -> AiIntegrationStatus {
+pub fn get_status(data_dir: &Path, modules: &[ModuleRecord]) -> AiIntegrationStatus {
     let home = user_home_dir();
-    inspect_status_in(home.as_deref(), data_dir)
+    inspect_status_in(home.as_deref(), data_dir, modules)
 }
 
 pub fn install_integration_in(
@@ -270,6 +226,7 @@ pub fn install_integration_in(
     data_dir: &Path,
     targets: &[String],
     install_cli: bool,
+    modules: &[ModuleRecord],
 ) -> std::result::Result<AiInstallResult, String> {
     let Some(home_dir) = home else {
         return Err("无法定位当前用户主目录".to_string());
@@ -305,7 +262,6 @@ pub fn install_integration_in(
         }
     }
 
-    // If caller passed empty targets, install for all detected clients (plus Antigravity universal fallback)
     let effective_ids: Vec<String> = if targets.is_empty() {
         let detected: Vec<String> = CLIENT_SPECS
             .iter()
@@ -327,14 +283,14 @@ pub fn install_integration_in(
             return Err(format!("不支持的 AI 客户端目标：{id}"));
         };
         let dst = home_dir.join(spec.skill_rel);
-        if let Some(parent) = dst.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        std::fs::write(&dst, EMBEDDED_SKILL_MD).map_err(|e| format!("写入 {} 技能失败：{e}", spec.name))?;
+        let existing = std::fs::read_to_string(&dst).ok();
+        let (rendered, _) = render_skill_md(existing.as_deref(), modules);
+        atomic_write_file(&dst, &rendered)
+            .map_err(|e| format!("写入 {} 技能失败：{e}", spec.name))?;
         installed_clients.push(spec.id.to_string());
     }
 
-    let status = inspect_status_in(Some(home_dir), data_dir);
+    let status = inspect_status_in(Some(home_dir), data_dir, modules);
     Ok(AiInstallResult {
         cli_installed_now,
         path_updated,
@@ -347,15 +303,17 @@ pub fn install_integration_in(
 pub fn install_integration(
     data_dir: &Path,
     targets: &[String],
+    modules: &[ModuleRecord],
 ) -> std::result::Result<AiInstallResult, String> {
     let home = user_home_dir();
-    install_integration_in(home.as_deref(), data_dir, targets, true)
+    install_integration_in(home.as_deref(), data_dir, targets, true, modules)
 }
 
 pub fn uninstall_client_skill_in(
     home: Option<&Path>,
     data_dir: &Path,
     target_id: &str,
+    modules: &[ModuleRecord],
 ) -> std::result::Result<AiIntegrationStatus, String> {
     let Some(home_dir) = home else {
         return Err("无法定位当前用户主目录".to_string());
@@ -368,17 +326,18 @@ pub fn uninstall_client_skill_in(
         std::fs::remove_file(&dst).map_err(|e| e.to_string())?;
     }
     if let Some(parent) = dst.parent() {
-        let _ = std::fs::remove_dir(parent); // removes only if empty
+        let _ = std::fs::remove_dir(parent);
     }
-    Ok(inspect_status_in(Some(home_dir), data_dir))
+    Ok(inspect_status_in(Some(home_dir), data_dir, modules))
 }
 
 pub fn uninstall_client_skill(
     data_dir: &Path,
     target_id: &str,
+    modules: &[ModuleRecord],
 ) -> std::result::Result<AiIntegrationStatus, String> {
     let home = user_home_dir();
-    uninstall_client_skill_in(home.as_deref(), data_dir, target_id)
+    uninstall_client_skill_in(home.as_deref(), data_dir, target_id, modules)
 }
 
 #[cfg(test)]
@@ -393,19 +352,18 @@ mod tests {
         std::fs::create_dir_all(home.join(".claude")).unwrap();
         std::fs::create_dir_all(&data).unwrap();
 
-        let st0 = inspect_status_in(Some(&home), &data);
+        let st0 = inspect_status_in(Some(&home), &data, &[]);
         assert!(st0.clients.iter().find(|c| c.id == "claude").unwrap().detected);
         assert!(!st0.clients.iter().find(|c| c.id == "claude").unwrap().installed);
 
-        let res = install_integration_in(Some(&home), &data, &[], false).unwrap();
+        let res = install_integration_in(Some(&home), &data, &[], false, &[]).unwrap();
         assert_eq!(res.installed_clients, vec!["claude".to_string()]);
         let cl = res.status.clients.iter().find(|c| c.id == "claude").unwrap();
         assert!(cl.installed && cl.up_to_date);
 
-        // Unknown target must fail cleanly
-        assert!(install_integration_in(Some(&home), &data, &["../evil".into()], false).is_err());
+        assert!(install_integration_in(Some(&home), &data, &["../evil".into()], false, &[]).is_err());
 
-        let st2 = uninstall_client_skill_in(Some(&home), &data, "claude").unwrap();
+        let st2 = uninstall_client_skill_in(Some(&home), &data, "claude", &[]).unwrap();
         assert!(!st2.clients.iter().find(|c| c.id == "claude").unwrap().installed);
 
         let _ = std::fs::remove_dir_all(&tmp);

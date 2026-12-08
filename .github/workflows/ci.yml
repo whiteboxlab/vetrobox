@@ -30,10 +30,11 @@ jobs:
       - name: Cache Rust build
         uses: swatinem/rust-cache@v2
 
-      - name: Install dependencies & build frontend
+      - name: Install dependencies, test & build frontend
         shell: pwsh
         run: |
           pnpm install --frozen-lockfile
+          pnpm test
           pnpm build
 
       - name: Verify MIT repo contains zero third-party packs

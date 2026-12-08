@@ -1,17 +1,18 @@
 mod ai_integration;
+mod host_platform;
 mod pack_registry;
 
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
-use std::net::TcpListener;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State};
-use vetrobox_core::ipc::{remove_ipc_endpoint, write_ipc_endpoint, IpcEndpoint, IpcEvent};
+use vetrobox_core::ipc::remove_ipc_endpoint;
+use vetrobox_core::skill_sync;
 use vetrobox_core::time_util::{logical_date_for_ms, now_ms};
 use vetrobox_core::*;
 
@@ -220,6 +221,10 @@ fn get_bootstrap(state: State<'_, AppState>) -> std::result::Result<serde_json::
     let focus = s.get_active_focus().map_err(err_str)?;
     let audit = s.list_audit(40).map_err(err_str)?;
     let analytics = s.analytics(7, Some(now)).map_err(err_str)?;
+    let _ = s.expire_stale_signals(now);
+    let modules = s.list_modules(true).map_err(err_str)?;
+    let pulse_widgets = s.list_pulse_widgets(now).map_err(err_str)?;
+    let signals = s.list_signals(now, false).map_err(err_str)?;
     Ok(serde_json::json!({
         "settings": settings,
         "rollover": rollover,
@@ -231,6 +236,9 @@ fn get_bootstrap(state: State<'_, AppState>) -> std::result::Result<serde_json::
         "analytics": analytics,
         "packs_dir": packs_dir(&state.data_dir).display().to_string(),
         "data_dir": state.data_dir.display().to_string(),
+        "modules": modules,
+        "pulse_widgets": pulse_widgets,
+        "signals": signals,
     }))
 }
 
@@ -379,15 +387,27 @@ fn import_ics_text(app: AppHandle, state: State<'_, AppState>, content: String) 
 }
 
 #[tauri::command]
-fn get_skill_md() -> String {
-    include_str!("../../skills/vetrobox/SKILL.md").to_string()
+fn get_skill_md(state: State<'_, AppState>) -> String {
+    let modules = state
+        .store
+        .lock()
+        .ok()
+        .and_then(|s| s.list_modules(true).ok())
+        .unwrap_or_default();
+    skill_sync::render_skill_md(None, &modules).0
 }
 
 #[tauri::command]
 fn get_ai_integration_status(
     state: State<'_, AppState>,
 ) -> std::result::Result<ai_integration::AiIntegrationStatus, String> {
-    Ok(ai_integration::get_status(&state.data_dir))
+    let modules = state
+        .store
+        .lock()
+        .map_err(err_str)?
+        .list_modules(true)
+        .map_err(err_str)?;
+    Ok(ai_integration::get_status(&state.data_dir, &modules))
 }
 
 #[tauri::command]
@@ -396,8 +416,14 @@ async fn install_ai_integration(
     targets: Vec<String>,
 ) -> std::result::Result<ai_integration::AiInstallResult, String> {
     let data_dir = state.data_dir.clone();
+    let modules = state
+        .store
+        .lock()
+        .map_err(err_str)?
+        .list_modules(true)
+        .map_err(err_str)?;
     tauri::async_runtime::spawn_blocking(move || {
-        ai_integration::install_integration(&data_dir, &targets)
+        ai_integration::install_integration(&data_dir, &targets, &modules)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -408,7 +434,186 @@ fn uninstall_ai_skill(
     state: State<'_, AppState>,
     target_id: String,
 ) -> std::result::Result<ai_integration::AiIntegrationStatus, String> {
-    ai_integration::uninstall_client_skill(&state.data_dir, &target_id)
+    let modules = state
+        .store
+        .lock()
+        .map_err(err_str)?
+        .list_modules(true)
+        .map_err(err_str)?;
+    ai_integration::uninstall_client_skill(&state.data_dir, &target_id, &modules)
+}
+
+#[tauri::command]
+fn sync_ai_skills(
+    state: State<'_, AppState>,
+) -> std::result::Result<skill_sync::SkillSyncReport, String> {
+    let modules = state
+        .store
+        .lock()
+        .map_err(err_str)?
+        .list_modules(true)
+        .map_err(err_str)?;
+    Ok(skill_sync::sync_all_installed_clients(&modules, None))
+}
+
+// ============================================================================
+// VetroBox 2.0 Host Platform Commands: Sub-Workbenches, Pulse & Signals
+// ============================================================================
+
+#[tauri::command]
+fn list_modules(state: State<'_, AppState>) -> std::result::Result<Vec<ModuleRecord>, String> {
+    let s = state.store.lock().map_err(err_str)?;
+    s.list_modules(true).map_err(err_str)
+}
+
+#[tauri::command]
+fn link_module(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    manifest_path: String,
+) -> std::result::Result<ModuleRecord, String> {
+    let trimmed = manifest_path.trim();
+    let (rec, all_mods) = if trimmed.to_ascii_lowercase().ends_with(".zip") {
+        let zip_p = Path::new(trimmed);
+        let manifest = host_platform::validate_community_module_zip(zip_p)?;
+        let extracted_manifest =
+            host_platform::extract_community_module_zip(zip_p, &state.data_dir, &manifest)?;
+        let mut s = state.store.lock().map_err(err_str)?;
+        let rec = s
+            .link_module(
+                Some(&extracted_manifest.display().to_string()),
+                ModuleSource::Zip,
+                manifest,
+            )
+            .map_err(err_str)?;
+        let all = s.list_modules(true).map_err(err_str)?;
+        (rec, all)
+    } else {
+        let mut s = state.store.lock().map_err(err_str)?;
+        let rec = s.link_module_from_path_or_url(trimmed).map_err(err_str)?;
+        let all = s.list_modules(true).map_err(err_str)?;
+        (rec, all)
+    };
+    let _ = skill_sync::sync_all_installed_clients(&all_mods, None);
+    emit_db_changed(&app, "manual", Some(format!("已接入子工作台「{}」", rec.manifest.name)), None);
+    Ok(rec)
+}
+
+#[tauri::command]
+fn set_module_enabled(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    module_id: String,
+    enabled: bool,
+    notify_level: Option<ModuleNotifyLevel>,
+) -> std::result::Result<ModuleRecord, String> {
+    let (rec, all_mods) = {
+        let mut s = state.store.lock().map_err(err_str)?;
+        let rec = s
+            .set_module_enabled(&module_id, enabled, notify_level)
+            .map_err(err_str)?;
+        let all = s.list_modules(true).map_err(err_str)?;
+        (rec, all)
+    };
+    let _ = skill_sync::sync_all_installed_clients(&all_mods, None);
+    emit_db_changed(&app, "manual", None, None);
+    Ok(rec)
+}
+
+#[tauri::command]
+fn remove_module(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    module_id: String,
+) -> std::result::Result<(), String> {
+    let all_mods = {
+        let mut s = state.store.lock().map_err(err_str)?;
+        s.remove_module(&module_id).map_err(err_str)?;
+        s.list_modules(true).map_err(err_str)?
+    };
+    let _ = skill_sync::sync_all_installed_clients(&all_mods, None);
+    emit_db_changed(&app, "manual", Some(format!("已移除模块 {module_id}")), None);
+    Ok(())
+}
+
+#[tauri::command]
+fn upsert_pulse_widget(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: UpsertPulseInput,
+) -> std::result::Result<PulseWidget, String> {
+    let mod_id = input.module_id.clone();
+    let mut s = state.store.lock().map_err(err_str)?;
+    let w = s.upsert_pulse_widget(&mod_id, input).map_err(err_str)?;
+    emit_db_changed(&app, &format!("mod:{mod_id}"), None, None);
+    Ok(w)
+}
+
+#[tauri::command]
+fn push_signal(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: PushSignalInput,
+) -> std::result::Result<SignalRecord, String> {
+    let mut s = state.store.lock().map_err(err_str)?;
+    let sig = s.push_signal(input).map_err(err_str)?;
+    emit_db_changed(&app, &format!("mod:{}", sig.module_id), None, None);
+    if sig.route_hint == SignalRouteHint::Pet || sig.severity == SignalSeverity::Critical {
+        let _ = app.emit("vetrobox://signal-arrived", &sig);
+    }
+    Ok(sig)
+}
+
+#[tauri::command]
+fn act_signal(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    signal_id: String,
+    action_type: SignalActionType,
+    action_id: Option<String>,
+    payload: Option<serde_json::Value>,
+) -> std::result::Result<SignalActResult, String> {
+    let res = {
+        let mut s = state.store.lock().map_err(err_str)?;
+        s.act_signal(&signal_id, action_type, action_id.as_deref(), payload)
+            .map_err(err_str)?
+    };
+    if let Some(ref url) = res.opened_url {
+        let _ = open_external_safe(url.clone());
+    }
+    emit_db_changed(&app, "manual", res.message.clone(), res.promoted_item.as_ref().map(|i| i.id.clone()));
+    Ok(res)
+}
+
+#[tauri::command]
+fn send_test_signal(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> std::result::Result<SendTestSignalResult, String> {
+    let (res, all_mods) = {
+        let mut s = state.store.lock().map_err(err_str)?;
+        let r = s.send_test_signal().map_err(err_str)?;
+        let all = s.list_modules(true).map_err(err_str)?;
+        (r, all)
+    };
+    let _ = skill_sync::sync_all_installed_clients(&all_mods, None);
+    emit_db_changed(&app, "mod:demo-feed", Some("已发送一条测试通知".into()), None);
+    let _ = app.emit("vetrobox://signal-arrived", &res.signal);
+    Ok(res)
+}
+
+#[tauri::command]
+async fn probe_module_health(
+    state: State<'_, AppState>,
+    module_id: String,
+) -> std::result::Result<ModuleHealthProbe, String> {
+    let rec = state
+        .store
+        .lock()
+        .map_err(err_str)?
+        .get_module(&module_id)
+        .map_err(err_str)?;
+    Ok(host_platform::probe_loopback_module(&rec).await)
 }
 
 #[tauri::command]
@@ -823,6 +1028,7 @@ fn expand_from_pet(
     app: AppHandle,
     state: State<'_, AppState>,
     item_id: Option<String>,
+    module_id: Option<String>,
 ) -> std::result::Result<(), String> {
     if let Some(pet_win) = app.get_webview_window("pet") {
         if pet_win.is_visible().unwrap_or(false) {
@@ -838,8 +1044,20 @@ fn expand_from_pet(
     let _ = main_win.show();
     let _ = main_win.set_focus();
     let _ = main_win.emit("vetrobox://main-visible", true);
-    if let Some(iid) = item_id.filter(|s| !s.trim().is_empty()) {
-        let _ = main_win.emit("vetrobox://focus-item", iid);
+    if let Some(mid) = module_id.filter(|s| !s.trim().is_empty()) {
+        let _ = main_win.emit(
+            "vetrobox://focus-module",
+            serde_json::json!({ "moduleId": mid, "route": null, "signalId": null }),
+        );
+    } else if let Some(iid) = item_id.filter(|s| !s.trim().is_empty()) {
+        if let Some(mid) = iid.strip_prefix("mod:") {
+            let _ = main_win.emit(
+                "vetrobox://focus-module",
+                serde_json::json!({ "moduleId": mid, "route": null, "signalId": null }),
+            );
+        } else {
+            let _ = main_win.emit("vetrobox://focus-item", iid);
+        }
     }
     Ok(())
 }
@@ -907,48 +1125,34 @@ fn get_pet_cursor_local(app: AppHandle) -> std::result::Result<PetCursorLocal, S
     Ok(PetCursorLocal { inside, x: lx, y: ly })
 }
 
-fn spawn_ipc_server(app: AppHandle, data_dir: PathBuf) {
-    let token = uuid::Uuid::now_v7().to_string();
-    let Ok(listener) = TcpListener::bind("127.0.0.1:0") else {
-        return;
-    };
-    let Ok(addr) = listener.local_addr() else {
-        return;
-    };
-    let ep = IpcEndpoint {
-        port: addr.port(),
-        token: token.clone(),
-        pid: std::process::id(),
-    };
-    let _ = write_ipc_endpoint(&data_dir, &ep);
-    std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
-            let mut reader = BufReader::new(stream);
-            let mut line = String::new();
-            if reader.read_line(&mut line).is_ok() {
-                if let Ok(ev) = serde_json::from_str::<IpcEvent>(line.trim()) {
-                    if ev.token != token {
-                        continue;
-                    }
-                    match ev.event.as_str() {
-                        "db_changed" => emit_db_changed(&app, &ev.actor, ev.message.clone(), ev.item_id.clone()),
-                        "notify" => {
-                            let _ = app.emit("vetrobox://pet-bubble", serde_json::json!({
-                                "actor": ev.actor,
-                                "message": ev.message.unwrap_or_default(),
-                            }));
-                        }
-                        "show_main" => {
-                            if let Some(st) = app.try_state::<AppState>() {
-                                let _ = expand_from_pet(app.clone(), st, None);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
+fn spawn_ipc_server(app: AppHandle, data_dir: PathBuf, store: Arc<Mutex<Store>>) {
+    let app_cb = app.clone();
+    let cb: host_platform::NotifyCallback = Arc::new(move |ev| match ev {
+        host_platform::HostNotify::DbChanged {
+            actor,
+            message,
+            item_id,
+        } => emit_db_changed(&app_cb, &actor, message, item_id),
+        host_platform::HostNotify::PetBubble { actor, message } => {
+            let _ = app_cb.emit(
+                "vetrobox://pet-bubble",
+                serde_json::json!({
+                    "actor": actor,
+                    "message": message,
+                }),
+            );
+        }
+        host_platform::HostNotify::ShowMain => {
+            if let Some(st) = app_cb.try_state::<AppState>() {
+                let _ = expand_from_pet(app_cb.clone(), st, None, None);
             }
         }
+        host_platform::HostNotify::SignalArrived(sig) => {
+            let _ = app_cb.emit("vetrobox://signal-arrived", sig.as_ref());
+        }
+    });
+    tauri::async_runtime::spawn(async move {
+        let _ = host_platform::start_dual_ipc_server(data_dir, store, cb).await;
     });
 }
 
@@ -1015,7 +1219,7 @@ fn spawn_reminder_scheduler(app: AppHandle, store: Arc<Mutex<Store>>) {
                             }
                             if let Some(due) = it.due_at {
                                 let past_ms = now - due;
-                                if past_ms >= 60_000 && past_ms < 24 * 3_600_000 {
+                                if (60_000..24 * 3_600_000).contains(&past_ms) {
                                     let k = format!("overdue:{}:{}", it.id, due);
                                     if s.mark_reminder_dispatched(&k).unwrap_or(false) {
                                         pending_alerts.push(ReminderPayload {
@@ -1058,12 +1262,21 @@ pub fn run() {
     let cleanup_dir = data_dir.clone();
 
     let proto_data_dir = data_dir.clone();
+    let mod_proto_data_dir = data_dir.clone();
+    let mod_proto_store = shared_store.clone();
 
     tauri::Builder::default()
         .register_asynchronous_uri_scheme_protocol("vetropack", move |_ctx, req, responder| {
             let dir = proto_data_dir.clone();
             std::thread::spawn(move || {
                 responder.respond(serve_vetropack_request(&dir, req));
+            });
+        })
+        .register_asynchronous_uri_scheme_protocol("vetromod", move |_ctx, req, responder| {
+            let dir = mod_proto_data_dir.clone();
+            let st = mod_proto_store.clone();
+            std::thread::spawn(move || {
+                responder.respond(host_platform::serve_vetromod_request(&dir, &st, req));
             });
         })
         .manage(AppState {
@@ -1086,7 +1299,7 @@ pub fn run() {
                 .on_menu_event(|app, ev| match ev.id.as_ref() {
                     "show" => {
                         if let Some(st) = app.try_state::<AppState>() {
-                            let _ = expand_from_pet(app.clone(), st, None);
+                            let _ = expand_from_pet(app.clone(), st, None, None);
                         }
                     }
                     "pet" => {
@@ -1105,14 +1318,24 @@ pub fn run() {
                 .on_tray_icon_event(|tray, ev| {
                     if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = ev {
                         if let Some(st) = tray.app_handle().try_state::<AppState>() {
-                            let _ = expand_from_pet(tray.app_handle().clone(), st, None);
+                            let _ = expand_from_pet(tray.app_handle().clone(), st, None, None);
                         }
                     }
                 })
                 .build(app)?;
 
-            spawn_ipc_server(handle.clone(), data_dir.clone());
+            spawn_ipc_server(handle.clone(), data_dir.clone(), shared_store.clone());
             spawn_reminder_scheduler(handle.clone(), shared_store.clone());
+
+            // Quietly heal installed AI clients' SKILL.md index on startup if modules drifted
+            let heal_store = shared_store.clone();
+            std::thread::spawn(move || {
+                if let Ok(s) = heal_store.lock() {
+                    if let Ok(mods) = s.list_modules(true) {
+                        let _ = skill_sync::sync_all_installed_clients(&mods, None);
+                    }
+                }
+            });
 
             if let Some(mw) = app.get_webview_window("main") {
                 let _ = mw.set_icon(tauri::include_image!("icons/128x128@2x.png"));
@@ -1179,6 +1402,16 @@ pub fn run() {
             get_ai_integration_status,
             install_ai_integration,
             uninstall_ai_skill,
+            sync_ai_skills,
+            list_modules,
+            link_module,
+            set_module_enabled,
+            remove_module,
+            upsert_pulse_widget,
+            push_signal,
+            act_signal,
+            send_test_signal,
+            probe_module_health,
             fetch_pack_registry,
             install_pack_from_url,
             install_pack_from_zip,

@@ -11,7 +11,7 @@
   },
   "app": {
     "security": {
-      "csp": "default-src 'self'; img-src 'self' data: blob: vetropack: http://vetropack.localhost; media-src 'self' data: blob: vetropack: http://vetropack.localhost; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost vetropack: http://vetropack.localhost"
+      "csp": "default-src 'self'; img-src 'self' data: blob: vetropack: http://vetropack.localhost vetromod: http://vetromod.localhost; media-src 'self' data: blob: vetropack: http://vetropack.localhost; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-src 'self' vetromod: http://vetromod.localhost http://127.0.0.1:* http://localhost:*; connect-src 'self' ipc: http://ipc.localhost vetropack: http://vetropack.localhost"
     },
     "windows": [
       {

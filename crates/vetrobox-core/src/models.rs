@@ -527,3 +527,926 @@ impl From<&Item> for CompactItem {
         }
     }
 }
+
+// ============================================================================
+// VetroBox 2.0 Host Platform: Sub-Workbenches, Pulse Widgets, Signals & Outbox
+// ============================================================================
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_schema_version() -> u32 {
+    1
+}
+
+fn default_mod_version() -> String {
+    "0.1.0".to_string()
+}
+
+fn default_string_type() -> String {
+    "string".to_string()
+}
+
+fn default_action_style() -> String {
+    "subtle".to_string()
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModuleKind {
+    #[default]
+    Headless,
+    Bundle,
+    LocalApp,
+}
+
+impl ModuleKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ModuleKind::Headless => "headless",
+            ModuleKind::Bundle => "bundle",
+            ModuleKind::LocalApp => "local_app",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "headless" => Ok(ModuleKind::Headless),
+            "bundle" => Ok(ModuleKind::Bundle),
+            "local_app" => Ok(ModuleKind::LocalApp),
+            other => Err(VetroError::Validation(format!("unknown module kind: {other}"))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModuleSource {
+    #[default]
+    LocalLink,
+    Zip,
+    Registry,
+}
+
+impl ModuleSource {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ModuleSource::LocalLink => "local_link",
+            ModuleSource::Zip => "zip",
+            ModuleSource::Registry => "registry",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self> {
+        match s {
+            "local_link" => Ok(ModuleSource::LocalLink),
+            "zip" => Ok(ModuleSource::Zip),
+            "registry" => Ok(ModuleSource::Registry),
+            other => Err(VetroError::Validation(format!("unknown module source: {other}"))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignalKind {
+    Milestone,
+    Window,
+    #[default]
+    Decision,
+    Incident,
+}
+
+impl SignalKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            SignalKind::Milestone => "milestone",
+            SignalKind::Window => "window",
+            SignalKind::Decision => "decision",
+            SignalKind::Incident => "incident",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "milestone" => Ok(SignalKind::Milestone),
+            "window" => Ok(SignalKind::Window),
+            "decision" => Ok(SignalKind::Decision),
+            "incident" => Ok(SignalKind::Incident),
+            other => Err(VetroError::Validation(format!("unknown signal kind: {other}"))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignalSeverity {
+    #[default]
+    Info,
+    Warn,
+    Critical,
+}
+
+impl SignalSeverity {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            SignalSeverity::Info => "info",
+            SignalSeverity::Warn => "warn",
+            SignalSeverity::Critical => "critical",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "info" => Ok(SignalSeverity::Info),
+            "warn" | "warning" => Ok(SignalSeverity::Warn),
+            "critical" | "error" => Ok(SignalSeverity::Critical),
+            other => Err(VetroError::Validation(format!("unknown signal severity: {other}"))),
+        }
+    }
+}
+
+/// Strictly bounded external module routing intent.
+/// External modules are permanently forbidden from triggering fullscreen `ReminderCard` / `portrait_card`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignalRouteHint {
+    BentoOnly,
+    #[default]
+    Queue,
+    Pet,
+}
+
+impl SignalRouteHint {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            SignalRouteHint::BentoOnly => "bento_only",
+            SignalRouteHint::Queue => "queue",
+            SignalRouteHint::Pet => "pet",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "bento_only" | "bento" => Ok(SignalRouteHint::BentoOnly),
+            "queue" => Ok(SignalRouteHint::Queue),
+            "pet" => Ok(SignalRouteHint::Pet),
+            other => Err(VetroError::Validation(format!(
+                "invalid route_hint '{other}' (allowed: bento_only | queue | pet; fullscreen portrait_card is forbidden for external modules)"
+            ))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignalStatus {
+    #[default]
+    Unread,
+    Acked,
+    Resolved,
+    Expired,
+}
+
+impl SignalStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            SignalStatus::Unread => "unread",
+            SignalStatus::Acked => "acked",
+            SignalStatus::Resolved => "resolved",
+            SignalStatus::Expired => "expired",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self> {
+        match s {
+            "unread" => Ok(SignalStatus::Unread),
+            "acked" => Ok(SignalStatus::Acked),
+            "resolved" => Ok(SignalStatus::Resolved),
+            "expired" => Ok(SignalStatus::Expired),
+            other => Err(VetroError::Validation(format!("unknown signal status: {other}"))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PulseStatus {
+    #[default]
+    Ok,
+    Warn,
+    Critical,
+    Idle,
+}
+
+impl PulseStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            PulseStatus::Ok => "ok",
+            PulseStatus::Warn => "warn",
+            PulseStatus::Critical => "critical",
+            PulseStatus::Idle => "idle",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "ok" => Ok(PulseStatus::Ok),
+            "warn" => Ok(PulseStatus::Warn),
+            "critical" => Ok(PulseStatus::Critical),
+            "idle" => Ok(PulseStatus::Idle),
+            other => Err(VetroError::Validation(format!("unknown pulse status: {other}"))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeltaTone {
+    #[default]
+    Neutral,
+    Ok,
+    Warn,
+    Critical,
+}
+
+impl DeltaTone {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            DeltaTone::Neutral => "neutral",
+            DeltaTone::Ok => "ok",
+            DeltaTone::Warn => "warn",
+            DeltaTone::Critical => "critical",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "neutral" => Ok(DeltaTone::Neutral),
+            "ok" => Ok(DeltaTone::Ok),
+            "warn" => Ok(DeltaTone::Warn),
+            "critical" => Ok(DeltaTone::Critical),
+            other => Err(VetroError::Validation(format!("unknown delta_tone: {other}"))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignalActionType {
+    OpenUrl,
+    PromoteToItem,
+    Snooze,
+    Dismiss,
+    Enqueue,
+    NavigateModule,
+    Webhook,
+    Ack,
+}
+
+impl SignalActionType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            SignalActionType::OpenUrl => "open_url",
+            SignalActionType::PromoteToItem => "promote_to_item",
+            SignalActionType::Snooze => "snooze",
+            SignalActionType::Dismiss => "dismiss",
+            SignalActionType::Enqueue => "enqueue",
+            SignalActionType::NavigateModule => "navigate_module",
+            SignalActionType::Webhook => "webhook",
+            SignalActionType::Ack => "ack",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "open_url" => Ok(SignalActionType::OpenUrl),
+            "promote_to_item" => Ok(SignalActionType::PromoteToItem),
+            "snooze" => Ok(SignalActionType::Snooze),
+            "dismiss" => Ok(SignalActionType::Dismiss),
+            "enqueue" => Ok(SignalActionType::Enqueue),
+            "navigate_module" => Ok(SignalActionType::NavigateModule),
+            "webhook" => Ok(SignalActionType::Webhook),
+            "ack" => Ok(SignalActionType::Ack),
+            other => Err(VetroError::Validation(format!("unknown signal action type: {other}"))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModuleNotifyLevel {
+    Bento,
+    Queue,
+    #[default]
+    Pet,
+}
+
+impl ModuleNotifyLevel {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ModuleNotifyLevel::Bento => "bento",
+            ModuleNotifyLevel::Queue => "queue",
+            ModuleNotifyLevel::Pet => "pet",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "bento" | "bento_only" => Ok(ModuleNotifyLevel::Bento),
+            "queue" => Ok(ModuleNotifyLevel::Queue),
+            "pet" => Ok(ModuleNotifyLevel::Pet),
+            other => Err(VetroError::Validation(format!(
+                "unknown notify_level: {other}"
+            ))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ModuleNavConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub order: i32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ModulePulseConfig {
+    #[serde(default)]
+    pub default_pinned: bool,
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ModuleSurfaceConfig {
+    #[serde(rename = "type", default)]
+    pub surface_type: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub entry: Option<String>,
+    #[serde(default)]
+    pub health_url: Option<String>,
+    #[serde(default = "default_true")]
+    pub transparent: bool,
+    #[serde(default)]
+    pub start_hint: Option<String>,
+    #[serde(default)]
+    pub mode: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModulePermissions {
+    #[serde(default = "default_true")]
+    pub signals: bool,
+    #[serde(default = "default_true")]
+    pub pulse: bool,
+    #[serde(default)]
+    pub items_write: bool,
+    #[serde(default)]
+    pub pet_bubble: bool,
+    #[serde(default)]
+    pub kv_store: bool,
+    #[serde(default)]
+    pub network: Vec<String>,
+}
+
+impl Default for ModulePermissions {
+    fn default() -> Self {
+        Self {
+            signals: true,
+            pulse: true,
+            items_write: false,
+            pet_bubble: false,
+            kv_store: false,
+            network: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiCommandArg {
+    pub name: String,
+    #[serde(rename = "type", default = "default_string_type")]
+    pub arg_type: String,
+    #[serde(default)]
+    pub required: bool,
+    #[serde(default)]
+    pub desc: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiCommandHandler {
+    #[serde(rename = "type")]
+    pub handler_type: String, // "http" | "host_action" | "local_exec"
+    #[serde(default)]
+    pub method: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub action: Option<String>,
+    #[serde(default)]
+    pub argv: Vec<String>,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiCommandSpec {
+    pub name: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub args: Vec<AiCommandArg>,
+    pub handler: AiCommandHandler,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ModuleWebhookConfig {
+    pub action_url: String,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModuleManifest {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub short_label: Option<String>,
+    #[serde(default = "default_mod_version")]
+    pub version: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub kind: ModuleKind,
+    #[serde(default)]
+    pub nav: Option<ModuleNavConfig>,
+    #[serde(default)]
+    pub pulse: Option<ModulePulseConfig>,
+    #[serde(default)]
+    pub surface: Option<ModuleSurfaceConfig>,
+    #[serde(default)]
+    pub webhook: Option<ModuleWebhookConfig>,
+    #[serde(default)]
+    pub permissions: ModulePermissions,
+    #[serde(default)]
+    pub ai_commands: Vec<AiCommandSpec>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModuleRecord {
+    pub id: String,
+    pub source: ModuleSource,
+    pub manifest_path: Option<String>,
+    pub manifest: ModuleManifest,
+    pub enabled: bool,
+    pub nav_order: i32,
+    pub notify_level: ModuleNotifyLevel,
+    pub granted_perms: ModulePermissions,
+    pub installed_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PulseWidget {
+    pub module_id: String,
+    pub label: String,
+    pub value: String,
+    pub delta: Option<String>,
+    pub delta_tone: Option<DeltaTone>,
+    pub status: PulseStatus,
+    pub footer_text: Option<String>,
+    pub pending_count: i64,
+    pub target_route: Option<String>,
+    pub ttl_sec: Option<i64>,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UpsertPulseInput {
+    #[serde(default)]
+    pub module_id: String,
+    pub label: String,
+    pub value: String,
+    #[serde(default)]
+    pub delta: Option<String>,
+    #[serde(default)]
+    pub delta_tone: Option<DeltaTone>,
+    #[serde(default)]
+    pub status: Option<PulseStatus>,
+    #[serde(default)]
+    pub footer_text: Option<String>,
+    #[serde(default)]
+    pub pending_count: Option<i64>,
+    #[serde(default)]
+    pub target_route: Option<String>,
+    #[serde(default)]
+    pub ttl_sec: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SignalMetric {
+    pub value: String,
+    #[serde(default)]
+    pub delta: Option<String>,
+    #[serde(default)]
+    pub tone: Option<DeltaTone>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SignalAction {
+    pub id: String,
+    pub label: String,
+    #[serde(default = "default_action_style")]
+    pub style: String, // "primary" | "subtle" | "ghost" | "danger"
+    #[serde(rename = "type")]
+    pub action_type: SignalActionType,
+    #[serde(default)]
+    pub target: Option<String>,
+    #[serde(default)]
+    pub minutes: Option<i64>,
+    #[serde(default)]
+    pub payload: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SignalRecord {
+    pub id: String,
+    pub module_id: String,
+    pub module_label: Option<String>,
+    pub dedup_key: Option<String>,
+    pub hit_count: i64,
+    pub kind: SignalKind,
+    pub severity: SignalSeverity,
+    pub route_hint: SignalRouteHint,
+    pub title: String,
+    pub summary: Option<String>,
+    pub metric: Option<SignalMetric>,
+    pub actions: Vec<SignalAction>,
+    pub linked_item_id: Option<String>,
+    pub status: SignalStatus,
+    pub snoozed_until: Option<i64>,
+    pub expires_at: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PushSignalInput {
+    pub module_id: String,
+    #[serde(default)]
+    pub module_label: Option<String>,
+    #[serde(default)]
+    pub dedup_key: Option<String>,
+    #[serde(default)]
+    pub kind: Option<SignalKind>,
+    #[serde(default)]
+    pub severity: Option<SignalSeverity>,
+    #[serde(default)]
+    pub route_hint: Option<SignalRouteHint>,
+    pub title: String,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub metric: Option<SignalMetric>,
+    #[serde(default)]
+    pub actions: Option<Vec<SignalAction>>,
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+    #[serde(default)]
+    pub ttl_sec: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SignalActResult {
+    pub signal: SignalRecord,
+    pub promoted_item: Option<Item>,
+    pub navigate_module_id: Option<String>,
+    pub navigate_route: Option<String>,
+    pub opened_url: Option<String>,
+    pub outbox_seq: Option<i64>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SendTestSignalResult {
+    pub module: ModuleRecord,
+    pub widget: PulseWidget,
+    pub signal: SignalRecord,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModuleActionEvent {
+    pub seq: i64,
+    pub module_id: String,
+    pub signal_id: Option<String>,
+    pub action_id: String,
+    pub payload: Option<serde_json::Value>,
+    pub created_at: i64,
+    pub consumed_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModuleHealthProbe {
+    pub module_id: String,
+    pub reachable: bool,
+    pub status_code: Option<u16>,
+    pub latency_ms: Option<u64>,
+    pub error: Option<String>,
+    pub checked_at: i64,
+}
+
+pub const RESERVED_MODULE_IDS: &[&str] = &[
+    "list", "link", "install", "upgrade", "enable", "disable", "remove", "poll", "sync-ai",
+    "spec", "init", "validate", "secret", "run", "help", "core", "host", "home", "studio",
+    "_sdk",
+];
+
+pub fn validate_module_id(id: &str) -> Result<()> {
+    let s = id.trim();
+    if s.is_empty() || s.len() > 32 {
+        return Err(VetroError::Validation(
+            "module id must be 1..=32 characters".to_string(),
+        ));
+    }
+    let first = s.as_bytes()[0];
+    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
+        return Err(VetroError::Validation(format!(
+            "module id '{s}' must start with a lowercase ASCII letter or digit"
+        )));
+    }
+    if !s
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+    {
+        return Err(VetroError::Validation(format!(
+            "module id '{s}' may only contain a-z, 0-9, '-', '_'"
+        )));
+    }
+    if RESERVED_MODULE_IDS.contains(&s) {
+        return Err(VetroError::Validation(format!(
+            "module id '{s}' is reserved by VetroBox host/CLI"
+        )));
+    }
+    Ok(())
+}
+
+pub fn validate_command_name(name: &str) -> Result<()> {
+    let s = name.trim();
+    if s.is_empty() || s.len() > 32 {
+        return Err(VetroError::Validation(
+            "ai_command name must be 1..=32 characters".to_string(),
+        ));
+    }
+    let first = s.as_bytes()[0];
+    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
+        return Err(VetroError::Validation(format!(
+            "ai_command name '{s}' must start with a lowercase letter or digit"
+        )));
+    }
+    if !s
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return Err(VetroError::Validation(format!(
+            "ai_command name '{s}' may only contain a-z, 0-9, '-'"
+        )));
+    }
+    if s == "help" {
+        return Err(VetroError::Validation(
+            "ai_command name 'help' is reserved".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validates a strict local loopback URL (`http://127.0.0.1[:port][/path]` or `http://localhost[:port][/path]`).
+/// Blocks userinfo spoofing (`http://127.0.0.1@evil.com`), non-loopback hosts, and control chars.
+pub fn validate_loopback_url(raw: &str) -> Result<(String, u16, String)> {
+    let u = raw.trim();
+    if u.is_empty() || u.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(VetroError::Validation("invalid loopback URL".to_string()));
+    }
+    let rest = u.strip_prefix("http://").ok_or_else(|| {
+        VetroError::Validation("local_app URL must start with http://127.0.0.1 or http://localhost".to_string())
+    })?;
+    let (authority, path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, "/"),
+    };
+    if authority.contains('@') || authority.is_empty() {
+        return Err(VetroError::Validation("URL authority must not contain userinfo".to_string()));
+    }
+    let (host, port) = match authority.split_once(':') {
+        Some((h, p)) => {
+            let parsed = p.parse::<u16>().map_err(|_| {
+                VetroError::Validation(format!("invalid port in loopback URL: {u}"))
+            })?;
+            if parsed == 0 {
+                return Err(VetroError::Validation("port cannot be 0".to_string()));
+            }
+            (h, parsed)
+        }
+        None => (authority, 80u16),
+    };
+    if host != "127.0.0.1" && host != "localhost" {
+        return Err(VetroError::Validation(format!(
+            "only 127.0.0.1 or localhost loopback hosts are allowed, got '{host}'"
+        )));
+    }
+    Ok((host.to_string(), port, path.to_string()))
+}
+
+pub fn validate_safe_rel_path(rel: &str) -> Result<()> {
+    let s = rel.trim();
+    if s.is_empty()
+        || s.contains("..")
+        || s.starts_with('/')
+        || s.starts_with('\\')
+        || s.contains(':')
+        || s.chars().any(|c| c.is_control())
+    {
+        return Err(VetroError::Validation(format!(
+            "invalid relative bundle path: '{rel}'"
+        )));
+    }
+    Ok(())
+}
+
+pub const FORBIDDEN_COMMUNITY_ARCHIVE_EXTS: &[&str] = &[
+    ".exe", ".dll", ".ps1", ".bat", ".cmd", ".msi", ".vbs", ".scr", ".com", ".sh", ".lnk", ".hta",
+    ".jar",
+];
+
+/// Validates a file path inside a community module ZIP archive: blocks path traversal,
+/// NUL/control bytes, absolute/drive paths, and executable script/binary extensions.
+pub fn validate_community_archive_entry(name: &str) -> Result<()> {
+    if name.contains('\0') {
+        return Err(VetroError::Validation("archive entry contains NUL byte".into()));
+    }
+    let normalized = name.replace('\\', "/");
+    validate_safe_rel_path(&normalized)?;
+    let lower = normalized.to_ascii_lowercase();
+    for ext in FORBIDDEN_COMMUNITY_ARCHIVE_EXTS {
+        if lower.ends_with(ext) {
+            return Err(VetroError::Validation(format!(
+                "security block: community module archive forbids executable file '{name}'"
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_module_manifest(manifest: &ModuleManifest, source: ModuleSource) -> Result<()> {
+    if manifest.schema_version != 1 {
+        return Err(VetroError::Validation(format!(
+            "unsupported module schema_version {} (expected 1)",
+            manifest.schema_version
+        )));
+    }
+    validate_module_id(&manifest.id)?;
+    let name = manifest.name.trim();
+    if name.is_empty() || name.chars().count() > 64 {
+        return Err(VetroError::Validation(
+            "module name must be 1..=64 characters".to_string(),
+        ));
+    }
+
+    match manifest.kind {
+        ModuleKind::LocalApp => {
+            let surf = manifest.surface.as_ref().ok_or_else(|| {
+                VetroError::Validation("local_app module requires surface.url".to_string())
+            })?;
+            let url = surf.url.as_deref().ok_or_else(|| {
+                VetroError::Validation("local_app module requires surface.url".to_string())
+            })?;
+            validate_loopback_url(url)?;
+            if let Some(h) = surf.health_url.as_deref().filter(|s| !s.trim().is_empty()) {
+                validate_loopback_url(h)?;
+            }
+        }
+        ModuleKind::Bundle => {
+            let surf = manifest.surface.as_ref().ok_or_else(|| {
+                VetroError::Validation("bundle module requires surface.entry".to_string())
+            })?;
+            let entry = surf.entry.as_deref().unwrap_or("dist/index.html");
+            validate_safe_rel_path(entry)?;
+        }
+        ModuleKind::Headless => {}
+    }
+
+    if let Some(wh) = &manifest.webhook {
+        validate_loopback_url(&wh.action_url)?;
+    }
+
+    for net in &manifest.permissions.network {
+        let trimmed = net.trim();
+        if trimmed.is_empty()
+            || trimmed.chars().any(|c| c.is_control() || c.is_whitespace() || c == ';')
+            || !(trimmed.starts_with("http://127.0.0.1")
+                || trimmed.starts_with("http://localhost")
+                || trimmed.starts_with("https://"))
+        {
+            return Err(VetroError::Validation(format!(
+                "invalid permissions.network entry: '{net}'"
+            )));
+        }
+    }
+
+    let mut seen_cmds = std::collections::HashSet::new();
+    for cmd in &manifest.ai_commands {
+        validate_command_name(&cmd.name)?;
+        if !seen_cmds.insert(cmd.name.clone()) {
+            return Err(VetroError::Validation(format!(
+                "duplicate ai_command name: '{}'",
+                cmd.name
+            )));
+        }
+        match cmd.handler.handler_type.as_str() {
+            "http" => {
+                let p = cmd.handler.path.as_deref().unwrap_or("");
+                if !p.starts_with('/') || p.chars().any(|c| c.is_control() || c.is_whitespace()) {
+                    return Err(VetroError::Validation(format!(
+                        "ai_command '{}' http handler requires path starting with '/'",
+                        cmd.name
+                    )));
+                }
+                let base_url = manifest
+                    .surface
+                    .as_ref()
+                    .and_then(|s| s.url.as_deref())
+                    .ok_or_else(|| {
+                        VetroError::Validation(format!(
+                            "ai_command '{}' uses http handler but module has no loopback surface.url",
+                            cmd.name
+                        ))
+                    })?;
+                validate_loopback_url(base_url)?;
+            }
+            "host_action" => {
+                let act = cmd.handler.action.as_deref().unwrap_or("enqueue");
+                if !matches!(act, "enqueue" | "signal_push" | "pulse_update") {
+                    return Err(VetroError::Validation(format!(
+                        "ai_command '{}' unsupported host_action '{act}'",
+                        cmd.name
+                    )));
+                }
+            }
+            "local_exec" => {
+                if source != ModuleSource::LocalLink {
+                    return Err(VetroError::Validation(format!(
+                        "security block: community/zip module '{}' is forbidden from declaring local_exec command '{}'",
+                        manifest.id, cmd.name
+                    )));
+                }
+                if cmd.handler.argv.is_empty() || cmd.handler.argv[0].trim().is_empty() {
+                    return Err(VetroError::Validation(format!(
+                        "ai_command '{}' local_exec requires non-empty argv array",
+                        cmd.name
+                    )));
+                }
+                if cmd.handler.argv.iter().any(|a| a.contains('\0')) {
+                    return Err(VetroError::Validation(format!(
+                        "ai_command '{}' argv contains NUL byte",
+                        cmd.name
+                    )));
+                }
+                // Block direct shell wrapper invocation to prevent shell-string injection
+                let bin_lower = cmd.handler.argv[0].trim().to_ascii_lowercase();
+                let is_shell = matches!(
+                    bin_lower.as_str(),
+                    "cmd" | "cmd.exe" | "sh" | "/bin/sh" | "bash" | "/bin/bash" | "powershell" | "powershell.exe" | "pwsh" | "pwsh.exe"
+                );
+                let has_shell_exec_flag = cmd.handler.argv.iter().skip(1).any(|a| {
+                    let al = a.to_ascii_lowercase();
+                    al == "/c" || al == "-c" || al == "-command"
+                });
+                if is_shell && has_shell_exec_flag {
+                    return Err(VetroError::Validation(format!(
+                        "ai_command '{}' local_exec forbids shell command strings (invoke executable directly with argv array)",
+                        cmd.name
+                    )));
+                }
+            }
+            other => {
+                return Err(VetroError::Validation(format!(
+                    "ai_command '{}' has unknown handler type '{other}'",
+                    cmd.name
+                )));
+            }
+        }
+    }
+    Ok(())
+}

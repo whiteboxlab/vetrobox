@@ -10,6 +10,7 @@ interface DailyMatrixViewProps {
   occurrences: DailyOccurrence[];
   logicalToday: string;
   rolloverHhmm: string;
+  embedded?: boolean;
   onSettle: (itemId: string, logicalDate: string, status: ItemStatus, skipReason?: string) => void;
   onSelectItem: (id: string) => void;
   onOpenCreateDaily: () => void;
@@ -65,6 +66,7 @@ export const DailyMatrixView = memo(function DailyMatrixView({
   occurrences,
   logicalToday,
   rolloverHhmm,
+  embedded = false,
   onSettle,
   onSelectItem,
   onOpenCreateDaily,
@@ -167,8 +169,12 @@ export const DailyMatrixView = memo(function DailyMatrixView({
 
   return (
     <section
-      data-glass-region="daily"
-      className="lg-panel lg-sheen flex-1 min-w-0 min-h-0 rounded-[22px] p-5 flex flex-col gap-4 overflow-hidden"
+      data-glass-region={embedded ? undefined : "daily"}
+      className={
+        embedded
+          ? "flex-1 min-w-0 min-h-0 flex flex-col gap-3.5 overflow-hidden"
+          : "lg-panel lg-sheen flex-1 min-w-0 min-h-0 rounded-[22px] p-5 flex flex-col gap-4 overflow-hidden"
+      }
     >
       <div className="relative z-10 flex items-center justify-between gap-3 flex-wrap shrink-0">
         <div>

@@ -33,7 +33,7 @@ export interface RenderParams {
   regions: GlassRect[];
 }
 
-const MAX_RECTS = 16;
+const MAX_RECTS = 32;
 
 const FULLSCREEN_VS = `#version 300 es
 precision highp float;

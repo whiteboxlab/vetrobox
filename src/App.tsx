@@ -6,28 +6,35 @@ import { prefetchMediaBlobUrl } from "./lib/mediaCache";
 import type {
   ActionPlaybook,
   ActiveTab,
+  AiIntegrationStatus,
   AppSettings,
   BootstrapPayload,
   CreateItemInput,
+  Item,
   ItemStatus,
+  ModuleNotifyLevel,
   PetPack,
   ReminderPayload,
+  SignalAction,
+  SignalActionType,
+  SignalRecord,
 } from "./lib/types";
 import { TopBar } from "./components/TopBar";
 import { SideDock } from "./components/SideDock";
-import { RolloverPill } from "./components/RolloverPill";
 import { TimetableView } from "./components/TimetableView";
-import { DailyMatrixView } from "./components/DailyMatrixView";
+import { PlanView, type PlanSubTab } from "./components/PlanView";
 import { AnalyticsView } from "./components/AnalyticsView";
 import { PetStudioView } from "./components/PetStudioView";
+import { SubWorkbenchStage } from "./components/SubWorkbenchStage";
 import { AnchorDrawer } from "./components/AnchorDrawer";
+import { ModuleConnectDrawer } from "./components/ModuleConnectDrawer";
 import { CreateModal } from "./components/CreateModal";
 import { FocusWidget } from "./components/FocusWidget";
 import { ReminderCard } from "./components/ReminderCard";
 import { ToastStack, type ToastItem } from "./components/ToastStack";
 import { WallpaperStage } from "./components/WallpaperStage";
 import { PetMedia } from "./components/PetMedia";
-import { ChevronRight, Database, EyeOff, Plus, Sparkles } from "lucide-react";
+import { ChevronRight, Database, EyeOff, Plus, Radio, Sparkles } from "lucide-react";
 
 function formatElapsedHuman(totalSec: number): string {
   const sec = Math.max(0, Math.round(totalSec));
@@ -39,20 +46,40 @@ function formatElapsedHuman(totalSec: number): string {
   return m > 0 ? `${h} 小时 ${m} 分钟` : `${h} 小时`;
 }
 
+function parseInitialTab(): { tab: ActiveTab; planSub: PlanSubTab } {
+  const q = new URLSearchParams(window.location.search).get("tab");
+  if (q === "daily") return { tab: "plan", planSub: "habits" };
+  if (q === "plan") return { tab: "plan", planSub: "habits" };
+  if (q === "analytics" || q === "studio" || q === "timetable") {
+    return { tab: q, planSub: "habits" };
+  }
+  return { tab: "timetable", planSub: "habits" };
+}
+
 export default function App() {
+  const initialRoute = useMemo(() => parseInitialTab(), []);
   const [boot, setBoot] = useState<BootstrapPayload | null>(null);
   const [packs, setPacks] = useState<PetPack[]>([DEFAULT_PRISM_PACK]);
-  const [activeTab, setActiveTab] = useState<ActiveTab>(() => {
-    const q = new URLSearchParams(window.location.search).get("tab") as ActiveTab | null;
-    return q && ["timetable", "daily", "analytics", "studio"].includes(q) ? q : "timetable";
+  const [aiStatus, setAiStatus] = useState<AiIntegrationStatus | null>(null);
+  const [aiInstalling, setAiInstalling] = useState(false);
+
+  const [activeTab, setActiveTab] = useState<ActiveTab>(initialRoute.tab);
+  const [planSubTab, setPlanSubTab] = useState<PlanSubTab>(initialRoute.planSub);
+  const [visitedTabs, setVisitedTabs] = useState<Set<ActiveTab>>(
+    () => new Set([initialRoute.tab]),
+  );
+
+  // Sub-workbench navigation state (independent from core 3 tabs + bottom settings)
+  const [activeModuleId, setActiveModuleId] = useState<string | null>(() => {
+    const q = new URLSearchParams(window.location.search);
+    return q.get("mod") || q.get("module");
   });
-  const [visitedTabs, setVisitedTabs] = useState<Set<ActiveTab>>(() => {
-    const q = new URLSearchParams(window.location.search).get("tab") as ActiveTab | null;
-    const initial: ActiveTab =
-      q && ["timetable", "daily", "analytics", "studio"].includes(q) ? q : "timetable";
-    return new Set([initial]);
-  });
+  const [activeModuleRoute, setActiveModuleRoute] = useState<string | null>(null);
+  const [activeModuleSignalId, setActiveModuleSignalId] = useState<string | null>(null);
+  const [moduleDrawerOpen, setModuleDrawerOpen] = useState(false);
+
   const selectTab = useCallback((next: ActiveTab) => {
+    setActiveModuleId(null);
     setActiveTab(next);
     setVisitedTabs((prev) => {
       if (prev.has(next)) return prev;
@@ -61,11 +88,17 @@ export default function App() {
       return copy;
     });
   }, []);
+
   const [selectedId, setSelectedId] = useState<string | null>(
     () => new URLSearchParams(window.location.search).get("open"),
   );
   const [createOpen, setCreateOpen] = useState(false);
-  const [createSlot, setCreateSlot] = useState<{ start?: number; end?: number; daily?: boolean }>({});
+  const [createSlot, setCreateSlot] = useState<{
+    start?: number;
+    end?: number;
+    daily?: boolean;
+    ongoing?: boolean;
+  }>({});
   const [rangeDays, setRangeDays] = useState(7);
   const [demoBusy, setDemoBusy] = useState(false);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -94,6 +127,7 @@ export default function App() {
   const lastLocalMutationAtRef = useRef(0);
   const settingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
   const bootItemsRef = useRef<BootstrapPayload["items"]>([]);
+  const bootModulesRef = useRef<BootstrapPayload["modules"]>([]);
 
   const pushToast = useCallback(
     (kind: ToastItem["kind"], message: string, onUndo?: () => void) => {
@@ -134,6 +168,15 @@ export default function App() {
     }
   }, [pushToast]);
 
+  const refreshAiStatus = useCallback(async () => {
+    try {
+      const st = await api.getAiIntegrationStatus();
+      setAiStatus(st);
+    } catch {
+      // non-fatal
+    }
+  }, []);
+
   const scheduleRemoteRefresh = useCallback(() => {
     if (refreshDebounceRef.current !== null) {
       window.clearTimeout(refreshDebounceRef.current);
@@ -146,18 +189,21 @@ export default function App() {
 
   useEffect(() => {
     refresh();
+    void refreshAiStatus();
     api.listPacks().then((list) => {
       setPacks(list);
-      // In local preview or when user installed local packs, support ?pack=<id>&theme=<t>&tab=<tab>&glass=<g>
       const params = new URLSearchParams(window.location.search);
       const qPack = params.get("pack");
       const qTheme = params.get("theme");
-      const qTab = params.get("tab") as ActiveTab | null;
+      const qTab = params.get("tab");
       const qGlass = params.get("glass") as AppSettings["glass_intensity"] | null;
       const qBlur = params.get("blur");
       const qPure = params.get("pure");
       const qOpen = params.get("open");
-      if (qTab && ["timetable", "daily", "analytics", "studio"].includes(qTab)) {
+      if (qTab === "daily") {
+        setPlanSubTab("habits");
+        selectTab("plan");
+      } else if (qTab === "timetable" || qTab === "plan" || qTab === "analytics" || qTab === "studio") {
         selectTab(qTab);
       }
       if (qOpen) setSelectedId(qOpen);
@@ -195,7 +241,15 @@ export default function App() {
         if (wp.data_url) setSysWallpaper(wp.data_url);
       });
     }
-  }, [refresh, selectTab]);
+  }, [refresh, refreshAiStatus, selectTab]);
+
+  // Notify pet window when pure wallpaper showcase mode toggles
+  useEffect(() => {
+    if (!isTauri()) return;
+    import("@tauri-apps/api/event")
+      .then(({ emit }) => emit("vetrobox://showcase-changed", showcaseMode))
+      .catch(() => {});
+  }, [showcaseMode]);
 
   const reloadPacks = useCallback(async () => {
     const list = await api.listPacks();
@@ -203,7 +257,18 @@ export default function App() {
     await refresh();
   }, [refresh]);
 
-  // Listen to real-time IPC events from Rust (CLI mutations, reminders, window visibility, pack changes)
+  const handleOpenModule = useCallback(
+    (moduleId: string, route?: string | null, signalId?: string | null) => {
+      setSelectedId(null);
+      setModuleDrawerOpen(false);
+      setActiveModuleId(moduleId);
+      setActiveModuleRoute(route ?? null);
+      setActiveModuleSignalId(signalId ?? null);
+    },
+    [],
+  );
+
+  // Listen to real-time IPC events from Rust (CLI mutations, reminders, external signals)
   useEffect(() => {
     if (!isTauri()) return;
     const unsubs: Array<() => void> = [];
@@ -224,12 +289,25 @@ export default function App() {
           }
         }),
       );
+      // ReminderCard full-screen overlay is strictly reserved for user personal schedules
       unsubs.push(
         await listen<ReminderPayload>("vetrobox://reminder", (ev) => {
           if (ev.payload.tier === "portrait_card") {
             setActiveReminder(ev.payload);
           } else {
             pushToast("info", `提醒：${ev.payload.title} · ${ev.payload.subtitle}`);
+          }
+        }),
+      );
+      // External module signals NEVER trigger full-screen ReminderCard
+      unsubs.push(
+        await listen<SignalRecord>("vetrobox://signal-arrived", (ev) => {
+          scheduleRemoteRefresh();
+          if (ev.payload?.severity === "critical") {
+            pushToast(
+              "info",
+              `${ev.payload.module_label || ev.payload.module_id}：${ev.payload.title}`,
+            );
           }
         }),
       );
@@ -242,8 +320,22 @@ export default function App() {
         await listen<string>("vetrobox://focus-item", (ev) => {
           const id = String(ev.payload || "").trim();
           if (id) {
-            setActiveTab("timetable");
+            setActiveModuleId(null);
+            selectTab("timetable");
+            setModuleDrawerOpen(false);
             setSelectedId(id);
+          }
+        }),
+      );
+      unsubs.push(
+        await listen<{
+          moduleId?: string;
+          route?: string | null;
+          signalId?: string | null;
+        }>("vetrobox://focus-module", (ev) => {
+          const modId = String(ev.payload?.moduleId || "").trim();
+          if (modId) {
+            handleOpenModule(modId, ev.payload?.route ?? null, ev.payload?.signalId ?? null);
           }
         }),
       );
@@ -252,14 +344,63 @@ export default function App() {
       if (refreshDebounceRef.current !== null) window.clearTimeout(refreshDebounceRef.current);
       unsubs.forEach((fn) => fn());
     };
-  }, [scheduleRemoteRefresh, pushToast, reloadPacks]);
+  }, [scheduleRemoteRefresh, pushToast, reloadPacks, selectTab, handleOpenModule]);
 
-  // Global keyboard shortcuts (Esc exits Pure Wallpaper Showcase; N creates new task)
+  const handleForwardHotkey = useCallback(
+    (shortcut: string) => {
+      const s = shortcut.toLowerCase();
+      if (s === "escape") {
+        if (showcaseMode) setShowcaseMode(false);
+        else if (moduleDrawerOpen) setModuleDrawerOpen(false);
+        else if (selectedId) setSelectedId(null);
+        else if (activeModuleId) setActiveModuleId(null);
+        return;
+      }
+      if (s === "ctrl+1") {
+        selectTab("timetable");
+      } else if (s === "ctrl+2") {
+        selectTab("plan");
+      } else if (s === "ctrl+3") {
+        selectTab("analytics");
+      } else if (s.startsWith("ctrl+")) {
+        const num = Number(s.slice(5));
+        if (num >= 4 && num <= 8) {
+          const navMods = bootModulesRef.current
+            .filter((m) => m.enabled && m.manifest.nav?.enabled !== false)
+            .sort((a, b) => a.nav_order - b.nav_order);
+          const target = navMods[num - 4];
+          if (target) handleOpenModule(target.id);
+        }
+      }
+    },
+    [showcaseMode, moduleDrawerOpen, selectedId, activeModuleId, selectTab, handleOpenModule],
+  );
+
+  // Global keyboard shortcuts (Esc, N, Ctrl+1..8)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && showcaseMode) {
+      if (e.key === "Escape") {
+        if (showcaseMode) {
+          e.preventDefault();
+          setShowcaseMode(false);
+        } else if (moduleDrawerOpen) {
+          e.preventDefault();
+          setModuleDrawerOpen(false);
+        } else if (selectedId) {
+          e.preventDefault();
+          setSelectedId(null);
+        }
+        return;
+      }
+      if (
+        !showcaseMode &&
+        (e.ctrlKey || e.metaKey) &&
+        !e.altKey &&
+        !e.shiftKey &&
+        /^[1-8]$/.test(e.key)
+      ) {
         e.preventDefault();
-        setShowcaseMode(false);
+        handleForwardHotkey(`ctrl+${e.key}`);
         return;
       }
       if (
@@ -271,7 +412,7 @@ export default function App() {
         !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)
       ) {
         e.preventDefault();
-        setCreateSlot({ daily: false });
+        setCreateSlot({});
         setCreateOpen(true);
       }
     };
@@ -282,14 +423,14 @@ export default function App() {
       window.removeEventListener("keydown", onKey);
       document.removeEventListener("visibilitychange", onVis);
     };
-  }, [showcaseMode]);
+  }, [showcaseMode, moduleDrawerOpen, selectedId, handleForwardHotkey]);
 
   const settings = boot?.settings ?? DEFAULT_SETTINGS;
   settingsRef.current = settings;
   bootItemsRef.current = boot?.items ?? [];
+  bootModulesRef.current = boot?.modules ?? [];
   activeFocusRef.current = boot?.active_focus ?? null;
 
-  // Keep pause tracking scoped cleanly to the active focus session id
   const activeFocusId = boot?.active_focus?.id ?? null;
   useEffect(() => {
     setFocusPause((prev) => {
@@ -297,6 +438,7 @@ export default function App() {
       return { sessionId: activeFocusId, paused: false, pausedTotalMs: 0, pausedAtMs: null };
     });
   }, [activeFocusId]);
+
   const effectiveTheme: "obsidian" | "daylight" = (() => {
     const qTheme = new URLSearchParams(window.location.search).get("theme");
     if (!boot && (qTheme === "daylight" || qTheme === "obsidian")) return qTheme;
@@ -312,11 +454,11 @@ export default function App() {
     [packs, settings.active_pack_id],
   );
 
-  // Sync architectural theme, continuous glass blur sheen, and panel translucency (bg_opacity)
   const effectiveGlassBlur = Math.max(
     0,
     Math.min(24, Number.isFinite(settings.glass_blur) ? settings.glass_blur : 9),
   );
+
   useEffect(() => {
     const root = document.documentElement;
     root.dataset.theme = effectiveTheme;
@@ -330,7 +472,6 @@ export default function App() {
       panelAlpha + (effectiveTheme === "daylight" ? 0.12 : 0.15),
     );
     const barAlpha = Math.min(0.92, panelAlpha + 0.11);
-    // Subtle sheen responds smoothly to blur without shifting overall panel brightness
     const blurNorm = effectiveGlassBlur / 24;
     const sheenOpacity =
       effectiveTheme === "daylight"
@@ -440,6 +581,20 @@ export default function App() {
       }
     },
     [markLocalMutation, refresh, pushToast, handleUndo],
+  );
+
+  const handleDeferTomorrow = useCallback(
+    async (id: string) => {
+      try {
+        markLocalMutation();
+        await api.deferItem(id, null, Date.now() + 24 * 3_600_000);
+        await refresh();
+        pushToast("info", "已顺延截止时间至明天");
+      } catch (err) {
+        pushToast("error", String(err));
+      }
+    },
+    [markLocalMutation, refresh, pushToast],
   );
 
   const handleDelete = useCallback(
@@ -582,6 +737,130 @@ export default function App() {
     [markLocalMutation, refresh, pushToast],
   );
 
+  // Module & Signal Handlers
+  const handleActSignalRaw = useCallback(
+    async (
+      signalId: string,
+      actionType: SignalActionType,
+      actionId?: string | null,
+      payload?: Record<string, unknown> | null,
+    ) => {
+      try {
+        markLocalMutation();
+        const res = await api.actSignal(signalId, actionType, actionId, payload);
+        await refresh();
+        if (res.navigate_module_id) {
+          handleOpenModule(res.navigate_module_id, res.navigate_route, signalId);
+        } else if (res.message) {
+          pushToast("success", res.message);
+        }
+      } catch (err) {
+        pushToast("error", `操作失败：${String(err)}`);
+      }
+    },
+    [markLocalMutation, refresh, handleOpenModule, pushToast],
+  );
+
+  const handleActSignalObj = useCallback(
+    (signalId: string, action: SignalAction) => {
+      const payload: Record<string, unknown> = { ...(action.payload ?? {}) };
+      if (action.target) payload.target = action.target;
+      if (action.minutes != null) payload.minutes = action.minutes;
+      void handleActSignalRaw(signalId, action.type, action.id, payload);
+    },
+    [handleActSignalRaw],
+  );
+
+  const handleLinkModule = useCallback(
+    async (manifestPath: string) => {
+      try {
+        markLocalMutation();
+        const mod = await api.linkModule(manifestPath);
+        await refresh();
+        void refreshAiStatus();
+        pushToast("success", `已挂载「${mod.manifest.name}」`);
+      } catch (err) {
+        pushToast("error", `挂载失败：${String(err)}`);
+      }
+    },
+    [markLocalMutation, refresh, refreshAiStatus, pushToast],
+  );
+
+  const handleToggleModule = useCallback(
+    async (moduleId: string, enabled: boolean, notifyLevel?: ModuleNotifyLevel) => {
+      try {
+        markLocalMutation();
+        await api.setModuleEnabled(moduleId, enabled, notifyLevel);
+        if (!enabled && activeModuleId === moduleId) setActiveModuleId(null);
+        await refresh();
+        void refreshAiStatus();
+      } catch (err) {
+        pushToast("error", `更新模块失败：${String(err)}`);
+      }
+    },
+    [markLocalMutation, activeModuleId, refresh, refreshAiStatus, pushToast],
+  );
+
+  const handleRemoveModule = useCallback(
+    async (moduleId: string) => {
+      try {
+        markLocalMutation();
+        await api.removeModule(moduleId);
+        if (activeModuleId === moduleId) setActiveModuleId(null);
+        await refresh();
+        void refreshAiStatus();
+        pushToast("info", "已移除子工作台");
+      } catch (err) {
+        pushToast("error", `移除失败：${String(err)}`);
+      }
+    },
+    [markLocalMutation, activeModuleId, refresh, refreshAiStatus, pushToast],
+  );
+
+  const handleSyncAiSkills = useCallback(async () => {
+    try {
+      const rep = await api.syncAiSkills();
+      await refreshAiStatus();
+      pushToast(
+        "success",
+        rep.synced_clients.length > 0
+          ? `已同步子工作台命令到 ${rep.synced_clients.length} 个 AI 助手`
+          : "当前没有已接入的 AI 助手需要同步",
+      );
+    } catch (err) {
+      pushToast("error", `同步 AI 命令失败：${String(err)}`);
+    }
+  }, [refreshAiStatus, pushToast]);
+
+  const handleSendTestSignal = useCallback(async () => {
+    try {
+      markLocalMutation();
+      await api.sendTestSignal();
+      await refresh();
+      pushToast("success", "测试信号已送达主屏与今天要做列表");
+    } catch (err) {
+      pushToast("error", `发送失败：${String(err)}`);
+    }
+  }, [markLocalMutation, refresh, pushToast]);
+
+  const handleQuickInstallAi = useCallback(async () => {
+    setAiInstalling(true);
+    try {
+      const res = await api.installAiIntegration();
+      setAiStatus(res.status);
+      pushToast(
+        "success",
+        res.installed_clients.length > 0
+          ? `已接入 ${res.installed_clients.length} 个本机 AI 助手`
+          : "本机 AI 助手已是最新配置",
+      );
+    } catch (err) {
+      pushToast("error", `接入 AI 失败：${String(err)}`);
+    } finally {
+      setAiInstalling(false);
+    }
+  }, [pushToast]);
+
   const handleSeedDemo = useCallback(async () => {
     setDemoBusy(true);
     try {
@@ -607,10 +886,7 @@ export default function App() {
         return found?.tags.some((t) => t.toLowerCase() === "demo") ? null : cur;
       });
       await refresh();
-      pushToast(
-        "info",
-        removed > 0 ? `已清空 ${removed} 条示例数据` : "当前没有示例数据",
-      );
+      pushToast("info", removed > 0 ? `已清空 ${removed} 条示例数据` : "当前没有示例数据");
     } catch (err) {
       pushToast("error", `清空示例数据失败：${String(err)}`);
     } finally {
@@ -644,22 +920,55 @@ export default function App() {
   );
 
   const handleToggleSelectItem = useCallback((id: string) => {
+    setModuleDrawerOpen(false);
     setSelectedId((cur) => (cur === id ? null : id));
   }, []);
 
   const handleSelectItemDirect = useCallback((id: string) => {
+    setModuleDrawerOpen(false);
     setSelectedId(id);
   }, []);
 
-  const handleQuickAddInbox = useCallback(
+  const handleQuickAddToday = useCallback(
     (title: string) => {
-      void handleCreate({ title, time_kind: "inbox", source: { agent: "manual" } });
+      void handleCreate({
+        title,
+        time_kind: "inbox",
+        tags: ["today"],
+        source: { agent: "manual" },
+      });
     },
     [handleCreate],
   );
 
+  const handleQuickAddBacklog = useCallback(
+    (title: string) => {
+      void handleCreate({
+        title,
+        time_kind: "inbox",
+        source: { agent: "manual" },
+      });
+    },
+    [handleCreate],
+  );
+
+  const handleAddToToday = useCallback(
+    async (item: Item) => {
+      try {
+        markLocalMutation();
+        const nextTags = item.tags.includes("today") ? item.tags : [...item.tags, "today"];
+        await api.updateItem(item.id, { tags: nextTags });
+        await refresh();
+        pushToast("success", `已加入今天要做「${item.title}」`);
+      } catch (err) {
+        pushToast("error", String(err));
+      }
+    },
+    [markLocalMutation, refresh, pushToast],
+  );
+
   const handleCreateAtSlot = useCallback((start: number, end: number) => {
-    setCreateSlot({ start, end, daily: false });
+    setCreateSlot({ start, end });
     setCreateOpen(true);
   }, []);
 
@@ -668,16 +977,18 @@ export default function App() {
     setCreateOpen(true);
   }, []);
 
-  const handleStudioNotify = useCallback(
-    (m: string) => pushToast("success", m),
-    [pushToast],
-  );
+  const handleOpenCreateOngoing = useCallback(() => {
+    setCreateSlot({ ongoing: true });
+    setCreateOpen(true);
+  }, []);
+
+  const handleStudioNotify = useCallback((m: string) => pushToast("success", m), [pushToast]);
 
   const handleTestReminderCard = useCallback(() => {
     setActiveReminder({
       item_id: bootItemsRef.current[0]?.id ?? "",
       title: "续费个人域名与 DNS 解析核对",
-      subtitle: "演示提醒效果 · 包含 3 个步骤和费用备注",
+      subtitle: "个人日程强提醒演示 · 包含 3 个步骤和费用备注",
       tier: "portrait_card",
       agent: "claude",
       has_detail: true,
@@ -707,10 +1018,26 @@ export default function App() {
     [boot?.items, selectedId],
   );
 
+  const activeModule = useMemo(
+    () =>
+      activeModuleId
+        ? boot?.modules.find((m) => m.id === activeModuleId) ?? null
+        : null,
+    [boot?.modules, activeModuleId],
+  );
+
   const hasDemoItems = useMemo(
     () => Boolean(boot?.items.some((i) => i.tags.some((t) => t.toLowerCase() === "demo"))),
     [boot?.items],
   );
+
+  const todayFocusMin = useMemo(() => {
+    if (!boot) return 0;
+    const todayHeat = boot.analytics.heatmap.find(
+      (h) => h.date === boot.rollover.logical_today,
+    );
+    return todayHeat?.focus_min ?? 0;
+  }, [boot]);
 
   const activeBg = useMemo(() => {
     if (settings.pure_mode) return null;
@@ -733,7 +1060,6 @@ export default function App() {
 
   const activeBgPosition = activeBg?.objectPosition || "72% center";
 
-  // Quietly warm other local packs' 2K video blobs into RAM after startup (0ms switch latency!)
   useEffect(() => {
     if (settings.pure_mode || settings.breath_mode === "off" || packs.length <= 1) return;
     let alive = true;
@@ -778,7 +1104,6 @@ export default function App() {
     });
   }, [wallpaperPacks, activePack.id, patchSettings]);
 
-  // Keep live wallpaper playing smoothly while main window is visible; pause only when hidden/pet/off
   const allowBgVideoPlay =
     Boolean(activeBgVideoUrl) &&
     mainVisible &&
@@ -790,7 +1115,8 @@ export default function App() {
     settings.rollover_minute,
   ).padStart(2, "0")}`;
 
-  // Browser preview minimized desktop-pet simulation
+  const isHome = !activeModuleId && activeTab === "timetable";
+
   if (previewPetMode) {
     return (
       <div
@@ -856,7 +1182,6 @@ export default function App() {
 
       {showcaseMode ? (
         <>
-          {/* Full-bleed draggable backdrop — double-click or Esc restores workbench immediately */}
           <div
             className="tauri-drag absolute inset-0 z-10 cursor-default"
             onDoubleClick={() => setShowcaseMode(false)}
@@ -891,290 +1216,384 @@ export default function App() {
         </>
       ) : (
         <>
-          {/* LAYER 1: Airy Minimal Window Header */}
+          {/* LAYER 1: Minimal Window Header (breadcrumb on sub-workbench; off-home alert pill only) */}
           <TopBar
             onCollapseToPet={handleCollapseToPet}
             onEnterShowcase={handleEnterShowcase}
-            leftExtra={
-              boot ? (
-                <RolloverPill
-                  rollover={boot.rollover}
-                  rolloverHhmm={rolloverHhmm}
-                  onRetroCheckin={(id, d) => handleSettleDaily(id, d, "completed")}
-                  onSkipDaily={(id, d, reason) => handleSettleDaily(id, d, "skipped", reason)}
-                  onMissDaily={(id, d) => handleSettleDaily(id, d, "missed")}
-                  onCompleteOverdue={(id) => handleComplete(id)}
-                  onDeferTomorrow={async (id) => {
-                    markLocalMutation();
-                    await api.deferItem(id, null, Date.now() + 24 * 3_600_000);
-                    await refresh();
-                    pushToast("info", "已顺延截止时间至明天");
-                  }}
-                  onOpenItem={(id) => {
-                    setSelectedId(id);
-                    selectTab("timetable");
-                  }}
-                />
-              ) : null
-            }
+            isHome={isHome}
+            activeModule={activeModule}
+            onGoHome={() => selectTab("timetable")}
+            signals={boot?.signals ?? []}
+            rollover={boot?.rollover ?? null}
+            rolloverHhmm={rolloverHhmm}
+            onActSignal={handleActSignalRaw}
+            onRetroCheckin={(id, d) => handleSettleDaily(id, d, "completed")}
+            onSkipDaily={(id, d, reason) => handleSettleDaily(id, d, "skipped", reason)}
+            onMissDaily={(id, d) => handleSettleDaily(id, d, "missed")}
+            onCompleteOverdue={(id) => handleComplete(id)}
+            onDeferTomorrow={handleDeferTomorrow}
+            onOpenItem={(id) => {
+              setActiveModuleId(null);
+              selectTab("timetable");
+              setModuleDrawerOpen(false);
+              setSelectedId(id);
+            }}
           />
 
-      {/* Optional Empty-State Action Bar when ledger has zero items (never overwrites real tasks) */}
-      {boot && boot.items.length === 0 && (
-        <div className="relative z-20 px-4 pt-1 pb-0.5 flex items-center justify-center">
-          <div
-            data-glass-region="empty-pill"
-            className="lg-pill anim-drawer rounded-full pl-4 pr-1.5 py-1.5 flex items-center gap-3 text-[12px] flex-wrap justify-center"
-          >
-            <span className="text-[var(--text-secondary)] flex items-center gap-1.5">
-              <Database className="w-3.5 h-3.5 text-[var(--accent)]" />
-              还没有任务，可以载入示例数据看看效果，或直接新建一条
-            </span>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                disabled={demoBusy}
-                onClick={handleSeedDemo}
-                className="h-7 px-3 rounded-full text-[12px] font-semibold bg-[var(--accent)] text-[var(--text-on-accent)] hover:opacity-90 disabled:opacity-50 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+          {/* Optional Empty-State Action Bar when ledger & signals are both empty */}
+          {boot && boot.items.length === 0 && boot.signals.length === 0 && (
+            <div className="relative z-20 px-4 pt-1 pb-0.5 flex items-center justify-center">
+              <div
+                data-glass-region="empty-pill"
+                className="lg-pill anim-drawer rounded-full pl-4 pr-1.5 py-1.5 flex items-center gap-3 text-[12px] flex-wrap justify-center"
               >
-                载入示例数据
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setCreateSlot({ daily: activeTab === "daily" });
-                  setCreateOpen(true);
-                }}
-                className="h-7 px-3 rounded-full text-[12px] font-medium bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-              >
-                <Plus className="w-3 h-3" />
-                新建任务
-              </button>
+                <span className="text-[var(--text-secondary)] flex items-center gap-1.5">
+                  <Database className="w-3.5 h-3.5 text-[var(--accent)]" />
+                  还没有安排，可以载入示例看看效果，或直接记一条
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={demoBusy}
+                    onClick={handleSeedDemo}
+                    className="h-7 px-3 rounded-full text-[12px] font-semibold bg-[var(--accent)] text-[var(--text-on-accent)] hover:opacity-90 disabled:opacity-50 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  >
+                    载入示例数据
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCreateSlot({});
+                      setCreateOpen(true);
+                    }}
+                    className="h-7 px-3 rounded-full text-[12px] font-medium bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  >
+                    <Plus className="w-3 h-3" />
+                    新建事项
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedId(null);
+                      setModuleDrawerOpen(true);
+                    }}
+                    className="h-7 px-3 rounded-full text-[12px] font-medium bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  >
+                    <Radio className="w-3 h-3" />
+                    接入子工作台
+                  </button>
+                </div>
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          )}
 
-      {/* LAYER 3: Main Workbench Workspace — Left Vertical Dock + Spacious Content */}
-      <main className="relative z-10 flex-1 min-h-0 px-5 pt-0.5 pb-4 flex gap-3.5 overflow-hidden">
-        <SideDock
-          activeTab={activeTab}
-          onTabChange={selectTab}
-          settings={settings}
-          onPatchSettings={patchSettings}
-          packs={packs}
-          activePack={activePack}
-          onOpenCreate={() => {
-            setCreateSlot({ daily: activeTab === "daily" });
-            setCreateOpen(true);
-          }}
-          onToggleFocus={() => {
-            if (boot?.active_focus) handleStopFocus(true);
-            else handleStartFocus(selectedId);
-          }}
-          focusRunning={Boolean(boot?.active_focus)}
-          unsettledBadge={boot?.rollover.unsettled_occurrences.length ?? 0}
-        />
-
-        {!boot ? (
-          <div className="flex-1 flex items-center justify-center text-[13px] text-[var(--text-muted)]">
-            正在加载…
-          </div>
-        ) : (
-          <>
-            {visitedTabs.has("timetable") && (
-              <div
-                className={
-                  activeTab === "timetable"
-                    ? "tab-pane flex-1 min-w-0 min-h-0 flex gap-3.5"
-                    : "hidden"
-                }
-              >
-                <TimetableView
-                  items={boot.items}
-                  dailies={boot.dailies}
-                  selectedId={selectedId}
-                  activeFocus={boot.active_focus}
-                  focusPaused={
-                    Boolean(boot.active_focus) &&
-                    focusPause.sessionId === boot.active_focus?.id &&
-                    focusPause.paused
-                  }
-                  focusPausedTotalMs={
-                    boot.active_focus && focusPause.sessionId === boot.active_focus.id
-                      ? focusPause.pausedTotalMs
-                      : 0
-                  }
-                  focusPausedAtMs={
-                    boot.active_focus && focusPause.sessionId === boot.active_focus.id
-                      ? focusPause.pausedAtMs
-                      : null
-                  }
-                  onSelectItem={handleToggleSelectItem}
-                  onCompleteItem={handleComplete}
-                  onUpdatePlaybook={handleUpdatePlaybook}
-                  onToggleDaily={(itemId, targetDone) =>
-                    void handleSettleDaily(
-                      itemId,
-                      boot.rollover.logical_today,
-                      targetDone ? "completed" : "pending",
-                    )
-                  }
-                  onQuickAddInbox={handleQuickAddInbox}
-                  onScheduleDrop={handleScheduleDrop}
-                  onCreateAtSlot={handleCreateAtSlot}
-                  onStartFocus={handleStartFocus}
-                  onToggleFocusPause={handleToggleFocusPause}
-                  onStopFocus={handleStopFocus}
-                />
-              </div>
-            )}
-
-            {visitedTabs.has("daily") && (
-              <div
-                className={
-                  activeTab === "daily"
-                    ? "tab-pane flex-1 min-w-0 min-h-0 flex"
-                    : "hidden"
-                }
-              >
-                <DailyMatrixView
-                  dailies={boot.dailies}
-                  occurrences={boot.occurrences}
-                  logicalToday={boot.rollover.logical_today}
-                  rolloverHhmm={rolloverHhmm}
-                  onSettle={handleSettleDaily}
-                  onSelectItem={handleSelectItemDirect}
-                  onOpenCreateDaily={handleOpenCreateDaily}
-                />
-              </div>
-            )}
-
-            {visitedTabs.has("analytics") && (
-              <div
-                className={
-                  activeTab === "analytics"
-                    ? "tab-pane flex-1 min-w-0 min-h-0 flex"
-                    : "hidden"
-                }
-              >
-                <AnalyticsView
-                  report={boot.analytics}
-                  auditEntries={boot.audit}
-                  rangeDays={rangeDays}
-                  onChangeRange={handleRangeChange}
-                  onCopyReviewPrompt={handleCopyReview}
-                  onUndo={handleUndo}
-                  onSelectItem={handleSelectItemDirect}
-                />
-              </div>
-            )}
-
-            {visitedTabs.has("studio") && (
-              <div
-                className={
-                  activeTab === "studio"
-                    ? "tab-pane flex-1 min-w-0 min-h-0 flex"
-                    : "hidden"
-                }
-              >
-                <PetStudioView
-                  active={activeTab === "studio"}
-                  packs={packs}
-                  activePack={activePack}
-                  settings={settings}
-                  packsDir={boot.packs_dir}
-                  hasDemoItems={hasDemoItems}
-                  demoBusy={demoBusy}
-                  onPatchSettings={patchSettings}
-                  onReloadPacks={reloadPacks}
-                  onNotify={handleStudioNotify}
-                  onError={(m) => pushToast("error", m)}
-                  onTestReminderCard={handleTestReminderCard}
-                  onCollapseToPet={handleCollapseToPet}
-                  onSeedDemo={handleSeedDemo}
-                  onClearDemo={handleClearDemo}
-                />
-              </div>
-            )}
-
-            {/* Right Slide-in Optional Human Action Anchor Drawer */}
-            <AnchorDrawer
-              item={selectedItem}
-              activeFocusItemId={boot.active_focus?.item_id ?? null}
-              focusPaused={
-                Boolean(boot.active_focus) &&
-                focusPause.sessionId === boot.active_focus?.id &&
-                focusPause.paused
-              }
-              onClose={() => setSelectedId(null)}
-              onUpdatePlaybook={handleUpdatePlaybook}
-              onComplete={handleComplete}
-              onReopen={async (id) => {
-                markLocalMutation();
-                await api.updateItem(id, { status: "pending" });
-                await refresh();
+          {/* LAYER 3: Main Workbench Workspace — 3-Zone Left Dock + Spacious Content */}
+          <main className="relative z-10 flex-1 min-h-0 px-5 pt-0.5 pb-4 flex gap-3.5 overflow-hidden">
+            <SideDock
+              activeTab={activeTab}
+              activeModuleId={activeModuleId}
+              onTabChange={selectTab}
+              onSelectModule={(modId) => handleOpenModule(modId)}
+              onOpenModuleDrawer={() => {
+                setSelectedId(null);
+                setModuleDrawerOpen((v) => !v);
               }}
-              onSkip={handleSkip}
-              onDelete={handleDelete}
-              onSaveNote={async (id, note) => {
-                markLocalMutation();
-                await api.updateItem(id, { completion_note: note });
-                await refresh();
-                pushToast("success", "已保存备注");
+              modules={boot?.modules ?? []}
+              pulseWidgets={boot?.pulse_widgets ?? []}
+              signals={boot?.signals ?? []}
+              settings={settings}
+              onPatchSettings={patchSettings}
+              packs={packs}
+              activePack={activePack}
+              onOpenCreate={() => {
+                setCreateSlot({ daily: !activeModuleId && activeTab === "plan" && planSubTab === "habits" });
+                setCreateOpen(true);
               }}
-              onStartFocus={(id) => handleStartFocus(id)}
-              onToggleFocusPause={handleToggleFocusPause}
-              onCopySuccess={(msg) => pushToast("info", msg)}
+              unsettledBadge={boot?.rollover.unsettled_occurrences.length ?? 0}
             />
-          </>
-        )}
-      </main>
 
-      {/* Modals & Floating Widgets */}
-      <CreateModal
-        open={createOpen}
-        defaultStartMs={createSlot.start}
-        defaultEndMs={createSlot.end}
-        defaultDaily={createSlot.daily}
-        onClose={() => setCreateOpen(false)}
-        onSubmit={handleCreate}
-      />
+            {!boot ? (
+              <div className="flex-1 flex items-center justify-center text-[13px] text-[var(--text-muted)]">
+                正在加载…
+              </div>
+            ) : (
+              <>
+                {/* Core Tab 1: 今天 (2-Row Bento Home) */}
+                {visitedTabs.has("timetable") && (
+                  <div
+                    className={
+                      !activeModuleId && activeTab === "timetable"
+                        ? "tab-pane flex-1 min-w-0 min-h-0 flex gap-3.5"
+                        : "hidden"
+                    }
+                  >
+                    <TimetableView
+                      items={boot.items}
+                      dailies={boot.dailies}
+                      rollover={boot.rollover}
+                      modules={boot.modules}
+                      pulseWidgets={boot.pulse_widgets}
+                      signals={boot.signals}
+                      aiStatus={aiStatus}
+                      aiInstalling={aiInstalling}
+                      todayFocusMin={todayFocusMin}
+                      selectedId={selectedId}
+                      activeFocus={boot.active_focus}
+                      focusPaused={
+                        Boolean(boot.active_focus) &&
+                        focusPause.sessionId === boot.active_focus?.id &&
+                        focusPause.paused
+                      }
+                      focusPausedTotalMs={
+                        boot.active_focus && focusPause.sessionId === boot.active_focus.id
+                          ? focusPause.pausedTotalMs
+                          : 0
+                      }
+                      focusPausedAtMs={
+                        boot.active_focus && focusPause.sessionId === boot.active_focus.id
+                          ? focusPause.pausedAtMs
+                          : null
+                      }
+                      onSelectItem={handleToggleSelectItem}
+                      onCompleteItem={handleComplete}
+                      onDeferTomorrow={handleDeferTomorrow}
+                      onUpdatePlaybook={handleUpdatePlaybook}
+                      onToggleDaily={(itemId, targetDone) =>
+                        void handleSettleDaily(
+                          itemId,
+                          boot.rollover.logical_today,
+                          targetDone ? "completed" : "pending",
+                        )
+                      }
+                      onSettleYesterdayDaily={handleSettleDaily}
+                      onQuickAddToday={handleQuickAddToday}
+                      onScheduleDrop={handleScheduleDrop}
+                      onCreateAtSlot={handleCreateAtSlot}
+                      onStartFocus={handleStartFocus}
+                      onToggleFocusPause={handleToggleFocusPause}
+                      onStopFocus={handleStopFocus}
+                      onOpenPlanHabits={() => {
+                        setPlanSubTab("habits");
+                        selectTab("plan");
+                      }}
+                      onOpenPlanBacklog={() => {
+                        setPlanSubTab("backlog");
+                        selectTab("plan");
+                      }}
+                      onOpenModuleDrawer={() => {
+                        setSelectedId(null);
+                        setModuleDrawerOpen(true);
+                      }}
+                      onQuickInstallAi={() => void handleQuickInstallAi()}
+                      onOpenModule={(modId, route) => handleOpenModule(modId, route)}
+                      onActSignal={handleActSignalObj}
+                    />
+                  </div>
+                )}
 
-      {boot?.active_focus && (
-        <FocusWidget
-          session={boot.active_focus}
-          itemTitle={boot.items.find((i) => i.id === boot.active_focus?.item_id)?.title}
-          paused={focusPause.sessionId === boot.active_focus.id && focusPause.paused}
-          pausedTotalMs={
-            focusPause.sessionId === boot.active_focus.id ? focusPause.pausedTotalMs : 0
-          }
-          pausedAtMs={
-            focusPause.sessionId === boot.active_focus.id ? focusPause.pausedAtMs : null
-          }
-          onTogglePause={handleToggleFocusPause}
-          onStop={handleStopFocus}
-        />
-      )}
+                {/* Core Tab 2: 计划 (14-Day Habits + All Backlog/Ongoing + Weekly Schedule) */}
+                {visitedTabs.has("plan") && (
+                  <div
+                    className={
+                      !activeModuleId && activeTab === "plan"
+                        ? "tab-pane flex-1 min-w-0 min-h-0 flex"
+                        : "hidden"
+                    }
+                  >
+                    <PlanView
+                      subTab={planSubTab}
+                      onSubTabChange={setPlanSubTab}
+                      items={boot.items}
+                      dailies={boot.dailies}
+                      occurrences={boot.occurrences}
+                      logicalToday={boot.rollover.logical_today}
+                      rolloverHhmm={rolloverHhmm}
+                      selectedId={selectedId}
+                      onSettleDaily={handleSettleDaily}
+                      onSelectItem={handleSelectItemDirect}
+                      onCompleteItem={handleComplete}
+                      onAddToToday={handleAddToToday}
+                      onQuickAddBacklog={handleQuickAddBacklog}
+                      onOpenCreateDaily={handleOpenCreateDaily}
+                      onOpenCreateOngoing={handleOpenCreateOngoing}
+                      onCreateAtSlot={handleCreateAtSlot}
+                    />
+                  </div>
+                )}
 
-      <ReminderCard
-        reminder={activeReminder}
-        pack={activePack}
-        onDismiss={() => setActiveReminder(null)}
-        onComplete={(id) => handleComplete(id)}
-        onSnooze={async (id, mins) => {
-          markLocalMutation();
-          await api.deferItem(id, null, Date.now() + mins * 60_000);
-          await refresh();
-          pushToast("info", `已推迟提醒 ${mins >= 60 ? `${mins / 60} 小时` : `${mins} 分钟`}`);
-        }}
-        onOpenDetail={(id) => setSelectedId(id)}
-      />
+                {/* Core Tab 3: 统计 */}
+                {visitedTabs.has("analytics") && (
+                  <div
+                    className={
+                      !activeModuleId && activeTab === "analytics"
+                        ? "tab-pane flex-1 min-w-0 min-h-0 flex"
+                        : "hidden"
+                    }
+                  >
+                    <AnalyticsView
+                      report={boot.analytics}
+                      auditEntries={boot.audit}
+                      rangeDays={rangeDays}
+                      onChangeRange={handleRangeChange}
+                      onCopyReviewPrompt={handleCopyReview}
+                      onUndo={handleUndo}
+                      onSelectItem={handleSelectItemDirect}
+                    />
+                  </div>
+                )}
 
-      <ToastStack
-        toasts={toasts}
-        onDismiss={(id) => setToasts((prev) => prev.filter((x) => x.id !== id))}
-      />
+                {/* Bottom Settings: 外观、桌宠与设置 */}
+                {visitedTabs.has("studio") && (
+                  <div
+                    className={
+                      !activeModuleId && activeTab === "studio"
+                        ? "tab-pane flex-1 min-w-0 min-h-0 flex"
+                        : "hidden"
+                    }
+                  >
+                    <PetStudioView
+                      active={!activeModuleId && activeTab === "studio"}
+                      packs={packs}
+                      activePack={activePack}
+                      settings={settings}
+                      packsDir={boot.packs_dir}
+                      hasDemoItems={hasDemoItems}
+                      demoBusy={demoBusy}
+                      onPatchSettings={patchSettings}
+                      onReloadPacks={reloadPacks}
+                      onNotify={handleStudioNotify}
+                      onError={(m) => pushToast("error", m)}
+                      onTestReminderCard={handleTestReminderCard}
+                      onCollapseToPet={handleCollapseToPet}
+                      onSeedDemo={handleSeedDemo}
+                      onClearDemo={handleClearDemo}
+                    />
+                  </div>
+                )}
+
+                {/* Layer 3 Mounted Sub-Workbench Stage (LRU <= 3 Keep-Alive) */}
+                <SubWorkbenchStage
+                  activeModuleId={activeModuleId}
+                  targetRoute={activeModuleRoute}
+                  activeSignalId={activeModuleSignalId}
+                  modules={boot.modules}
+                  pulseWidgets={boot.pulse_widgets}
+                  signals={boot.signals}
+                  theme={effectiveTheme}
+                  glassBlurPx={effectiveGlassBlur}
+                  bgOpacity={settings.bg_opacity}
+                  pureMode={settings.pure_mode}
+                  onActSignal={handleActSignalRaw}
+                  onDataChanged={() => void refresh()}
+                  onForwardHotkey={handleForwardHotkey}
+                  onNotify={(m) => pushToast("info", m)}
+                  onError={(m) => pushToast("error", m)}
+                />
+
+                {/* Right Slide-in Drawers (mutually exclusive) */}
+                {moduleDrawerOpen ? (
+                  <ModuleConnectDrawer
+                    open={moduleDrawerOpen}
+                    modules={boot.modules}
+                    aiStatus={aiStatus}
+                    aiInstalling={aiInstalling}
+                    onClose={() => setModuleDrawerOpen(false)}
+                    onLinkModule={handleLinkModule}
+                    onToggleModule={handleToggleModule}
+                    onRemoveModule={handleRemoveModule}
+                    onOpenModule={(modId) => handleOpenModule(modId)}
+                    onSendTestSignal={handleSendTestSignal}
+                    onInstallAi={handleQuickInstallAi}
+                    onSyncAiSkills={handleSyncAiSkills}
+                    onNotify={(msg) => pushToast("info", msg)}
+                  />
+                ) : (
+                  <AnchorDrawer
+                    item={selectedItem}
+                    activeFocusItemId={boot.active_focus?.item_id ?? null}
+                    focusPaused={
+                      Boolean(boot.active_focus) &&
+                      focusPause.sessionId === boot.active_focus?.id &&
+                      focusPause.paused
+                    }
+                    onClose={() => setSelectedId(null)}
+                    onUpdatePlaybook={handleUpdatePlaybook}
+                    onComplete={handleComplete}
+                    onReopen={async (id) => {
+                      markLocalMutation();
+                      await api.updateItem(id, { status: "pending" });
+                      await refresh();
+                    }}
+                    onSkip={handleSkip}
+                    onDelete={handleDelete}
+                    onSaveNote={async (id, note) => {
+                      markLocalMutation();
+                      await api.updateItem(id, { completion_note: note });
+                      await refresh();
+                      pushToast("success", "已保存备注");
+                    }}
+                    onStartFocus={(id) => handleStartFocus(id)}
+                    onToggleFocusPause={handleToggleFocusPause}
+                    onCopySuccess={(msg) => pushToast("info", msg)}
+                  />
+                )}
+              </>
+            )}
+          </main>
+
+          {/* Modals & Off-Home Floating Focus Widget (zero duplicate timer on Home!) */}
+          <CreateModal
+            open={createOpen}
+            defaultStartMs={createSlot.start}
+            defaultEndMs={createSlot.end}
+            defaultDaily={createSlot.daily}
+            defaultOngoing={createSlot.ongoing}
+            onClose={() => setCreateOpen(false)}
+            onSubmit={handleCreate}
+          />
+
+          {boot?.active_focus && !isHome && (
+            <FocusWidget
+              session={boot.active_focus}
+              itemTitle={boot.items.find((i) => i.id === boot.active_focus?.item_id)?.title}
+              paused={focusPause.sessionId === boot.active_focus.id && focusPause.paused}
+              pausedTotalMs={
+                focusPause.sessionId === boot.active_focus.id ? focusPause.pausedTotalMs : 0
+              }
+              pausedAtMs={
+                focusPause.sessionId === boot.active_focus.id ? focusPause.pausedAtMs : null
+              }
+              onTogglePause={handleToggleFocusPause}
+              onStop={handleStopFocus}
+            />
+          )}
+
+          <ReminderCard
+            reminder={activeReminder}
+            pack={activePack}
+            onDismiss={() => setActiveReminder(null)}
+            onComplete={(id) => handleComplete(id)}
+            onSnooze={async (id, mins) => {
+              markLocalMutation();
+              await api.deferItem(id, null, Date.now() + mins * 60_000);
+              await refresh();
+              pushToast(
+                "info",
+                `已推迟提醒 ${mins >= 60 ? `${mins / 60} 小时` : `${mins} 分钟`}`,
+              );
+            }}
+            onOpenDetail={(id) => {
+              setActiveModuleId(null);
+              selectTab("timetable");
+              setModuleDrawerOpen(false);
+              setSelectedId(id);
+            }}
+          />
+
+          <ToastStack
+            toasts={toasts}
+            onDismiss={(id) => setToasts((prev) => prev.filter((x) => x.id !== id))}
+          />
         </>
       )}
     </div>

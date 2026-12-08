@@ -11,11 +11,28 @@ import type {
   FocusSession,
   Item,
   ItemStatus,
+  ModuleHealthProbe,
+  ModuleNotifyLevel,
+  ModuleRecord,
   PetPack,
+  PulseWidget,
+  PushSignalInput,
   RegistryManifest,
+  SendTestSignalResult,
+  SignalActionType,
+  SignalActResult,
+  SignalRecord,
+  SkillSyncReport,
   UpdateItemInput,
+  UpsertPulseWidgetInput,
 } from "./types";
-import { createBrowserDemoBootstrap, DEFAULT_PRISM_PACK, DEFAULT_SETTINGS } from "./demoSeed";
+import {
+  createBrowserDemoBootstrap,
+  createDemoSubWorkbenches,
+  createTestSignalBundle,
+  DEFAULT_PRISM_PACK,
+  DEFAULT_SETTINGS,
+} from "./demoSeed";
 
 declare global {
   interface Window {
@@ -33,24 +50,48 @@ async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Prom
 }
 
 // Standalone browser preview storage (used for web preview & headless ui_audit; Tauri uses Rust SQLite WAL)
-const PREVIEW_KEY = "vetrobox_preview_state_v1";
+const PREVIEW_KEY = "vetrobox_preview_state_v2";
 let memoryState: BootstrapPayload | null = null;
+let previewAiStatus: AiIntegrationStatus | null = null;
 const undoStack: Array<{ tx_id: string; prev: BootstrapPayload }> = [];
+
+function ensureV2Arrays(p: BootstrapPayload): BootstrapPayload {
+  p.settings = { ...DEFAULT_SETTINGS, ...p.settings };
+  p.modules = Array.isArray(p.modules) ? p.modules : [];
+  p.pulse_widgets = Array.isArray(p.pulse_widgets) ? p.pulse_widgets : [];
+  p.signals = Array.isArray(p.signals) ? p.signals : [];
+  return p;
+}
 
 function loadPreviewState(): BootstrapPayload {
   if (memoryState) return memoryState;
+  const wantDemoModules =
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("demo_modules") === "1";
   try {
     const raw = localStorage.getItem(PREVIEW_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as BootstrapPayload;
-      parsed.settings = { ...DEFAULT_SETTINGS, ...parsed.settings };
+      const parsed = ensureV2Arrays(JSON.parse(raw) as BootstrapPayload);
+      if (wantDemoModules && parsed.modules.length === 0) {
+        const demoMods = createDemoSubWorkbenches();
+        parsed.modules = demoMods.modules;
+        parsed.pulse_widgets = demoMods.pulse_widgets;
+        parsed.signals = demoMods.signals;
+      }
       memoryState = parsed;
       return memoryState;
     }
   } catch {
     // ignore corrupted localStorage
   }
-  memoryState = createBrowserDemoBootstrap();
+  const fresh = createBrowserDemoBootstrap();
+  if (wantDemoModules) {
+    const demoMods = createDemoSubWorkbenches();
+    fresh.modules = demoMods.modules;
+    fresh.pulse_widgets = demoMods.pulse_widgets;
+    fresh.signals = demoMods.signals;
+  }
+  memoryState = fresh;
   savePreviewState(memoryState);
   return memoryState;
 }
@@ -198,8 +239,18 @@ function buildPackStreamUrl(packId: string, relPath?: string | null): string | u
 
 export const api = {
   async getBootstrap(): Promise<BootstrapPayload> {
-    if (isTauri()) return tauriInvoke<BootstrapPayload>("get_bootstrap");
+    if (isTauri()) {
+      const data = await tauriInvoke<BootstrapPayload>("get_bootstrap");
+      return ensureV2Arrays(data);
+    }
     const s = cloneState(loadPreviewState());
+    const now = Date.now();
+    // Auto-expire time-window signals without marking overdue
+    s.signals = s.signals.map((sig) =>
+      sig.expires_at && sig.expires_at < now && (sig.status === "unread" || sig.status === "acked")
+        ? { ...sig, status: "expired" }
+        : sig,
+    );
     recomputePreviewRollover(s);
     return s;
   },
@@ -685,46 +736,49 @@ export const api = {
 
   async getAiIntegrationStatus(): Promise<AiIntegrationStatus> {
     if (isTauri()) return tauriInvoke<AiIntegrationStatus>("get_ai_integration_status");
-    return {
-      cli_bin_dir: "~/.local/bin",
-      cli_installed: true,
-      cli_in_path: true,
-      cli_source_available: true,
-      clients: [
-        {
-          id: "antigravity",
-          name: "Antigravity / 通用 Agent",
-          detected: true,
-          installed: true,
-          up_to_date: true,
-          skill_path: "~/.agents/skills/vetrobox/SKILL.md",
-        },
-        {
-          id: "claude",
-          name: "Claude Code",
-          detected: true,
-          installed: false,
-          up_to_date: false,
-          skill_path: "~/.claude/skills/vetrobox/SKILL.md",
-        },
-        {
-          id: "codex",
-          name: "Codex",
-          detected: true,
-          installed: false,
-          up_to_date: false,
-          skill_path: "~/.codex/skills/vetrobox/SKILL.md",
-        },
-        {
-          id: "cursor",
-          name: "Cursor",
-          detected: false,
-          installed: false,
-          up_to_date: false,
-          skill_path: "~/.cursor/skills/vetrobox/SKILL.md",
-        },
-      ],
-    };
+    if (!previewAiStatus) {
+      previewAiStatus = {
+        cli_bin_dir: "~/.local/bin",
+        cli_installed: true,
+        cli_in_path: true,
+        cli_source_available: true,
+        clients: [
+          {
+            id: "antigravity",
+            name: "Antigravity / 通用 Agent",
+            detected: true,
+            installed: false,
+            up_to_date: false,
+            skill_path: "~/.agents/skills/vetrobox/SKILL.md",
+          },
+          {
+            id: "claude",
+            name: "Claude Code",
+            detected: true,
+            installed: false,
+            up_to_date: false,
+            skill_path: "~/.claude/skills/vetrobox/SKILL.md",
+          },
+          {
+            id: "codex",
+            name: "Codex",
+            detected: true,
+            installed: false,
+            up_to_date: false,
+            skill_path: "~/.codex/skills/vetrobox/SKILL.md",
+          },
+          {
+            id: "cursor",
+            name: "Cursor",
+            detected: false,
+            installed: false,
+            up_to_date: false,
+            skill_path: "~/.cursor/skills/vetrobox/SKILL.md",
+          },
+        ],
+      };
+    }
+    return cloneState(previewAiStatus);
   },
 
   async installAiIntegration(targets: string[] = []): Promise<AiInstallResult> {
@@ -734,6 +788,7 @@ export const api = {
     st.clients = st.clients.map((c) =>
       chosen.includes(c.id) ? { ...c, installed: true, up_to_date: true } : c,
     );
+    previewAiStatus = cloneState(st);
     return {
       cli_installed_now: true,
       path_updated: false,
@@ -749,7 +804,21 @@ export const api = {
     st.clients = st.clients.map((c) =>
       c.id === targetId ? { ...c, installed: false, up_to_date: false } : c,
     );
+    previewAiStatus = cloneState(st);
     return st;
+  },
+
+  async syncAiSkills(): Promise<SkillSyncReport> {
+    if (isTauri()) return tauriInvoke<SkillSyncReport>("sync_ai_skills");
+    const st = await this.getAiIntegrationStatus();
+    const synced = st.clients.filter((c) => c.installed).map((c) => c.id);
+    const skipped = st.clients.filter((c) => !c.installed).map((c) => c.id);
+    return {
+      modules_hash: `preview-${loadPreviewState().modules.length}`,
+      synced_clients: synced,
+      skipped_clients: skipped,
+      warnings: [],
+    };
   },
 
   async fetchPackRegistry(registryUrl?: string): Promise<RegistryManifest> {
@@ -875,5 +944,331 @@ export const api = {
   async getWallpaper(): Promise<{ path: string | null; data_url: string | null }> {
     if (isTauri()) return tauriInvoke("get_wallpaper");
     return { path: null, data_url: null };
+  },
+
+  // ==================== VetroBox 2.0: Modules, Pulse Widgets & Signals ====================
+
+  async listModules(): Promise<ModuleRecord[]> {
+    if (isTauri()) return tauriInvoke<ModuleRecord[]>("list_modules");
+    return cloneState(loadPreviewState().modules);
+  },
+
+  async linkModule(manifestPath: string): Promise<ModuleRecord> {
+    const clean = manifestPath.trim();
+    if (!clean) throw new Error("请输入 module.json 路径或本地服务地址");
+    if (isTauri()) return tauriInvoke<ModuleRecord>("link_module", { manifestPath: clean });
+    const s = cloneState(loadPreviewState());
+    const now = Date.now();
+    const isUrl = clean.startsWith("http://127.0.0.1") || clean.startsWith("http://localhost");
+    const slug = isUrl
+      ? `local-${clean.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").slice(-12).toLowerCase()}`
+      : clean
+          .replace(/\\/g, "/")
+          .replace(/\/module\.json$/i, "")
+          .split("/")
+          .filter(Boolean)
+          .pop()
+          ?.toLowerCase()
+          .replace(/[^a-z0-9_-]+/g, "-") || `mod-${now.toString(36)}`;
+    const mod: ModuleRecord = {
+      id: slug.slice(0, 32),
+      source: "local_link",
+      manifest_path: clean,
+      manifest: {
+        schema_version: 1,
+        id: slug.slice(0, 32),
+        name: isUrl ? `本地服务 (${new URL(clean).port || "80"})` : slug,
+        short_label: slug.slice(0, 2).toUpperCase(),
+        version: "0.1.0",
+        description: "已挂载的本地子工作台",
+        category: "dev",
+        icon: "layers",
+        kind: isUrl ? "local_app" : "headless",
+        nav: { enabled: isUrl, label: slug, order: (s.modules.length + 1) * 10 },
+        pulse: { default_pinned: true, label: slug },
+        surface: isUrl ? { type: "local_app", url: clean, transparent: true } : null,
+        permissions: { signals: true, pulse: true, items_write: true, pet_bubble: true },
+      },
+      enabled: true,
+      nav_order: (s.modules.length + 1) * 10,
+      notify_level: "pet",
+      granted_perms: { signals: true, pulse: true, items_write: true, pet_bubble: true },
+      installed_at: now,
+      updated_at: now,
+    };
+    const idx = s.modules.findIndex((m) => m.id === mod.id);
+    if (idx >= 0) s.modules[idx] = mod;
+    else s.modules.push(mod);
+    savePreviewState(s);
+    return mod;
+  },
+
+  async setModuleEnabled(
+    moduleId: string,
+    enabled: boolean,
+    notifyLevel?: ModuleNotifyLevel,
+  ): Promise<ModuleRecord> {
+    if (isTauri()) {
+      return tauriInvoke<ModuleRecord>("set_module_enabled", {
+        moduleId,
+        enabled,
+        notifyLevel: notifyLevel ?? null,
+      });
+    }
+    const s = cloneState(loadPreviewState());
+    const mod = s.modules.find((m) => m.id === moduleId);
+    if (!mod) throw new Error(`未找到模块 ${moduleId}`);
+    mod.enabled = enabled;
+    if (notifyLevel) mod.notify_level = notifyLevel;
+    mod.updated_at = Date.now();
+    savePreviewState(s);
+    return mod;
+  },
+
+  async removeModule(moduleId: string): Promise<void> {
+    if (isTauri()) return tauriInvoke<void>("remove_module", { moduleId });
+    const s = cloneState(loadPreviewState());
+    s.modules = s.modules.filter((m) => m.id !== moduleId);
+    s.pulse_widgets = s.pulse_widgets.filter((w) => w.module_id !== moduleId);
+    s.signals = s.signals.filter((sig) => sig.module_id !== moduleId);
+    savePreviewState(s);
+  },
+
+  async upsertPulseWidget(input: UpsertPulseWidgetInput): Promise<PulseWidget> {
+    if (isTauri()) return tauriInvoke<PulseWidget>("upsert_pulse_widget", { input });
+    const s = cloneState(loadPreviewState());
+    const next: PulseWidget = { ...input, updated_at: Date.now() };
+    const idx = s.pulse_widgets.findIndex((w) => w.module_id === input.module_id);
+    if (idx >= 0) s.pulse_widgets[idx] = next;
+    else s.pulse_widgets.push(next);
+    savePreviewState(s);
+    return next;
+  },
+
+  async pushSignal(input: PushSignalInput): Promise<SignalRecord> {
+    if (isTauri()) return tauriInvoke<SignalRecord>("push_signal", { input });
+    const s = cloneState(loadPreviewState());
+    const now = Date.now();
+    const existing = input.dedup_key
+      ? s.signals.find(
+          (x) =>
+            x.module_id === input.module_id &&
+            x.dedup_key === input.dedup_key &&
+            (x.status === "unread" || x.status === "acked"),
+        )
+      : undefined;
+    if (existing) {
+      existing.hit_count += 1;
+      existing.title = input.title;
+      existing.summary = input.summary ?? existing.summary;
+      existing.severity = input.severity;
+      existing.metric = input.metric ?? existing.metric;
+      existing.actions = input.actions ?? existing.actions;
+      existing.updated_at = now;
+      savePreviewState(s);
+      return existing;
+    }
+    const created: SignalRecord = {
+      id: makeUuid(),
+      module_id: input.module_id,
+      module_label: input.module_label ?? input.module_id,
+      dedup_key: input.dedup_key ?? null,
+      hit_count: 1,
+      kind: input.kind,
+      severity: input.severity,
+      route_hint: input.route_hint,
+      title: input.title,
+      summary: input.summary ?? null,
+      metric: input.metric ?? null,
+      actions: input.actions ?? [],
+      linked_item_id: null,
+      status: "unread",
+      expires_at: input.expires_at ?? null,
+      created_at: now,
+      updated_at: now,
+    };
+    s.signals.unshift(created);
+    savePreviewState(s);
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("vetrobox:preview-signal", { detail: created }));
+    }
+    return created;
+  },
+
+  async actSignal(
+    signalId: string,
+    actionType: SignalActionType,
+    actionId?: string | null,
+    payload?: Record<string, unknown> | null,
+  ): Promise<SignalActResult> {
+    if (isTauri()) {
+      return tauriInvoke<SignalActResult>("act_signal", {
+        signalId,
+        actionType,
+        actionId: actionId ?? null,
+        payload: payload ?? null,
+      });
+    }
+    const s = cloneState(loadPreviewState());
+    const sig = s.signals.find((x) => x.id === signalId);
+    if (!sig) throw new Error("未找到对应信号");
+    const now = Date.now();
+    let promotedItem: Item | null = null;
+    let navigateModuleId: string | null = null;
+    let navigateRoute: string | null = null;
+    let openedUrl: string | null = null;
+    let message: string | null = null;
+    const matchedAction = actionId ? sig.actions.find((a) => a.id === actionId) : undefined;
+
+    if (actionType === "dismiss") {
+      sig.status = "resolved";
+      sig.updated_at = now;
+      message = `已处理「${sig.title}」`;
+    } else if (actionType === "snooze") {
+      const rawMins = Number(payload?.minutes ?? matchedAction?.minutes ?? 30);
+      const mins = Math.max(1, Math.min(1440, Number.isFinite(rawMins) ? Math.round(rawMins) : 30));
+      sig.status = "acked";
+      sig.snoozed_until = now + mins * 60_000;
+      sig.updated_at = now;
+      message = `已延后 ${mins} 分钟提醒`;
+    } else if (actionType === "enqueue" || actionType === "webhook") {
+      sig.status = actionType === "enqueue" ? "resolved" : "acked";
+      sig.updated_at = now;
+      message = `已将操作写入「${sig.module_label || sig.module_id}」待执行队列`;
+    } else if (actionType === "open_url") {
+      const target = String(payload?.target ?? matchedAction?.target ?? "").trim();
+      if (target) {
+        if (!(target.startsWith("https://") || target.startsWith("http://"))) {
+          throw new Error("仅支持打开 http:// 或 https:// 链接");
+        }
+        openedUrl = target;
+        await this.openExternal(target);
+      }
+      sig.status = "acked";
+      sig.updated_at = now;
+    } else if (actionType === "navigate_module") {
+      navigateModuleId = sig.module_id;
+      navigateRoute = String(payload?.target ?? matchedAction?.target ?? "");
+      sig.status = "acked";
+      sig.updated_at = now;
+    } else if (actionType === "promote_to_item") {
+      // Idempotent guard: never create a duplicate Item if already promoted
+      if (sig.linked_item_id) {
+        promotedItem = s.items.find((it) => it.id === sig.linked_item_id) ?? null;
+        sig.status = "resolved";
+        sig.updated_at = now;
+        message = `已在今天任务中「${sig.title}」`;
+      } else {
+        const newItem: Item = {
+          id: makeUuid(),
+          title: sig.title,
+          time_kind: "inbox",
+          status: "pending",
+          priority: sig.severity === "critical" ? "critical" : "high",
+          color_tag: "amber",
+          tags: [sig.module_id, "today"],
+          due_at: now + 4 * 3_600_000,
+          is_daily: false,
+          reminder_tier: "bubble",
+          remind_before_min: 15,
+          source: { agent: `mod:${sig.module_id}`, project: sig.module_label ?? sig.module_id },
+          has_detail: Boolean(sig.summary),
+          playbook: sig.summary
+            ? {
+                summary_md: sig.summary,
+                steps: [],
+                links: [],
+                local_paths: [],
+                copy_snippets: [],
+                materials: [],
+              }
+            : null,
+          version: 1,
+          device_id: "local-preview",
+          created_at: now,
+          updated_at: now,
+        };
+        s.items.push(newItem);
+        sig.linked_item_id = newItem.id;
+        sig.status = "resolved";
+        sig.updated_at = now;
+        promotedItem = newItem;
+        message = `已加入今天任务「${sig.title}」`;
+      }
+    } else {
+      sig.status = "acked";
+      sig.updated_at = now;
+      message = "已执行操作";
+    }
+
+    // Recompute pending_count on the module's pulse tile in preview (exclude expired & snoozed)
+    const w = s.pulse_widgets.find((x) => x.module_id === sig.module_id);
+    if (w) {
+      w.pending_count = s.signals.filter(
+        (x) =>
+          x.module_id === sig.module_id &&
+          (x.status === "unread" || x.status === "acked") &&
+          (x.expires_at == null || x.expires_at > now) &&
+          (x.snoozed_until == null || x.snoozed_until <= now),
+      ).length;
+      if (w.pending_count === 0 && sig.module_id === "demo-feed") {
+        w.footer_text = "测试链路已验证 · 暂无待确认";
+      }
+      w.updated_at = now;
+    }
+
+    recomputePreviewRollover(s);
+    savePreviewState(s);
+    return {
+      signal: sig,
+      promoted_item: promotedItem,
+      navigate_module_id: navigateModuleId,
+      navigate_route: navigateRoute,
+      opened_url: openedUrl,
+      message,
+    };
+  },
+
+  async sendTestSignal(): Promise<SendTestSignalResult> {
+    if (isTauri()) return tauriInvoke<SendTestSignalResult>("send_test_signal");
+    const s = cloneState(loadPreviewState());
+    const bundle = createTestSignalBundle();
+    const mIdx = s.modules.findIndex((m) => m.id === bundle.module.id);
+    if (mIdx >= 0) s.modules[mIdx] = bundle.module;
+    else s.modules.push(bundle.module);
+    const wIdx = s.pulse_widgets.findIndex((w) => w.module_id === bundle.widget.module_id);
+    if (wIdx >= 0) s.pulse_widgets[wIdx] = bundle.widget;
+    else s.pulse_widgets.push(bundle.widget);
+    const existing = s.signals.find(
+      (x) =>
+        x.module_id === bundle.signal.module_id &&
+        x.dedup_key === bundle.signal.dedup_key &&
+        (x.status === "unread" || x.status === "acked"),
+    );
+    let finalSig = bundle.signal;
+    if (existing) {
+      existing.hit_count += 1;
+      existing.updated_at = Date.now();
+      finalSig = existing;
+    } else {
+      s.signals.unshift(bundle.signal);
+    }
+    savePreviewState(s);
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("vetrobox:preview-signal", { detail: finalSig }));
+    }
+    return { module: bundle.module, widget: bundle.widget, signal: finalSig };
+  },
+
+  async probeModuleHealth(moduleId: string): Promise<ModuleHealthProbe> {
+    if (isTauri()) return tauriInvoke<ModuleHealthProbe>("probe_module_health", { moduleId });
+    return {
+      module_id: moduleId,
+      reachable: false,
+      status_code: null,
+      latency_ms: null,
+      error: "本地服务尚未启动（浏览器预览态）",
+      checked_at: Date.now(),
+    };
   },
 };

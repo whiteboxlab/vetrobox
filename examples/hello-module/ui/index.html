@@ -1,0 +1,370 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="obsidian">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>示例监控台 · VetroBox 子工作台示范</title>
+  <style>
+    :root,
+    [data-theme="obsidian"] {
+      --font-sans: 'Inter', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', Arial, sans-serif;
+      --font-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, 'PingFang SC', 'Microsoft YaHei UI', sans-serif;
+      --glass-card-bg: rgba(255, 255, 255, 0.048);
+      --glass-sub-bg: rgba(255, 255, 255, 0.036);
+      --glass-surface-hover: rgba(255, 255, 255, 0.09);
+      --hairline: rgba(255, 255, 255, 0.08);
+      --hairline-strong: rgba(255, 255, 255, 0.14);
+      --text-primary: #f4f5f7;
+      --text-secondary: rgba(238, 240, 244, 0.86);
+      --text-muted: rgba(230, 234, 242, 0.72);
+      --accent: #eceef2;
+      --text-on-accent: #0c0d10;
+      --ok: #5eead4;
+      --ok-soft: rgba(94, 234, 212, 0.13);
+      --warn: #f5b951;
+      --warn-soft: rgba(245, 185, 81, 0.14);
+      --danger: #ff6b57;
+      --danger-soft: rgba(255, 107, 87, 0.14);
+    }
+
+    [data-theme="daylight"] {
+      --glass-card-bg: rgba(255, 255, 255, 0.68);
+      --glass-sub-bg: rgba(255, 255, 255, 0.54);
+      --glass-surface-hover: rgba(18, 20, 24, 0.075);
+      --hairline: rgba(18, 20, 24, 0.085);
+      --hairline-strong: rgba(18, 20, 24, 0.15);
+      --text-primary: #14161a;
+      --text-secondary: rgba(20, 22, 26, 0.84);
+      --text-muted: rgba(20, 22, 26, 0.68);
+      --accent: #181a1f;
+      --text-on-accent: #ffffff;
+      --ok: #0d9488;
+      --ok-soft: rgba(13, 148, 136, 0.11);
+      --warn: #b4690e;
+      --warn-soft: rgba(180, 105, 14, 0.12);
+      --danger: #d93829;
+      --danger-soft: rgba(217, 56, 41, 0.11);
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      background: transparent;
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .shell {
+      padding: 24px 28px;
+      display: grid;
+      gap: 16px;
+      max-width: 1120px;
+      margin: 0 auto;
+    }
+
+    .head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .title-group h1 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+    }
+
+    .title-group p {
+      margin: 4px 0 0;
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 500;
+      background: var(--glass-card-bg);
+      border: 1px solid var(--hairline-strong);
+      color: var(--text-secondary);
+    }
+
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: var(--ok);
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    @media (max-width: 760px) {
+      .grid-3 { grid-template-columns: 1fr; }
+    }
+
+    .card {
+      background: var(--glass-card-bg);
+      border: 1px solid var(--hairline);
+      border-radius: 16px;
+      padding: 16px 18px;
+    }
+
+    .metric-label {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-bottom: 8px;
+    }
+
+    .metric-row {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+    }
+
+    .metric-value {
+      font-size: 26px;
+      font-weight: 650;
+      font-family: var(--font-mono);
+      letter-spacing: -0.02em;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 500;
+    }
+
+    .badge-ok { background: var(--ok-soft); color: var(--ok); }
+    .badge-warn { background: var(--warn-soft); color: var(--warn); }
+
+    .metric-sub {
+      margin-top: 6px;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .actions-card {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .section-title {
+      font-size: 14px;
+      font-weight: 600;
+      margin: 0;
+    }
+
+    .section-desc {
+      margin: 3px 0 0;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    button {
+      appearance: none;
+      border: 1px solid var(--hairline-strong);
+      border-radius: 10px;
+      padding: 9px 14px;
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      background: var(--glass-sub-bg);
+      color: var(--text-primary);
+      transition: background 140ms ease, border-color 140ms ease;
+    }
+
+    button:hover {
+      background: var(--glass-surface-hover);
+    }
+
+    button.primary {
+      background: var(--accent);
+      color: var(--text-on-accent);
+      border-color: transparent;
+    }
+
+    button.primary:hover {
+      opacity: 0.92;
+    }
+
+    .log-box {
+      background: var(--glass-sub-bg);
+      border: 1px solid var(--hairline);
+      border-radius: 12px;
+      padding: 12px 14px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--text-secondary);
+      line-height: 1.55;
+      min-height: 68px;
+      white-space: pre-wrap;
+    }
+  </style>
+  <script src="/_sdk/bridge.js"></script>
+</head>
+<body>
+  <main class="shell">
+    <header class="head">
+      <div class="title-group">
+        <h1>示例监控台</h1>
+        <p>透明液态玻璃静态包示范（vetromod:// + /_sdk/bridge.js，自动跟随暗色黑曜 / 亮色白瓷主题）</p>
+      </div>
+      <div class="status-pill" id="bridge-status">
+        <span class="dot"></span>
+        <span id="bridge-text">已接入宿主桥接</span>
+      </div>
+    </header>
+
+    <section class="grid-3">
+      <div class="card">
+        <div class="metric-label">近 7 天构建通过率</div>
+        <div class="metric-row">
+          <span class="metric-value" id="m-pass">99.4%</span>
+          <span class="badge badge-ok">+0.2%</span>
+        </div>
+        <div class="metric-sub">最近 42 次提交自动检查全部通过</div>
+      </div>
+      <div class="card">
+        <div class="metric-label">待合并拉取请求</div>
+        <div class="metric-row">
+          <span class="metric-value" id="m-prs">2</span>
+          <span class="badge badge-warn">1 项待确认</span>
+        </div>
+        <div class="metric-sub">已附测试报告，可一键转为今日任务</div>
+      </div>
+      <div class="card">
+        <div class="metric-label">当前主题与玻璃透传</div>
+        <div class="metric-row">
+          <span class="metric-value" id="m-theme">obsidian</span>
+        </div>
+        <div class="metric-sub">background: transparent · 零 backdrop-filter</div>
+      </div>
+    </section>
+
+    <section class="card actions-card">
+      <div>
+        <h2 class="section-title">与主工作台实时联动（vb:rpc）</h2>
+        <p class="section-desc">以下按钮通过宿主受控 postMessage 桥接直接更新首页状态卡片、推送通知并创建任务，不暴露本机 Token。</p>
+      </div>
+      <div class="btn-row">
+        <button class="primary" id="btn-pulse">刷新首页状态卡</button>
+        <button id="btn-signal">发送一条提醒</button>
+        <button id="btn-item">创建一条今天任务</button>
+      </div>
+      <div class="log-box" id="rpc-log">就绪：点击任意按钮即可向 VetroBox 主工作台发起受控 RPC 请求。</div>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      var logEl = document.getElementById("rpc-log");
+      var themeEl = document.getElementById("m-theme");
+      var statusText = document.getElementById("bridge-text");
+      var passEl = document.getElementById("m-pass");
+      var prsEl = document.getElementById("m-prs");
+
+      function writeLog(msg) {
+        var ts = new Date().toTimeString().slice(0, 8);
+        logEl.textContent = "[" + ts + "] " + msg;
+      }
+
+      function syncThemeLabel(t) {
+        var theme = t === "daylight" ? "daylight" : "obsidian";
+        document.documentElement.dataset.theme = theme;
+        if (themeEl) themeEl.textContent = theme;
+      }
+
+      try {
+        var q = new URLSearchParams(window.location.search);
+        var qt = q.get("vb_theme") || q.get("theme");
+        if (qt === "daylight" || qt === "obsidian") syncThemeLabel(qt);
+      } catch (_) {}
+
+      var bridge = window.__vetroboxBridge;
+      if (bridge) {
+        statusText.textContent = "已接入宿主桥接（vb:rpc v" + bridge.version + "）";
+        bridge.on("theme", function (msg) {
+          if (msg && msg.theme) syncThemeLabel(msg.theme);
+        });
+      } else {
+        statusText.textContent = "独立页面预览模式";
+      }
+
+      async function callRpc(method, params, fallbackMsg) {
+        if (!bridge) {
+          writeLog("独立预览态未挂载在 VetroBox 内：" + fallbackMsg);
+          return;
+        }
+        try {
+          var res = await bridge.rpc(method, params);
+          writeLog(method + " 成功 -> " + JSON.stringify(res));
+          return res;
+        } catch (err) {
+          writeLog(method + " 失败 -> " + String(err && err.message ? err.message : err));
+        }
+      }
+
+      document.getElementById("btn-pulse").addEventListener("click", function () {
+        passEl.textContent = "99.8%";
+        callRpc("widget.update", {
+          label: "构建状态",
+          value: "99.8%",
+          delta: "+0.4%",
+          delta_tone: "ok",
+          status: "ok",
+          footer_text: "最近构建与单测全部通过"
+        }, "将刷新首页构建状态卡片至 99.8%");
+      });
+
+      document.getElementById("btn-signal").addEventListener("click", function () {
+        prsEl.textContent = "3";
+        callRpc("signal.push", {
+          dedup_key: "hello-ui-pr",
+          kind: "decision",
+          severity: "warn",
+          route_hint: "pet",
+          title: "示例监控：有 1 个待合并构建单",
+          summary: "来自透明玻璃子工作台一键推送，可直接转为任务。",
+          actions: [
+            { id: "to-task", label: "转为任务", style: "primary", type: "promote_to_item" },
+            { id: "ok", label: "知道了", style: "subtle", type: "dismiss" }
+          ]
+        }, "将向首页与桌宠推送待合并构建单提醒");
+      });
+
+      document.getElementById("btn-item").addEventListener("click", function () {
+        callRpc("item.create", {
+          title: "复核本周示例发布检查项",
+          time_kind: "inbox",
+          priority: "normal"
+        }, "将在主工作台新建任务「复核本周示例发布检查项」");
+      });
+    })();
+  </script>
+</body>
+</html>
