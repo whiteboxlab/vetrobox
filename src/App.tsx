@@ -16,11 +16,9 @@ import type {
 import { TopBar } from "./components/TopBar";
 import { SideDock } from "./components/SideDock";
 import { RolloverPill } from "./components/RolloverPill";
-import { InboxRail } from "./components/InboxRail";
 import { TimetableView } from "./components/TimetableView";
 import { DailyMatrixView } from "./components/DailyMatrixView";
 import { AnalyticsView } from "./components/AnalyticsView";
-import { AuditView } from "./components/AuditView";
 import { PetStudioView } from "./components/PetStudioView";
 import { AnchorDrawer } from "./components/AnchorDrawer";
 import { CreateModal } from "./components/CreateModal";
@@ -46,12 +44,12 @@ export default function App() {
   const [packs, setPacks] = useState<PetPack[]>([DEFAULT_PRISM_PACK]);
   const [activeTab, setActiveTab] = useState<ActiveTab>(() => {
     const q = new URLSearchParams(window.location.search).get("tab") as ActiveTab | null;
-    return q && ["timetable", "daily", "analytics", "audit", "studio"].includes(q) ? q : "timetable";
+    return q && ["timetable", "daily", "analytics", "studio"].includes(q) ? q : "timetable";
   });
   const [visitedTabs, setVisitedTabs] = useState<Set<ActiveTab>>(() => {
     const q = new URLSearchParams(window.location.search).get("tab") as ActiveTab | null;
     const initial: ActiveTab =
-      q && ["timetable", "daily", "analytics", "audit", "studio"].includes(q) ? q : "timetable";
+      q && ["timetable", "daily", "analytics", "studio"].includes(q) ? q : "timetable";
     return new Set([initial]);
   });
   const selectTab = useCallback((next: ActiveTab) => {
@@ -66,7 +64,6 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(
     () => new URLSearchParams(window.location.search).get("open"),
   );
-  const [railCollapsed, setRailCollapsed] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [createSlot, setCreateSlot] = useState<{ start?: number; end?: number; daily?: boolean }>({});
   const [rangeDays, setRangeDays] = useState(7);
@@ -160,7 +157,7 @@ export default function App() {
       const qBlur = params.get("blur");
       const qPure = params.get("pure");
       const qOpen = params.get("open");
-      if (qTab && ["timetable", "daily", "analytics", "audit", "studio"].includes(qTab)) {
+      if (qTab && ["timetable", "daily", "analytics", "studio"].includes(qTab)) {
         selectTab(qTab);
       }
       if (qOpen) setSelectedId(qOpen);
@@ -509,19 +506,6 @@ export default function App() {
     [markLocalMutation, refresh, pushToast, handleUndo],
   );
 
-  const handleResizeItem = useCallback(
-    async (itemId: string, newEndMs: number) => {
-      try {
-        markLocalMutation();
-        await api.updateItem(itemId, { end_at: newEndMs });
-        await refresh();
-      } catch (err) {
-        pushToast("error", String(err));
-      }
-    },
-    [markLocalMutation, refresh, pushToast],
-  );
-
   const handleStartFocus = useCallback(
     async (itemId?: string | null) => {
       try {
@@ -666,17 +650,6 @@ export default function App() {
   const handleSelectItemDirect = useCallback((id: string) => {
     setSelectedId(id);
   }, []);
-
-  const handleToggleRail = useCallback(() => {
-    setRailCollapsed((v) => !v);
-  }, []);
-
-  const handleToggleDailySidebar = useCallback(
-    (itemId: string, ld: string, done: boolean) => {
-      void handleSettleDaily(itemId, ld, done ? "pending" : "completed");
-    },
-    [handleSettleDaily],
-  );
 
   const handleQuickAddInbox = useCallback(
     (title: string) => {
@@ -1017,29 +990,42 @@ export default function App() {
                     : "hidden"
                 }
               >
-                <InboxRail
-                  items={boot.items}
-                  dailies={boot.dailies}
-                  logicalToday={boot.rollover.logical_today}
-                  selectedId={selectedId}
-                  collapsed={railCollapsed}
-                  onToggleCollapse={handleToggleRail}
-                  onSelectItem={handleToggleSelectItem}
-                  onCompleteItem={handleComplete}
-                  onToggleDaily={handleToggleDailySidebar}
-                  onQuickAddInbox={handleQuickAddInbox}
-                />
                 <TimetableView
                   items={boot.items}
+                  dailies={boot.dailies}
                   selectedId={selectedId}
-                  activeFocusItemId={boot.active_focus?.item_id ?? null}
+                  activeFocus={boot.active_focus}
+                  focusPaused={
+                    Boolean(boot.active_focus) &&
+                    focusPause.sessionId === boot.active_focus?.id &&
+                    focusPause.paused
+                  }
+                  focusPausedTotalMs={
+                    boot.active_focus && focusPause.sessionId === boot.active_focus.id
+                      ? focusPause.pausedTotalMs
+                      : 0
+                  }
+                  focusPausedAtMs={
+                    boot.active_focus && focusPause.sessionId === boot.active_focus.id
+                      ? focusPause.pausedAtMs
+                      : null
+                  }
                   onSelectItem={handleToggleSelectItem}
                   onCompleteItem={handleComplete}
                   onUpdatePlaybook={handleUpdatePlaybook}
+                  onToggleDaily={(itemId, targetDone) =>
+                    void handleSettleDaily(
+                      itemId,
+                      boot.rollover.logical_today,
+                      targetDone ? "completed" : "pending",
+                    )
+                  }
+                  onQuickAddInbox={handleQuickAddInbox}
                   onScheduleDrop={handleScheduleDrop}
-                  onResizeItem={handleResizeItem}
                   onCreateAtSlot={handleCreateAtSlot}
                   onStartFocus={handleStartFocus}
+                  onToggleFocusPause={handleToggleFocusPause}
+                  onStopFocus={handleStopFocus}
                 />
               </div>
             )}
@@ -1074,23 +1060,10 @@ export default function App() {
               >
                 <AnalyticsView
                   report={boot.analytics}
+                  auditEntries={boot.audit}
                   rangeDays={rangeDays}
                   onChangeRange={handleRangeChange}
                   onCopyReviewPrompt={handleCopyReview}
-                />
-              </div>
-            )}
-
-            {visitedTabs.has("audit") && (
-              <div
-                className={
-                  activeTab === "audit"
-                    ? "tab-pane flex-1 min-w-0 min-h-0 flex"
-                    : "hidden"
-                }
-              >
-                <AuditView
-                  entries={boot.audit}
                   onUndo={handleUndo}
                   onSelectItem={handleSelectItemDirect}
                 />

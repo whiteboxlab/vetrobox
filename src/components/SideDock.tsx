@@ -5,7 +5,6 @@ import {
   CalendarDays,
   Check,
   CheckSquare,
-  History,
   Moon,
   Plus,
   SlidersHorizontal,
@@ -33,7 +32,6 @@ const TABS: Array<{ id: ActiveTab; label: string; icon: typeof CalendarDays }> =
   { id: "timetable", label: "日程", icon: CalendarDays },
   { id: "daily", label: "每日习惯", icon: CheckSquare },
   { id: "analytics", label: "统计", icon: BarChart3 },
-  { id: "audit", label: "操作记录", icon: History },
   { id: "studio", label: "外观与设置", icon: Sparkles },
 ];
 

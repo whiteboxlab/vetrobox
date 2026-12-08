@@ -7,22 +7,31 @@ interface AuditViewProps {
   entries: AuditEntry[];
   onUndo: (txId?: string) => void;
   onSelectItem: (id: string) => void;
+  embedded?: boolean;
 }
 
-export const AuditView = memo(function AuditView({ entries, onUndo, onSelectItem }: AuditViewProps) {
+export const AuditView = memo(function AuditView({
+  entries,
+  onUndo,
+  onSelectItem,
+  embedded = false,
+}: AuditViewProps) {
   const latestActive = entries.find((e) => !e.undone);
 
-  return (
-    <section
-      data-glass-region="audit"
-      className="lg-panel lg-sheen flex-1 min-w-0 min-h-0 rounded-[22px] p-5 flex flex-col gap-4 overflow-hidden"
-    >
+  const inner = (
+    <>
       <div className="relative z-10 flex items-center justify-between gap-3 flex-wrap shrink-0">
         <div>
-          <h1 className="text-[18px] font-bold tracking-tight m-0 flex items-center gap-2">
-            <History className="w-4.5 h-4.5 text-[var(--accent)]" />
-            操作记录
-          </h1>
+          {!embedded ? (
+            <h1 className="text-[18px] font-bold tracking-tight m-0 flex items-center gap-2">
+              <History className="w-4.5 h-4.5 text-[var(--accent)]" />
+              操作记录
+            </h1>
+          ) : (
+            <h2 className="text-[14px] font-semibold tracking-tight m-0 text-[var(--text-primary)]">
+              本地事件账本与单步撤回
+            </h2>
+          )}
           <p className="text-[12px] text-[var(--text-muted)] m-0 mt-1">
             记录桌面端与命令行产生的所有改动，支持单步撤回
           </p>
@@ -32,7 +41,7 @@ export const AuditView = memo(function AuditView({ entries, onUndo, onSelectItem
           type="button"
           disabled={!latestActive}
           onClick={() => onUndo(undefined)}
-          className="h-9 px-4 rounded-full text-[12px] font-semibold inline-flex items-center gap-1.5 bg-[var(--accent-soft)] border border-[var(--accent)]/40 text-[var(--text-primary)] hover:brightness-110 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+          className="h-8.5 px-3.5 rounded-full text-[12px] font-semibold inline-flex items-center gap-1.5 bg-[var(--accent-soft)] border border-[var(--accent)]/40 text-[var(--text-primary)] hover:brightness-110 disabled:opacity-40 cursor-pointer whitespace-nowrap"
         >
           <RotateCcw className="w-3.5 h-3.5" /> 撤回上一步
         </button>
@@ -107,6 +116,19 @@ export const AuditView = memo(function AuditView({ entries, onUndo, onSelectItem
           })
         )}
       </div>
+    </>
+  );
+
+  if (embedded) {
+    return <div className="relative z-10 flex-1 min-h-0 flex flex-col gap-3">{inner}</div>;
+  }
+
+  return (
+    <section
+      data-glass-region="audit"
+      className="lg-panel lg-sheen flex-1 min-w-0 min-h-0 rounded-[22px] p-5 flex flex-col gap-4 overflow-hidden"
+    >
+      {inner}
     </section>
   );
 });

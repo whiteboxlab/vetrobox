@@ -1,22 +1,30 @@
-import { memo, useEffect, useRef } from "react";
-import { BarChart3, Clock, Copy, Flame, Sparkles, Target, TrendingDown } from "lucide-react";
-import type { AnalyticsReport } from "../lib/types";
+import { memo, useEffect, useRef, useState } from "react";
+import { BarChart3, Clock, Copy, Flame, History, Sparkles, Target, TrendingDown } from "lucide-react";
+import type { AnalyticsReport, AuditEntry } from "../lib/types";
 import { getAgentStyle } from "../lib/agentMeta";
+import { AuditView } from "./AuditView";
 import { Tooltip } from "./Tooltip";
 
 interface AnalyticsViewProps {
   report: AnalyticsReport;
+  auditEntries: AuditEntry[];
   rangeDays: number;
   onChangeRange: (days: number) => void;
   onCopyReviewPrompt: () => void;
+  onUndo: (txId?: string) => void;
+  onSelectItem: (id: string) => void;
 }
 
 export const AnalyticsView = memo(function AnalyticsView({
   report,
+  auditEntries,
   rangeDays,
   onChangeRange,
   onCopyReviewPrompt,
+  onUndo,
+  onSelectItem,
 }: AnalyticsViewProps) {
+  const [subTab, setSubTab] = useState<"overview" | "audit">("overview");
   const heatmapScrollRef = useRef<HTMLDivElement>(null);
 
   // Align first heatmap cell to real ISO weekday (Mon=0 .. Sun=6) so rows match 一/三/五/日 accurately
@@ -106,32 +114,71 @@ export const AnalyticsView = memo(function AnalyticsView({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           <div className="inline-flex rounded-full p-0.5 bg-[var(--glass-surface-soft)] border border-[var(--hairline)]">
-            {[7, 30, 90].map((d) => (
-              <button
-                key={d}
-                type="button"
-                onClick={() => onChangeRange(d)}
-                className={`tabular h-7 px-3 rounded-full text-[12px] font-medium cursor-pointer transition-colors ${
-                  rangeDays === d
-                    ? "bg-[var(--accent-soft)] text-[var(--text-primary)]"
-                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                近 {d} 天
-              </button>
-            ))}
+            <button
+              type="button"
+              onClick={() => setSubTab("overview")}
+              className={`h-7 px-3 rounded-full text-[12px] font-medium cursor-pointer transition-colors inline-flex items-center gap-1.5 ${
+                subTab === "overview"
+                  ? "bg-[var(--accent-soft)] text-[var(--text-primary)]"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <BarChart3 className="w-3.5 h-3.5" /> 数据概览
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab("audit")}
+              className={`h-7 px-3 rounded-full text-[12px] font-medium cursor-pointer transition-colors inline-flex items-center gap-1.5 ${
+                subTab === "audit"
+                  ? "bg-[var(--accent-soft)] text-[var(--text-primary)]"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <History className="w-3.5 h-3.5" /> 操作记录
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onCopyReviewPrompt}
-            className="h-8 px-3.5 rounded-full text-[12px] font-semibold inline-flex items-center gap-1.5 bg-[var(--accent-soft)] border border-[var(--accent)]/40 text-[var(--text-primary)] hover:brightness-110 cursor-pointer whitespace-nowrap"
-          >
-            <Copy className="w-3.5 h-3.5" /> 复制统计摘要
-          </button>
+
+          {subTab === "overview" && (
+            <>
+              <div className="inline-flex rounded-full p-0.5 bg-[var(--glass-surface-soft)] border border-[var(--hairline)]">
+                {[7, 30, 90].map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    onClick={() => onChangeRange(d)}
+                    className={`tabular h-7 px-3 rounded-full text-[12px] font-medium cursor-pointer transition-colors ${
+                      rangeDays === d
+                        ? "bg-[var(--accent-soft)] text-[var(--text-primary)]"
+                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    近 {d} 天
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={onCopyReviewPrompt}
+                className="h-8 px-3.5 rounded-full text-[12px] font-semibold inline-flex items-center gap-1.5 bg-[var(--accent-soft)] border border-[var(--accent)]/40 text-[var(--text-primary)] hover:brightness-110 cursor-pointer whitespace-nowrap"
+              >
+                <Copy className="w-3.5 h-3.5" /> 复制统计摘要
+              </button>
+            </>
+          )}
         </div>
       </div>
+
+      {subTab === "audit" ? (
+        <AuditView
+          embedded
+          entries={auditEntries}
+          onUndo={onUndo}
+          onSelectItem={onSelectItem}
+        />
+      ) : (
+        <>
 
       {/* KPI Row */}
       <div className="relative z-10 grid grid-cols-2 lg:grid-cols-4 gap-3 shrink-0">
@@ -419,6 +466,8 @@ export const AnalyticsView = memo(function AnalyticsView({
           )}
         </div>
       </div>
+        </>
+      )}
     </section>
   );
 });
