@@ -21,7 +21,10 @@
 </div>
 
 <p align="center">
-  <img src="docs/screenshots/01-workbench-obsidian.png" alt="VetroBox 深空黑曜液态玻璃主工作台" width="100%" />
+  <img src="https://raw.githubusercontent.com/whiteboxlab/vetrobox-packs/main/showcases/01-workbench-dafeiyu.jpg" alt="VetroBox 深空黑曜液态玻璃主工作台（搭载大肥鱼 2K 动态壁纸扩展包）" width="100%" />
+</p>
+<p align="center">
+  <sub>演示图均搭载独立社区扩展形象包 <a href="https://github.com/whiteboxlab/vetrobox-packs">whiteboxlab/vetrobox-packs</a>（CC BY-NC-SA 4.0，原设 ZipZipPipe）拍摄。主程序与安装包遵循纯 MIT 协议，不含任何第三方二创素材；安装后可在「外观与设置 → 获取扩展形象包」一键拉取。</sub>
 </p>
 
 ---
@@ -61,7 +64,7 @@ VetroBox 把所有 AI 会话派给人的任务收进同一个本地桌面工作�
 平时列表只展示标题、截止时间和来源 AI，保持界面清爽。点开任意一条任务，右侧会展开完整的执行卡片：来源模型和会话 ID、Markdown 说明、可勾选子步骤、外链、费用与材料清单，以及最底部的**完成备注**。办完事填一句结果，点一下「复制给 AI 继续跟进」或者让下一个会话直接读库，就能顺着往下干，不用翻旧聊天记录。
 
 <p align="center">
-  <img src="docs/screenshots/02-anchor-drawer.png" alt="跨会话人机任务锚点详情抽屉" width="100%" />
+  <img src="https://raw.githubusercontent.com/whiteboxlab/vetrobox-packs/main/showcases/02-anchor-hajimi.jpg" alt="跨会话人机任务锚点详情抽屉（哈基米雨夜摩天窗 2K 动态壁纸）" width="100%" />
 </p>
 
 ### 四态时间模型与 03:00 非破坏结算
@@ -75,35 +78,46 @@ VetroBox 把所有 AI 会话派给人的任务收进同一个本地桌面工作�
 
 每天默认在 `03:00`（可在设置里调整）做一次逻辑日刷新。昨天的每日习惯没打卡、或者截止时间过了，系统都不会静默删掉，而是汇总进顶部的「待处理」胶囊里，由你决定补卡、顺延还是记个跳过原因。所有操作都会进入本地事件账本，写错了随时撤回。
 
-### WebGL2 液态玻璃与双主题
+### WebGL2 液态玻璃、连续模糊调节与双主题
 
 桌面背景与毛玻璃由手写零依赖的 **WebGL2 Dual Kawase Blur + SDF 圆角矩形合成引擎** 渲染（支持 Canvas2D 自动回退），内置「深空黑曜」和「日光通透」两套纯中性视觉主题：
 
-- 连续调节毛玻璃模糊度（`0–24 px`）和面板通透度，支持自定义 2K 24fps 动态壁纸无缝循环。
+- 连续调节毛玻璃模糊度（`0–24 px`）和面板通透度，从直见壁纸细节的晶莹透视到专注阅读的浓郁磨砂随手拖拽实时生效，支持 2K 24fps 动态壁纸无缝循环。
 - 顶部提供一键 **纯享壁纸** 视图（`Esc` 或双击恢复）与 **收起为桌宠** 悬浮窗。
 - 左侧快捷栏自带一键正向计时器，支持暂停与继续，精确扣除暂停时长写入统计。
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/01-workbench-obsidian.png" alt="深空黑曜主题" /><br /><sub>深空黑曜（Obsidian Glass）</sub></td>
-    <td width="50%"><img src="docs/screenshots/05-workbench-daylight.png" alt="日光通透主题" /><br /><sub>日光通透（Daylight Glass）</sub></td>
+    <td width="50%"><img src="https://raw.githubusercontent.com/whiteboxlab/vetrobox-packs/main/showcases/07-blur-clear.jpg" alt="模糊度 0 px 清晰透视效果" /><br /><sub>模糊度 0 px（关闭）· 直见 2K 动态壁纸细节</sub></td>
+    <td width="50%"><img src="https://raw.githubusercontent.com/whiteboxlab/vetrobox-packs/main/showcases/08-blur-frosted.jpg" alt="模糊度 24 px 浓郁磨砂效果" /><br /><sub>模糊度 24 px（重磨砂）· 专注阅读零干扰</sub></td>
   </tr>
 </table>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/whiteboxlab/vetrobox-packs/main/showcases/03-daylight-daxiaojie.jpg" alt="日光通透主题（大小姐日暮书院回廊 2K 动态壁纸）" width="100%" /><br />
+  <sub>日光通透主题（Daylight Glass · 大小姐日暮书院回廊）</sub>
+</p>
 
 ### 本地统计与周报复盘
 
 所有完成记录、计时时长和打卡连胜都在本地实时计算：91 天 1:1 方形热力图（超宽默认定位最新日期）、习惯打卡率、预计 vs 实际耗时、按时偏移、AI 来源占比、一周分布、24 小时节律以及跳过原因统计。右上角一键复制紧凑摘要，方便直接交给 AI 帮你做周复盘。
 
 <p align="center">
-  <img src="docs/screenshots/03-analytics-heatmap.png" alt="本地多维统计与 91 天热力图" width="100%" />
+  <img src="https://raw.githubusercontent.com/whiteboxlab/vetrobox-packs/main/showcases/04-analytics-xiaobailong.jpg" alt="本地多维统计与 91 天热力图（小白龙晨雾玻璃花房 2K 动态壁纸）" width="100%" />
 </p>
 
-### 外观工坊、透明桌宠与 AI 一键接入
+### 五态透明桌宠、磨砂气泡与 AI 一键接入
 
-在 **外观与设置** 中可以统一管理主题、桌宠五态（待机 / 计时 / 提醒 / 傲娇 / 夜间）与带 SVG 尖尾的液态磨砂交互气泡（日程提醒和逾期傲娇气泡支持直接点「已完成」「推迟 15m」「马上处理」或「先哄哄」）、AI 助手接入状态、`.ics` 标准日历导出以及社区扩展形象包。
+收起窗口后会停靠为透明桌面桌宠（记忆上次多屏拖动位置，默认停靠真右下角任务栏上方），支持待机 / 计时 / 提醒 / 傲娇 / 夜间五态动作；右键直接戳一戳（连戳 3 下触发傲娇彩蛋），提醒与逾期气泡支持直接点「已完成」「推迟 15m」「马上处理」或「先哄哄」。
 
 <p align="center">
-  <img src="docs/screenshots/04-studio-ai-packs.png" alt="外观与设置：光学棱镜、AI 助手一键接入与扩展形象包" width="100%" />
+  <img src="https://raw.githubusercontent.com/whiteboxlab/vetrobox-packs/main/showcases/06-pet-bubbles.jpg" alt="四角色透明悬浮桌宠与暗/亮双主题磨砂交互气泡" width="100%" />
+</p>
+
+在 **外观与设置** 中可以统一切换角色包、动态/静态壁纸、模糊度与通透度滑块、实时预览五态气泡，并一键配置本机 AI 客户端与 `.ics` 日历导出：
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/whiteboxlab/vetrobox-packs/main/showcases/05-studio-packs.jpg" alt="外观与设置：四套角色扩展包、桌宠五态实时预览与 AI 一键接入" width="100%" />
 </p>
 
 ---

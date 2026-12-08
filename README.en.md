@@ -20,7 +20,10 @@
 </div>
 
 <p align="center">
-  <img src="docs/screenshots/01-workbench-obsidian.png" alt="VetroBox Obsidian Glass Workbench" width="100%" />
+  <img src="https://raw.githubusercontent.com/whiteboxlab/vetrobox-packs/main/showcases/01-workbench-dafeiyu.jpg" alt="VetroBox Obsidian Glass Workbench with Dafeiyu 2K live wallpaper pack" width="100%" />
+</p>
+<p align="center">
+  <sub>Screenshots showcase optional community extension packs from <a href="https://github.com/whiteboxlab/vetrobox-packs">whiteboxlab/vetrobox-packs</a> (CC BY-NC-SA 4.0, original designs by ZipZipPipe). The MIT installer ships zero third-party fan-art assets; install any pack in-app via <strong>Studio &amp; Settings → Get Extension Packs</strong>.</sub>
 </p>
 
 ---
@@ -60,7 +63,7 @@ Clone and build whiteboxlab/vetrobox from GitHub, then install its vetrobox CLI 
 List rows stay minimal by default (title, deadline, source agent). Click any task to open its right-side playbook drawer: origin model and session ID, Markdown notes, interactive checklist, clickable URLs, fee/material notes, and a **Completion Note** box. Once done, write the result or click copy-for-AI so any future conversation can pick up right where you left off.
 
 <p align="center">
-  <img src="docs/screenshots/02-anchor-drawer.png" alt="Cross-Session Human Action Anchor Drawer" width="100%" />
+  <img src="https://raw.githubusercontent.com/whiteboxlab/vetrobox-packs/main/showcases/02-anchor-hajimi.jpg" alt="Cross-Session Human Action Anchor Drawer with Hajimi rainy night 2K pack" width="100%" />
 </p>
 
 ### 4-State Time Model & 03:00 Non-Destructive Rollover
@@ -74,35 +77,46 @@ Real days do not fit cleanly into fixed calendar slots. VetroBox tracks four exp
 
 At `03:00` each day (configurable), the logical day rolls over without silently dropping unfinished tasks. Unsettled daily habits and overdue deadlines surface in the top pending pill so you can check them off, snooze them, or log a skip reason. Every write goes through an undoable local audit ledger.
 
-### WebGL2 Liquid Glass & Dual Themes
+### WebGL2 Liquid Glass, Live Blur Control & Dual Themes
 
 Frosted surfaces are rendered with a zero-dependency **WebGL2 Dual Kawase Blur + SDF rounded-rect** pipeline (with automatic Canvas2D fallback), paired with two neutral themes: **Obsidian Glass** and **Daylight Glass**.
 
-- Continuous blur (`0–24 px`) and panel opacity sliders, plus 2K 24fps live wallpaper support with atomic double-buffered switching.
+- Drag the blur slider continuously from **`0 px` (crystal clear)** to **`24 px` (deep matte frost)** alongside panel opacity, with atomic double-buffered 2K 24fps live wallpaper switching.
 - One-click **Wallpaper Showcase** mode (`Esc` or double-click to return) and a transparent **Desktop Pet** companion window.
 - Built-in focus stopwatch in the left dock with pause/resume tracking (paused intervals are excluded from recorded focus minutes).
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/01-workbench-obsidian.png" alt="Obsidian Glass Theme" /><br /><sub>Obsidian Glass</sub></td>
-    <td width="50%"><img src="docs/screenshots/05-workbench-daylight.png" alt="Daylight Glass Theme" /><br /><sub>Daylight Glass</sub></td>
+    <td width="50%"><img src="https://raw.githubusercontent.com/whiteboxlab/vetrobox-packs/main/showcases/07-blur-clear.jpg" alt="0 px clear liquid glass" /><br /><sub>Blur 0 px (Off) · Crystal-clear view of 2K live wallpaper</sub></td>
+    <td width="50%"><img src="https://raw.githubusercontent.com/whiteboxlab/vetrobox-packs/main/showcases/08-blur-frosted.jpg" alt="24 px deep frosted glass" /><br /><sub>Blur 24 px (Heavy Frost) · Distraction-free reading focus</sub></td>
   </tr>
 </table>
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/whiteboxlab/vetrobox-packs/main/showcases/03-daylight-daxiaojie.jpg" alt="Daylight Glass theme with Daxiaojie sunset library 2K pack" width="100%" /><br />
+  <sub>Daylight Glass Theme · Daxiaojie Sunset Corridor 2K</sub>
+</p>
 
 ### Local Analytics & Weekly Review
 
 All metrics compute locally from SQLite: a 91-day 1:1 square activity heatmap (scrolled to the newest dates), habit completion rate, planned vs. actual duration, deadline timing offset, breakdown by AI source, weekday distribution, 24-hour rhythm, and skip reasons. Copy a compact summary with one click for weekly AI reviews.
 
 <p align="center">
-  <img src="docs/screenshots/03-analytics-heatmap.png" alt="Local Analytics and 91-Day Heatmap" width="100%" />
+  <img src="https://raw.githubusercontent.com/whiteboxlab/vetrobox-packs/main/showcases/04-analytics-xiaobailong.jpg" alt="Local Analytics and 91-Day Heatmap with Xiaobailong conservatory 2K pack" width="100%" />
 </p>
 
-### Studio, Companion Bubbles & AI Integration
+### 5-State Desktop Pet, Frosted Bubbles & Studio
 
-Manage themes, 5-state companion previews (idle / focus / remind / pout / sleep) with frosted interactive speech bubbles (complete, snooze 15m, jump straight to detail, or soothe overdue pouts right above your pet), one-click AI client integration, `.ics` calendar export, and community packs from one screen.
+Collapse the workbench into a click-through transparent desktop companion (remembers your last multi-monitor drag position, defaults cleanly to the bottom-right work area) across 5 animated states (`idle / focus / remind / pout / sleep`). Right-click directly to poke (3 quick pokes trigger a tsundere pout), or act straight from reminder and overdue bubbles (`Complete`, `Snooze 15m`, `Open Detail`, or `Soothe`).
 
 <p align="center">
-  <img src="docs/screenshots/04-studio-ai-packs.png" alt="Studio and AI One-Click Integration" width="100%" />
+  <img src="https://raw.githubusercontent.com/whiteboxlab/vetrobox-packs/main/showcases/06-pet-bubbles.jpg" alt="4-character transparent desktop pets with Obsidian and Daylight interactive glass bubbles" width="100%" />
+</p>
+
+Manage character packs, live/static wallpapers, continuous blur & translucency sliders, live 5-state pet previews, one-click AI client integration, and `.ics` export from **Studio & Settings**:
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/whiteboxlab/vetrobox-packs/main/showcases/05-studio-packs.jpg" alt="Studio & Settings with 4 character packs, 5-state preview, and AI one-click setup" width="100%" />
 </p>
 
 ---
