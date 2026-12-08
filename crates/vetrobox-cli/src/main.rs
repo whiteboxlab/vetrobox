@@ -1509,7 +1509,26 @@ fn execute_module_command(
                     let mut input: PushSignalInput = serde_json::from_value(args_val)?;
                     input.module_id = rec.id.clone();
                     let sig = store.push_signal(input)?;
-                    ipc::try_notify_gui(data_dir, "db_changed", &format!("mod:{}", rec.id), None, None);
+                    let wake_pet = sig.route_hint == SignalRouteHint::Pet
+                        || sig.severity == SignalSeverity::Critical;
+                    if wake_pet {
+                        ipc::try_notify_gui_with_payload(
+                            data_dir,
+                            "signal_arrived",
+                            &format!("mod:{}", rec.id),
+                            None,
+                            None,
+                            serde_json::to_value(&sig).ok(),
+                        );
+                    } else {
+                        ipc::try_notify_gui(
+                            data_dir,
+                            "db_changed",
+                            &format!("mod:{}", rec.id),
+                            None,
+                            None,
+                        );
+                    }
                     if as_json {
                         println!("{}", serde_json::to_string(&Envelope { ok: true, data: sig })?);
                     } else {

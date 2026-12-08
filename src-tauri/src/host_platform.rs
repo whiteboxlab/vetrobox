@@ -1834,10 +1834,12 @@ mod tests {
         assert_eq!(ui_resp.status(), 200);
         let html = String::from_utf8_lossy(ui_resp.body());
         assert!(html.contains("/_sdk/bridge.js"));
+        assert!(html.contains("./app.js"));
         assert!(html.contains("background: transparent"));
-        assert!(html.contains("widget.update"));
-        assert!(html.contains("signal.push"));
-        assert!(html.contains("item.create"));
+        assert!(
+            !html.contains("<script>"),
+            "hello-module index.html must not contain inline <script> blocked by strict vetromod CSP"
+        );
 
         let csp = ui_resp
             .headers()
@@ -1848,8 +1850,25 @@ mod tests {
         assert!(csp.contains("http://vetromod.localhost/hello-monitor/"));
         assert!(csp.contains("vetromod://localhost/hello-monitor/"));
         assert!(csp.contains("http://vetromod.localhost/_sdk/"));
+        assert!(!csp.contains("'unsafe-inline'") || !csp.split(';').any(|d| d.trim().starts_with("script-src") && d.contains("'unsafe-inline'")));
         assert_eq!(ui_resp.headers().get("x-content-type-options").unwrap(), "nosniff");
         assert_eq!(ui_resp.headers().get("access-control-allow-origin").unwrap(), "*");
+
+        // Serve external ui/app.js under the same strict CSP
+        let js_req = tauri::http::Request::builder()
+            .uri("http://vetromod.localhost/hello-monitor/ui/app.js")
+            .body(Vec::new())
+            .unwrap();
+        let js_resp = serve_vetromod_request(&tmp, &store, js_req);
+        assert_eq!(js_resp.status(), 200);
+        assert_eq!(
+            js_resp.headers().get("content-type").unwrap().to_str().unwrap(),
+            "application/javascript; charset=utf-8"
+        );
+        let app_js = String::from_utf8_lossy(js_resp.body());
+        assert!(app_js.contains("widget.update"));
+        assert!(app_js.contains("signal.push"));
+        assert!(app_js.contains("item.create"));
 
         // Serve /_sdk/bridge.js alongside it
         let sdk_req = tauri::http::Request::builder()
@@ -1861,5 +1880,162 @@ mod tests {
         assert!(String::from_utf8_lossy(sdk_resp.body()).contains("__vetroboxBridge"));
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cross_process_vetrobox_cli_binary_triggers_live_host_notify_over_dual_ipc() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let repo_root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+            let hello_manifest = repo_root
+                .join("examples")
+                .join("hello-module")
+                .join("module.json");
+
+            let exe_name = if cfg!(windows) { "vetrobox.exe" } else { "vetrobox" };
+            let target_profile_dir = std::env::current_exe()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .to_path_buf();
+            let cli_bin = target_profile_dir.join(exe_name);
+            if !cli_bin.is_file() {
+                let status = std::process::Command::new("cargo")
+                    .args(["build", "--bin", "vetrobox", "--manifest-path"])
+                    .arg(repo_root.join("Cargo.toml"))
+                    .status()
+                    .expect("failed to build vetrobox CLI binary for cross-process IPC test");
+                assert!(status.success(), "cargo build --bin vetrobox failed");
+            }
+            assert!(
+                cli_bin.is_file(),
+                "expected compiled vetrobox CLI at {}",
+                cli_bin.display()
+            );
+
+            let root = std::env::temp_dir().join(format!("vb-xproc-ipc-{}", uuid::Uuid::now_v7()));
+            let data_dir = root.join("data");
+            let fake_home = root.join("home");
+            std::fs::create_dir_all(&data_dir).unwrap();
+            std::fs::create_dir_all(&fake_home).unwrap();
+
+            let store = Arc::new(Mutex::new(Store::open_dir(&data_dir).unwrap()));
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<HostNotify>();
+            let cb: NotifyCallback = Arc::new(move |ev| {
+                let _ = tx.send(ev);
+            });
+
+            let ep = start_dual_ipc_server(data_dir.clone(), store.clone(), cb)
+                .await
+                .unwrap();
+            assert!(data_dir.join("ipc.json").is_file());
+            assert!(ep.port > 0);
+
+            let run_cli = |args: &[&str]| {
+                let out = std::process::Command::new(&cli_bin)
+                    .args(args)
+                    .env("VETROBOX_DATA_DIR", &data_dir)
+                    .env("USERPROFILE", &fake_home)
+                    .env("HOME", &fake_home)
+                    .output()
+                    .expect("failed to spawn vetrobox CLI");
+                assert!(
+                    out.status.success(),
+                    "CLI {:?} failed: stdout={} stderr={}",
+                    args,
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+            };
+
+            // 1. Real CLI `mod link` -> must wake host with DbChanged
+            let manifest_s = hello_manifest.to_string_lossy().to_string();
+            let linked = run_cli(&["mod", "link", &manifest_s, "--json"]);
+            assert_eq!(linked["ok"], true);
+            let ev_mod = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                .await
+                .expect("timed out waiting for mod link HostNotify")
+                .unwrap();
+            assert!(
+                matches!(ev_mod, HostNotify::DbChanged { .. }),
+                "expected DbChanged after mod link"
+            );
+
+            // 2. Real CLI `widget update` -> must wake host with DbChanged
+            let w_out = run_cli(&[
+                "widget",
+                "update",
+                "--module",
+                "hello-monitor",
+                "--label",
+                "构建状态",
+                "--value",
+                "99.9%",
+                "--status",
+                "ok",
+                "--json",
+            ]);
+            assert_eq!(w_out["data"]["value"], "99.9%");
+            let ev_w = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                .await
+                .expect("timed out waiting for widget update HostNotify")
+                .unwrap();
+            assert!(
+                matches!(ev_w, HostNotify::DbChanged { .. }),
+                "expected DbChanged after widget update"
+            );
+
+            // 3. Real CLI `signal push` x2 with same dedup key -> must deliver live SignalArrived hit_count=1 then hit_count=2
+            for expected_hits in [1i64, 2i64] {
+                let s_out = run_cli(&[
+                    "signal",
+                    "push",
+                    "--module",
+                    "hello-monitor",
+                    "--dedup",
+                    "xproc-alert-1",
+                    "--kind",
+                    "incident",
+                    "--severity",
+                    "critical",
+                    "--route-hint",
+                    "pet",
+                    "--title",
+                    "跨进程实时告警测试",
+                    "--json",
+                ]);
+                assert_eq!(s_out["data"]["hit_count"], expected_hits);
+
+                let mut got_signal = None;
+                for _ in 0..4 {
+                    let ev = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                        .await
+                        .expect("timed out waiting for SignalArrived HostNotify")
+                        .unwrap();
+                    if let HostNotify::SignalArrived(sig) = ev {
+                        got_signal = Some(sig);
+                        break;
+                    }
+                }
+                let sig = got_signal.expect("expected live HostNotify::SignalArrived from CLI process");
+                assert_eq!(sig.module_id, "hello-monitor");
+                assert_eq!(sig.hit_count, expected_hits);
+            }
+
+            // 4. Confirm live host Store sees the exact persisted cross-process writes
+            {
+                let st = store.lock().unwrap();
+                let now = chrono::Utc::now().timestamp_millis();
+                let widgets = st.list_pulse_widgets(now).unwrap();
+                assert!(widgets.iter().any(|w| w.module_id == "hello-monitor" && w.value == "99.9%"));
+                let sigs = st.list_signals(now, false).unwrap();
+                assert!(sigs.iter().any(|s| s.module_id == "hello-monitor" && s.hit_count == 2));
+            }
+
+            let _ = std::fs::remove_dir_all(&root);
+        });
     }
 }

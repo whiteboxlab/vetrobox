@@ -284,7 +284,7 @@ mod adversarial_tests {
             ..Default::default()
         }, &a).unwrap();
 
-        let exported = ics::export_ics(&[it.clone()]);
+        let exported = ics::export_ics(std::slice::from_ref(&it));
         let parsed = ics::parse_ics(&exported).unwrap();
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].title, it.title);
@@ -1536,12 +1536,14 @@ mod adversarial_tests {
             )
             .unwrap();
 
-            let mut legacy_cfg = AppSettings::default();
-            legacy_cfg.rollover_hour = 4;
-            legacy_cfg.theme = "daylight".to_string();
-            legacy_cfg.glass_blur = 14.5;
-            legacy_cfg.pet_x = 1180;
-            legacy_cfg.pet_y = 520;
+            let legacy_cfg = AppSettings {
+                rollover_hour: 4,
+                theme: "daylight".to_string(),
+                glass_blur: 14.5,
+                pet_x: 1180,
+                pet_y: 520,
+                ..AppSettings::default()
+            };
             conn.execute(
                 "INSERT INTO meta(key, value) VALUES('device_id', 'legacy-dev-001')",
                 [],

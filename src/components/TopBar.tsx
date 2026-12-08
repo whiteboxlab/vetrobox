@@ -320,14 +320,11 @@ export function TopBar({
                     {criticalSignals.map((sig) => (
                       <div
                         key={sig.id}
-                        className="relative lg-sub rounded-xl pl-3.5 pr-3 py-2.5 flex items-center justify-between gap-2 flex-wrap overflow-hidden"
+                        className="lg-sub rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2 flex-wrap"
                       >
-                        <span
-                          aria-hidden="true"
-                          className="absolute left-[1px] top-2.5 bottom-2.5 w-[2.5px] rounded-full bg-[var(--danger)]"
-                        />
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
+                          <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                            <span className="w-1.5 h-1.5 rounded-full bg-[var(--danger)] shrink-0" />
                             <span className="font-medium text-[var(--danger)]">
                               {sig.module_label || sig.module_id}
                             </span>

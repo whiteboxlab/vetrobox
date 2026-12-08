@@ -174,15 +174,6 @@ export function PetSpeechBubble({
           boxShadow: "var(--bubble-shadow), inset 0 1px 0 0 var(--bubble-top-sheen)",
         }}
       >
-        {/* Strictly architectural 2.5px left vermilion strip inset cleanly from corners */}
-        {isAlert && (
-          <span
-            aria-hidden="true"
-            className="absolute left-[1px] top-4 bottom-4 w-[2.5px] rounded-full"
-            style={{ background: "var(--danger)" }}
-          />
-        )}
-
         {/* Mode 1: Lightweight chat / poke / positive milestone toast */}
         {isChat && (
           <div className="px-3.5 py-2.5 flex flex-col gap-1.5">
@@ -433,9 +424,9 @@ export function PetSpeechBubble({
           </div>
         )}
 
-        {/* Mode 4: Critical Alert Bubble — Monochrome glass + 2px left vermilion hairline */}
+        {/* Mode 4: Critical Alert Bubble — Clean symmetrical monochrome glass + status dot */}
         {isAlert && (
-          <div className="pl-4 pr-3.5 py-3.5 flex flex-col gap-2.5">
+          <div className="p-3.5 flex flex-col gap-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
                 {renderAvatar("danger")}
