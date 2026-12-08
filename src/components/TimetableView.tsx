@@ -9,6 +9,7 @@ import type { Item } from "../lib/types";
 import {
   formatHM,
   getAgentStyle,
+  getEventPaletteSlot,
   isAiAgent,
 } from "../lib/agentMeta";
 import { Tooltip } from "./Tooltip";
@@ -16,6 +17,7 @@ import { Tooltip } from "./Tooltip";
 interface TimetableViewProps {
   items: Item[];
   selectedId: string | null;
+  activeFocusItemId?: string | null;
   onSelectItem: (id: string) => void;
   onScheduleDrop: (itemId: string, startMs: number, endMs: number | null) => void;
   onResizeItem: (itemId: string, newEndMs: number) => void;
@@ -126,6 +128,7 @@ function layoutDayBlocks(
 export const TimetableView = memo(function TimetableView({
   items,
   selectedId,
+  activeFocusItemId,
   onSelectItem,
   onScheduleDrop,
   onResizeItem,
@@ -483,7 +486,7 @@ export const TimetableView = memo(function TimetableView({
                   </div>
                 )}
 
-                {/* Luxury Neutral Frosted Schedule Blocks */}
+                {/* B1 Smoked Architectural Glass Schedule Blocks (zero left vertical rail) */}
                 {blocks.map(({ item: it, startMin, endMin, effEndMs, col, totalCols }) => {
                   const isOpen = it.time_kind === "open_day";
                   const topPx = Math.max(2, (startMin / 60) * ROW_H + 1);
@@ -498,15 +501,16 @@ export const TimetableView = memo(function TimetableView({
                   const showAgent = isAiAgent(it.source.agent);
                   const done = it.status === "completed";
                   const active = selectedId === it.id;
-                  const railColor = done
-                    ? "var(--rail-done)"
-                    : it.status === "overdue"
-                      ? "var(--rail-overdue)"
-                      : isOpen || it.status === "in_progress"
-                        ? "var(--rail-active)"
-                        : showAgent
-                          ? "var(--rail-ai)"
-                          : "var(--rail-manual)";
+                  const slotIdx = getEventPaletteSlot(it.id);
+                  const nowMs = nowTick.getTime();
+                  const inCurrentSlot =
+                    !done &&
+                    it.start_at != null &&
+                    nowMs >= it.start_at &&
+                    (isOpen ? sameDay(new Date(it.start_at), nowTick) : nowMs < effEndMs);
+                  const isLiveNow =
+                    !done &&
+                    (activeFocusItemId === it.id || it.status === "in_progress" || inCurrentSlot);
 
                   return (
                     <div
@@ -518,7 +522,7 @@ export const TimetableView = memo(function TimetableView({
                         e.dataTransfer.effectAllowed = "move";
                       }}
                       onClick={() => onSelectItem(it.id)}
-                      className={`group absolute pl-4 pr-2.5 py-1.5 cursor-pointer transition-shadow duration-150 overflow-hidden select-none z-10 ${
+                      className={`group absolute px-3 py-1.5 cursor-pointer transition-[box-shadow,background-color] duration-150 overflow-hidden select-none z-10 ${
                         isOpen ? "rounded-t-xl rounded-b-[6px]" : "rounded-xl"
                       }`}
                       style={{
@@ -526,37 +530,41 @@ export const TimetableView = memo(function TimetableView({
                         height: heightPx,
                         left: `calc(${leftPct}% + 5px)`,
                         width: `calc(${widthPct}% - 10px)`,
-                        background: active
-                          ? "var(--event-surface-hover)"
-                          : done
-                            ? "var(--event-surface-done)"
-                            : "var(--event-surface)",
-                        borderTop: "1px solid var(--event-border)",
-                        borderRight: "1px solid var(--event-border)",
-                        borderLeft: "1px solid var(--event-border)",
+                        background: done
+                          ? "var(--event-surface-done)"
+                          : active
+                            ? `var(--ev-${slotIdx}-hover)`
+                            : `var(--ev-${slotIdx}-bg)`,
+                        color: done ? "var(--text-secondary)" : `var(--ev-${slotIdx}-fg)`,
+                        borderTop: done
+                          ? "1px solid var(--hairline)"
+                          : `1px solid var(--ev-${slotIdx}-bdr)`,
+                        borderRight: done
+                          ? "1px solid var(--hairline)"
+                          : `1px solid var(--ev-${slotIdx}-bdr)`,
+                        borderLeft: done
+                          ? "1px solid var(--hairline)"
+                          : `1px solid var(--ev-${slotIdx}-bdr)`,
                         borderBottom: isOpen
-                          ? "1px dashed var(--hairline-strong)"
-                          : "1px solid var(--event-border)",
+                          ? `1px dashed ${done ? "var(--hairline-strong)" : `var(--ev-${slotIdx}-bdr)`}`
+                          : done
+                            ? "1px solid var(--hairline)"
+                            : `1px solid var(--ev-${slotIdx}-bdr)`,
                         boxShadow: active
                           ? "0 0 0 1.5px var(--text-primary)"
-                          : "var(--shadow-card)",
+                          : done
+                            ? "none"
+                            : "var(--shadow-card)",
                       }}
                     >
-                      <span
-                        aria-hidden="true"
-                        className="absolute left-1.5 top-2 bottom-2 w-[2px] rounded-full"
-                        style={{ background: railColor }}
-                      />
-
                       <div className="flex items-start justify-between gap-1.5 min-w-0">
                         <div
                           className={`text-[12.5px] font-medium leading-[1.35] ${
                             heightPx < 54 ? "truncate" : "line-clamp-2"
-                          } ${
-                            done
-                              ? "line-through text-[var(--text-secondary)]"
-                              : "text-[var(--text-primary)]"
-                          }`}
+                          } ${done ? "line-through" : ""}`}
+                          style={{
+                            color: done ? "var(--text-secondary)" : `var(--ev-${slotIdx}-fg)`,
+                          }}
                         >
                           {it.title}
                         </div>
@@ -579,17 +587,23 @@ export const TimetableView = memo(function TimetableView({
                       </div>
 
                       {heightPx >= 46 && (
-                        <div className="mt-0.5 flex items-center gap-2 text-[11px] text-[var(--text-muted)] whitespace-nowrap overflow-hidden">
-                          <span className="tabular font-mono inline-flex items-center gap-1">
+                        <div
+                          className="mt-0.5 flex items-center gap-2 text-[11px] whitespace-nowrap overflow-hidden"
+                          style={{
+                            color: done ? "var(--text-muted)" : `var(--ev-${slotIdx}-sub)`,
+                          }}
+                        >
+                          <span className="tabular font-mono inline-flex items-center gap-1.5">
+                            {isLiveNow && (
+                              <span
+                                aria-label="进行中"
+                                className="open-pulse w-1.5 h-1.5 rounded-full inline-block shrink-0"
+                                style={{ background: "var(--ok)" }}
+                              />
+                            )}
                             {isOpen
                               ? `${formatHM(it.start_at!)} 起`
                               : `${formatHM(it.start_at!)} – ${formatHM(effEndMs)}`}
-                            {isOpen && it.status === "in_progress" && (
-                              <span
-                                className="open-pulse w-1.5 h-1.5 rounded-full inline-block shrink-0"
-                                style={{ background: railColor }}
-                              />
-                            )}
                           </span>
                           {heightPx >= 64 && showAgent && (
                             <span className="font-mono text-[11px]">{ag.short}</span>

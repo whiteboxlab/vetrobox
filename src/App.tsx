@@ -1032,6 +1032,7 @@ export default function App() {
                 <TimetableView
                   items={boot.items}
                   selectedId={selectedId}
+                  activeFocusItemId={boot.active_focus?.item_id ?? null}
                   onSelectItem={handleToggleSelectItem}
                   onScheduleDrop={handleScheduleDrop}
                   onResizeItem={handleResizeItem}

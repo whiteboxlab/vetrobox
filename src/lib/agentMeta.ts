@@ -83,6 +83,22 @@ export function isAiAgent(agent: string): boolean {
 }
 
 /**
+ * Deterministic 5-slot smoked-glass calendar tint index derived from item ID.
+ * Stable across reloads with strong dispersion on sequential UUIDs.
+ */
+export function getEventPaletteSlot(id: string): 0 | 1 | 2 | 3 | 4 {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < id.length; i++) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  h ^= h >>> 16;
+  h = Math.imul(h, 2246822507);
+  h ^= h >>> 13;
+  return ((h >>> 0) % 5) as 0 | 1 | 2 | 3 | 4;
+}
+
+/**
  * Muted mineral rail tones for schedule cards (used ONLY on thin 2.5px rails / subtle indicators).
  */
 export function getColorHex(tag: string): string {
