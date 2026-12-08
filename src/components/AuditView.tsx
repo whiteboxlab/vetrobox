@@ -74,7 +74,7 @@ export const AuditView = memo(function AuditView({ entries, onUndo, onSelectItem
                         {formatDateShort(e.created_at)}
                       </span>
                       {e.undone && (
-                        <span className="text-[11px] px-1.5 py-0.2 rounded bg-rose-500/15 text-[var(--danger)]">
+                        <span className="text-[11px] px-1.5 py-0.2 rounded bg-[var(--danger-soft)] text-[var(--danger)]">
                           已撤回
                         </span>
                       )}

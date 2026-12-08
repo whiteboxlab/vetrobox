@@ -2,7 +2,7 @@ import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, FastForward, Flame, Minus, Plus, Repeat, RotateCcw, X } from "lucide-react";
 import type { DailyItemView, DailyOccurrence, ItemStatus } from "../lib/types";
-import { getAgentStyle, getColorHex } from "../lib/agentMeta";
+import { getAgentStyle, isAiAgent } from "../lib/agentMeta";
 import { Tooltip } from "./Tooltip";
 
 interface DailyMatrixViewProps {
@@ -236,7 +236,14 @@ export const DailyMatrixView = memo(function DailyMatrixView({
               </tr>
             ) : (
               dailies.map((dv) => {
-                const color = getColorHex(dv.item.color_tag);
+                const color =
+                  dv.occurrence.status === "completed"
+                    ? "var(--ok)"
+                    : dv.occurrence.status === "overdue" || dv.occurrence.status === "missed"
+                      ? "var(--danger)"
+                      : isAiAgent(dv.item.source.agent)
+                        ? "var(--rail-ai)"
+                        : "var(--rail-manual)";
                 const ag = getAgentStyle(dv.item.source.agent);
                 const bestDisplay = Math.max(dv.best_streak, dv.current_streak);
                 return (

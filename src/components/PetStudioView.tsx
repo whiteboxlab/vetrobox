@@ -908,7 +908,7 @@ export const PetStudioView = memo(function PetStudioView({
               type="button"
               disabled={demoBusy || !hasDemoItems}
               onClick={onClearDemo}
-              className="flex-1 h-9 rounded-xl text-[12px] font-medium inline-flex items-center justify-center gap-1.5 bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-secondary)] hover:text-[var(--danger)] hover:border-rose-400/40 disabled:opacity-40 cursor-pointer"
+              className="flex-1 h-9 rounded-xl text-[12px] font-medium inline-flex items-center justify-center gap-1.5 bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-secondary)] hover:text-[var(--danger)] hover:border-[var(--danger)]/40 disabled:opacity-40 cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
               清空示例数据

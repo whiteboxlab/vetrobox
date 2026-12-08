@@ -9,7 +9,6 @@ import type { Item } from "../lib/types";
 import {
   formatHM,
   getAgentStyle,
-  getColorHex,
   isAiAgent,
 } from "../lib/agentMeta";
 import { Tooltip } from "./Tooltip";
@@ -495,11 +494,19 @@ export const TimetableView = memo(function TimetableView({
                   const widthPct = 100 / totalCols;
                   const leftPct = col * widthPct;
 
-                  const railColor = getColorHex(it.color_tag);
                   const ag = getAgentStyle(it.source.agent);
                   const showAgent = isAiAgent(it.source.agent);
                   const done = it.status === "completed";
                   const active = selectedId === it.id;
+                  const railColor = done
+                    ? "var(--rail-done)"
+                    : it.status === "overdue"
+                      ? "var(--rail-overdue)"
+                      : isOpen || it.status === "in_progress"
+                        ? "var(--rail-active)"
+                        : showAgent
+                          ? "var(--rail-ai)"
+                          : "var(--rail-manual)";
 
                   return (
                     <div
@@ -537,8 +544,8 @@ export const TimetableView = memo(function TimetableView({
                     >
                       <span
                         aria-hidden="true"
-                        className="absolute left-1.5 top-2 bottom-2 w-[2.5px] rounded-full"
-                        style={{ background: railColor, opacity: done ? 0.55 : 0.95 }}
+                        className="absolute left-1.5 top-2 bottom-2 w-[2px] rounded-full"
+                        style={{ background: railColor }}
                       />
 
                       <div className="flex items-start justify-between gap-1.5 min-w-0">

@@ -5,7 +5,6 @@ import {
   daysElapsed,
   formatDueRelative,
   getAgentStyle,
-  getColorHex,
   isAiAgent,
 } from "../lib/agentMeta";
 import { Tooltip } from "./Tooltip";
@@ -251,7 +250,7 @@ export const InboxRail = memo(function InboxRail({
                                 className="w-1.5 h-1.5 rounded-full shrink-0"
                                 style={{
                                   background:
-                                    it.status === "overdue" || it.priority === "critical"
+                                    it.status === "overdue" || due?.state === "overdue"
                                       ? "var(--danger)"
                                       : "var(--warn)",
                                 }}
@@ -260,7 +259,11 @@ export const InboxRail = memo(function InboxRail({
                             {due && (
                               <span
                                 className={`tabular ${
-                                  due.urgent ? "text-[var(--danger)] font-medium" : ""
+                                  due.state === "overdue"
+                                    ? "text-[var(--danger)] font-medium"
+                                    : due.state === "soon" || urgentPriority
+                                      ? "text-[var(--warn)] font-medium"
+                                      : ""
                                 }`}
                               >
                                 {due.text}
@@ -314,9 +317,14 @@ export const InboxRail = memo(function InboxRail({
             </div>
           ) : (
             ongoingItems.map((it) => {
-              const railColor = getColorHex(it.color_tag);
               const ag = getAgentStyle(it.source.agent);
               const showAgent = isAiAgent(it.source.agent);
+              const railColor =
+                it.status === "overdue"
+                  ? "var(--rail-overdue)"
+                  : showAgent
+                    ? "var(--rail-active)"
+                    : "var(--rail-manual)";
               const active = selectedId === it.id;
               const dNum = it.start_at ? daysElapsed(it.start_at) : 1;
               const steps = it.playbook?.steps ?? [];
