@@ -1,0 +1,2487 @@
+use crate::models::*;
+use crate::schema::SCHEMA_SQL;
+use crate::time_util::*;
+use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone, Timelike, Utc};
+use rusqlite::{params, Connection, OptionalExtension, Row};
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
+
+pub struct Store {
+    conn: Connection,
+    data_dir: PathBuf,
+    device_id: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ActorContext {
+    pub actor: String,
+    pub session_id: Option<String>,
+}
+
+impl Default for ActorContext {
+    fn default() -> Self {
+        Self {
+            actor: "manual".to_string(),
+            session_id: None,
+        }
+    }
+}
+
+pub fn default_data_dir() -> PathBuf {
+    if let Ok(custom) = std::env::var("VETROBOX_DATA_DIR") {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    if let Some(proj) = directories::ProjectDirs::from("dev", "whiteboxlab", "VetroBox") {
+        return proj.data_local_dir().to_path_buf();
+    }
+    PathBuf::from(".vetrobox")
+}
+
+pub fn new_id() -> String {
+    Uuid::now_v7().to_string()
+}
+
+impl Store {
+    pub fn open_default() -> Result<Self> {
+        Self::open_dir(default_data_dir())
+    }
+
+    pub fn open_dir(dir: impl AsRef<Path>) -> Result<Self> {
+        let data_dir = dir.as_ref().to_path_buf();
+        std::fs::create_dir_all(&data_dir)?;
+        let db_path = data_dir.join("vetrobox.db");
+        let conn = Connection::open(&db_path)?;
+        Self::init_conn(conn, data_dir)
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        Self::init_conn(conn, PathBuf::from(":memory:"))
+    }
+
+    fn init_conn(conn: Connection, data_dir: PathBuf) -> Result<Self> {
+        conn.execute_batch(SCHEMA_SQL)?;
+        let device_id: String = match conn
+            .query_row("SELECT value FROM meta WHERE key = 'device_id'", [], |r| r.get(0))
+            .optional()?
+        {
+            Some(id) => id,
+            None => {
+                let id = new_id();
+                conn.execute(
+                    "INSERT INTO meta(key, value) VALUES('device_id', ?1)",
+                    params![id],
+                )?;
+                id
+            }
+        };
+        let has_settings: Option<String> = conn
+            .query_row("SELECT value FROM meta WHERE key = 'settings'", [], |r| r.get(0))
+            .optional()?;
+        if has_settings.is_none() {
+            let s = serde_json::to_string(&AppSettings::default())?;
+            conn.execute(
+                "INSERT INTO meta(key, value) VALUES('settings', ?1)",
+                params![s],
+            )?;
+        }
+        Ok(Self {
+            conn,
+            data_dir,
+            device_id,
+        })
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    pub fn device_id(&self) -> &str {
+        &self.device_id
+    }
+
+    pub fn get_settings(&self) -> Result<AppSettings> {
+        let raw: Option<String> = self
+            .conn
+            .query_row("SELECT value FROM meta WHERE key = 'settings'", [], |r| r.get(0))
+            .optional()?;
+        match raw {
+            Some(s) => Ok(serde_json::from_str::<AppSettings>(&s).unwrap_or_default()),
+            None => Ok(AppSettings::default()),
+        }
+    }
+
+    pub fn update_settings(&mut self, mut settings: AppSettings) -> Result<AppSettings> {
+        if settings.rollover_hour > 12 {
+            return Err(VetroError::Validation(
+                "rollover_hour must be between 0 and 12".to_string(),
+            ));
+        }
+        if settings.rollover_minute > 59 {
+            return Err(VetroError::Validation(
+                "rollover_minute must be between 0 and 59".to_string(),
+            ));
+        }
+        settings.bg_opacity = settings.bg_opacity.clamp(0.10, 1.0);
+        settings.glass_blur = if settings.glass_blur.is_finite() {
+            settings.glass_blur.clamp(0.0, 24.0)
+        } else {
+            9.0
+        };
+        settings.pet_scale = settings.pet_scale.clamp(0.5, 2.0);
+        if !matches!(settings.theme.as_str(), "obsidian" | "daylight" | "system") {
+            return Err(VetroError::Validation("invalid theme".to_string()));
+        }
+        if !matches!(settings.glass_intensity.as_str(), "matte" | "subtle" | "liquid") {
+            return Err(VetroError::Validation("invalid glass_intensity".to_string()));
+        }
+        if !matches!(settings.breath_mode.as_str(), "off" | "gentle" | "parallax") {
+            return Err(VetroError::Validation("invalid breath_mode".to_string()));
+        }
+        if !validate_hhmm(&settings.evening_checkin_hhmm) {
+            return Err(VetroError::Validation(
+                "evening_checkin_hhmm must be HH:MM".to_string(),
+            ));
+        }
+        let body = serde_json::to_string(&settings)?;
+        self.conn.execute(
+            "INSERT INTO meta(key, value) VALUES('settings', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![body],
+        )?;
+        Ok(settings)
+    }
+
+    fn row_to_item(row: &Row<'_>) -> rusqlite::Result<Item> {
+        let kind_s: String = row.get("time_kind")?;
+        let status_s: String = row.get("status")?;
+        let prio_s: String = row.get("priority")?;
+        let tier_s: String = row.get("reminder_tier")?;
+        let tags_s: String = row.get("tags_json")?;
+        let rec_s: Option<String> = row.get("recurrence_json")?;
+        let pb_s: Option<String> = row.get("playbook_json")?;
+        let is_daily_i: i64 = row.get("is_daily")?;
+        let has_detail_i: i64 = row.get("has_detail")?;
+
+        Ok(Item {
+            id: row.get("id")?,
+            title: row.get("title")?,
+            time_kind: TimeKind::parse(&kind_s).unwrap_or(TimeKind::Inbox),
+            status: ItemStatus::parse(&status_s).unwrap_or(ItemStatus::Pending),
+            priority: Priority::parse(&prio_s).unwrap_or(Priority::Normal),
+            color_tag: row.get("color_tag")?,
+            tags: serde_json::from_str(&tags_s).unwrap_or_default(),
+            start_at: row.get("start_at")?,
+            end_at: row.get("end_at")?,
+            due_at: row.get("due_at")?,
+            planned_min: row.get("planned_min")?,
+            actual_start_at: row.get("actual_start_at")?,
+            actual_end_at: row.get("actual_end_at")?,
+            completed_at: row.get("completed_at")?,
+            completion_note: row.get("completion_note")?,
+            skip_reason: row.get("skip_reason")?,
+            is_daily: is_daily_i != 0,
+            recurrence: rec_s.and_then(|s| serde_json::from_str(&s).ok()),
+            reminder_tier: ReminderTier::parse(&tier_s).unwrap_or(ReminderTier::Bubble),
+            remind_before_min: row.get("remind_before_min")?,
+            source: SourceAnchor {
+                agent: row.get("source_agent")?,
+                session_id: row.get("source_session")?,
+                workspace: row.get("source_workspace")?,
+                project: row.get("source_project")?,
+            },
+            has_detail: has_detail_i != 0,
+            playbook: pb_s.and_then(|s| serde_json::from_str(&s).ok()),
+            version: row.get("version")?,
+            device_id: row.get("device_id")?,
+            created_at: row.get("created_at")?,
+            updated_at: row.get("updated_at")?,
+            deleted_at: row.get("deleted_at")?,
+        })
+    }
+
+    fn row_to_occ(row: &Row<'_>) -> rusqlite::Result<DailyOccurrence> {
+        let status_s: String = row.get("status")?;
+        Ok(DailyOccurrence {
+            id: row.get("id")?,
+            item_id: row.get("item_id")?,
+            logical_date: row.get("logical_date")?,
+            status: ItemStatus::parse(&status_s).unwrap_or(ItemStatus::Pending),
+            actual_start_at: row.get("actual_start_at")?,
+            actual_end_at: row.get("actual_end_at")?,
+            completed_at: row.get("completed_at")?,
+            completion_note: row.get("completion_note")?,
+            skip_reason: row.get("skip_reason")?,
+            settled_at: row.get("settled_at")?,
+            version: row.get("version")?,
+            updated_at: row.get("updated_at")?,
+        })
+    }
+
+    /// Resolve either full UUID or unambiguous prefix (min 4 chars) for ergonomic CLI usage.
+    pub fn resolve_item_id(&self, id_or_prefix: &str) -> Result<String> {
+        let q = id_or_prefix.trim();
+        if q.is_empty() {
+            return Err(VetroError::Validation("empty item id".to_string()));
+        }
+        if let Some(exact) = self
+            .conn
+            .query_row(
+                "SELECT id FROM items WHERE id = ?1 AND deleted_at IS NULL",
+                params![q],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+        {
+            return Ok(exact);
+        }
+        if q.len() < 4 {
+            return Err(VetroError::NotFound(q.to_string()));
+        }
+        let like_pat = format!("{}%", q.replace('%', "\\%").replace('_', "\\_"));
+        let mut stmt = self.conn.prepare(
+            "SELECT id FROM items WHERE id LIKE ?1 ESCAPE '\\' AND deleted_at IS NULL LIMIT 3",
+        )?;
+        let matches: Vec<String> = stmt
+            .query_map(params![like_pat], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        match matches.len() {
+            0 => Err(VetroError::NotFound(q.to_string())),
+            1 => Ok(matches.into_iter().next().unwrap()),
+            _ => Err(VetroError::Conflict(format!(
+                "ambiguous id prefix '{q}', please provide more characters"
+            ))),
+        }
+    }
+
+    pub fn get_item(&self, id_or_prefix: &str) -> Result<Item> {
+        let id = self.resolve_item_id(id_or_prefix)?;
+        self.get_item_exact(&id, false)?
+            .ok_or_else(|| VetroError::NotFound(id))
+    }
+
+    fn get_item_exact(&self, id: &str, include_deleted: bool) -> Result<Option<Item>> {
+        let sql = if include_deleted {
+            "SELECT * FROM items WHERE id = ?1"
+        } else {
+            "SELECT * FROM items WHERE id = ?1 AND deleted_at IS NULL"
+        };
+        Ok(self.conn.query_row(sql, params![id], Self::row_to_item).optional()?)
+    }
+
+    fn upsert_item_row(tx: &Connection, it: &Item) -> Result<()> {
+        let tags_json = serde_json::to_string(&it.tags)?;
+        let rec_json = it
+            .recurrence
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+        let pb_json = it
+            .playbook
+            .as_ref()
+            .filter(|p| !p.is_empty())
+            .map(serde_json::to_string)
+            .transpose()?;
+        let has_detail = if pb_json.is_some() { 1i64 } else { 0i64 };
+        tx.execute(
+            "INSERT INTO items(
+                id, title, time_kind, status, priority, color_tag, tags_json,
+                start_at, end_at, due_at, planned_min, actual_start_at, actual_end_at,
+                completed_at, completion_note, skip_reason, is_daily, recurrence_json,
+                reminder_tier, remind_before_min, source_agent, source_session,
+                source_workspace, source_project, has_detail, playbook_json,
+                version, device_id, created_at, updated_at, deleted_at
+            ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7,
+                ?8, ?9, ?10, ?11, ?12, ?13,
+                ?14, ?15, ?16, ?17, ?18,
+                ?19, ?20, ?21, ?22,
+                ?23, ?24, ?25, ?26,
+                ?27, ?28, ?29, ?30, ?31
+            )
+            ON CONFLICT(id) DO UPDATE SET
+                title=excluded.title, time_kind=excluded.time_kind, status=excluded.status,
+                priority=excluded.priority, color_tag=excluded.color_tag, tags_json=excluded.tags_json,
+                start_at=excluded.start_at, end_at=excluded.end_at, due_at=excluded.due_at,
+                planned_min=excluded.planned_min, actual_start_at=excluded.actual_start_at,
+                actual_end_at=excluded.actual_end_at, completed_at=excluded.completed_at,
+                completion_note=excluded.completion_note, skip_reason=excluded.skip_reason,
+                is_daily=excluded.is_daily, recurrence_json=excluded.recurrence_json,
+                reminder_tier=excluded.reminder_tier, remind_before_min=excluded.remind_before_min,
+                source_agent=excluded.source_agent, source_session=excluded.source_session,
+                source_workspace=excluded.source_workspace, source_project=excluded.source_project,
+                has_detail=excluded.has_detail, playbook_json=excluded.playbook_json,
+                version=excluded.version, device_id=excluded.device_id,
+                updated_at=excluded.updated_at, deleted_at=excluded.deleted_at",
+            params![
+                it.id,
+                it.title,
+                it.time_kind.as_str(),
+                it.status.as_str(),
+                it.priority.as_str(),
+                it.color_tag,
+                tags_json,
+                it.start_at,
+                it.end_at,
+                it.due_at,
+                it.planned_min,
+                it.actual_start_at,
+                it.actual_end_at,
+                it.completed_at,
+                it.completion_note,
+                it.skip_reason,
+                if it.is_daily { 1i64 } else { 0i64 },
+                rec_json,
+                it.reminder_tier.as_str(),
+                it.remind_before_min,
+                it.source.agent,
+                it.source.session_id,
+                it.source.workspace,
+                it.source.project,
+                has_detail,
+                pb_json,
+                it.version,
+                it.device_id,
+                it.created_at,
+                it.updated_at,
+                it.deleted_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn write_audit(
+        tx: &Connection,
+        tx_id: &str,
+        actor: &ActorContext,
+        action: &str,
+        entity_type: &str,
+        entity_id: &str,
+        summary: &str,
+        before_json: Option<String>,
+        after_json: Option<String>,
+        ts: i64,
+    ) -> Result<()> {
+        tx.execute(
+            "INSERT INTO audit_log(tx_id, actor, session_id, action, entity_type, entity_id, summary, before_json, after_json, undone, created_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10)",
+            params![
+                tx_id,
+                actor.actor,
+                actor.session_id,
+                action,
+                entity_type,
+                entity_id,
+                summary,
+                before_json,
+                after_json,
+                ts,
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn write_outbox(
+        tx: &Connection,
+        entity_type: &str,
+        entity_id: &str,
+        op: &str,
+        version: i64,
+        payload_json: &str,
+        ts: i64,
+    ) -> Result<()> {
+        tx.execute(
+            "INSERT INTO sync_outbox(entity_type, entity_id, op, version, payload_json, created_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+            params![entity_type, entity_id, op, version, payload_json, ts],
+        )?;
+        Ok(())
+    }
+
+    fn validate_item_times(
+        kind: TimeKind,
+        start_at: Option<i64>,
+        end_at: Option<i64>,
+        is_daily: bool,
+        recurrence: &Option<RecurrenceRule>,
+    ) -> Result<()> {
+        match kind {
+            TimeKind::Fixed => {
+                if !is_daily {
+                    let (Some(s), Some(e)) = (start_at, end_at) else {
+                        return Err(VetroError::Validation(
+                            "fixed item requires both start_at and end_at".to_string(),
+                        ));
+                    };
+                    if e <= s {
+                        return Err(VetroError::Validation(
+                            "end_at must be strictly after start_at".to_string(),
+                        ));
+                    }
+                } else if let (Some(s), Some(e)) = (start_at, end_at) {
+                    if e <= s {
+                        return Err(VetroError::Validation(
+                            "end_at must be strictly after start_at".to_string(),
+                        ));
+                    }
+                }
+            }
+            TimeKind::OpenDay => {
+                if !is_daily && start_at.is_none() {
+                    return Err(VetroError::Validation(
+                        "open_day item requires start_at".to_string(),
+                    ));
+                }
+            }
+            TimeKind::Ongoing => {
+                // start_at defaults to now if omitted
+            }
+            TimeKind::Inbox => {}
+        }
+        if is_daily {
+            if let Some(rec) = recurrence {
+                if rec.weekday_mask == 0 || rec.weekday_mask > 127 {
+                    return Err(VetroError::Validation(
+                        "weekday_mask must be between 1 and 127".to_string(),
+                    ));
+                }
+                if let Some(hhmm) = &rec.start_hhmm {
+                    if !validate_hhmm(hhmm) {
+                        return Err(VetroError::Validation(format!(
+                            "invalid recurrence start_hhmm '{hhmm}', expected HH:MM"
+                        )));
+                    }
+                }
+                if let Some(dur) = rec.duration_min {
+                    if dur <= 0 || dur > 1440 {
+                        return Err(VetroError::Validation(
+                            "recurrence duration_min must be in 1..=1440".to_string(),
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn create_item(&mut self, input: CreateItemInput, actor: &ActorContext) -> Result<Item> {
+        let title = input.title.trim().to_string();
+        if title.is_empty() {
+            return Err(VetroError::Validation("title cannot be empty".to_string()));
+        }
+        if title.chars().count() > 240 {
+            return Err(VetroError::Validation(
+                "title cannot exceed 240 characters".to_string(),
+            ));
+        }
+        let now = now_ms();
+        let is_daily = input.is_daily.unwrap_or(false) || input.recurrence.is_some();
+        let kind = input.time_kind.unwrap_or_else(|| {
+            if input.start_at.is_some() && input.end_at.is_some() {
+                TimeKind::Fixed
+            } else if input.start_at.is_some() {
+                TimeKind::OpenDay
+            } else {
+                TimeKind::Inbox
+            }
+        });
+        let start_at = match kind {
+            TimeKind::Ongoing => Some(input.start_at.unwrap_or(now)),
+            _ => input.start_at,
+        };
+        let end_at = match kind {
+            TimeKind::Fixed => input.end_at,
+            _ => None,
+        };
+        let recurrence = if is_daily {
+            Some(input.recurrence.unwrap_or(RecurrenceRule {
+                weekday_mask: 127,
+                start_hhmm: None,
+                duration_min: input.planned_min,
+            }))
+        } else {
+            None
+        };
+        Self::validate_item_times(kind, start_at, end_at, is_daily, &recurrence)?;
+
+        let planned_min = input.planned_min.or_else(|| match (start_at, end_at) {
+            (Some(s), Some(e)) if e > s => Some(((e - s) / 60_000).max(1)),
+            _ => recurrence.as_ref().and_then(|r| r.duration_min),
+        });
+
+        let playbook = input.playbook.filter(|p| !p.is_empty());
+        let has_detail = playbook.is_some();
+        let source = input.source.unwrap_or_else(|| SourceAnchor {
+            agent: actor.actor.clone(),
+            session_id: actor.session_id.clone(),
+            workspace: None,
+            project: None,
+        });
+        let color_tag = input
+            .color_tag
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| match source.agent.as_str() {
+                "deepseek" => "sapphire".to_string(),
+                "gemini" => "violet".to_string(),
+                "claude" => "amber".to_string(),
+                "gpt" | "codex" => "amethyst".to_string(),
+                _ => "glacier".to_string(),
+            });
+        let tags: Vec<String> = input
+            .tags
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| t.trim().trim_start_matches('#').to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+
+        let item = Item {
+            id: new_id(),
+            title,
+            time_kind: kind,
+            status: ItemStatus::Pending,
+            priority: input.priority.unwrap_or(Priority::Normal),
+            color_tag,
+            tags,
+            start_at,
+            end_at,
+            due_at: input.due_at,
+            planned_min,
+            actual_start_at: None,
+            actual_end_at: None,
+            completed_at: None,
+            completion_note: None,
+            skip_reason: None,
+            is_daily,
+            recurrence,
+            reminder_tier: input.reminder_tier.unwrap_or(ReminderTier::Bubble),
+            remind_before_min: input.remind_before_min.unwrap_or(15).clamp(0, 10_080),
+            source,
+            has_detail,
+            playbook,
+            version: 1,
+            device_id: self.device_id.clone(),
+            created_at: now,
+            updated_at: now,
+            deleted_at: None,
+        };
+
+        let settings = self.get_settings()?;
+        let today = logical_date_for_ms(now, settings.rollover_hour, settings.rollover_minute);
+        let tx_id = new_id();
+        let after_json = serde_json::to_string(&item)?;
+
+        let tx = self.conn.transaction()?;
+        Self::upsert_item_row(&tx, &item)?;
+        Self::write_audit(
+            &tx,
+            &tx_id,
+            actor,
+            "create",
+            "item",
+            &item.id,
+            &format!("创建「{}」({})", item.title, item.time_kind.as_str()),
+            None,
+            Some(after_json.clone()),
+            now,
+        )?;
+        Self::write_outbox(&tx, "item", &item.id, "upsert", item.version, &after_json, now)?;
+
+        // Immediately spawn today's daily occurrence if it matches today's weekday mask
+        if item.is_daily {
+            if let Some(d) = parse_date(&today) {
+                let mask = item.recurrence.as_ref().map(|r| r.weekday_mask).unwrap_or(127);
+                if (mask & weekday_bit(d)) != 0 {
+                    let occ_id = new_id();
+                    tx.execute(
+                        "INSERT OR IGNORE INTO daily_occurrences(id, item_id, logical_date, status, version, updated_at)
+                         VALUES(?1, ?2, ?3, 'pending', 1, ?4)",
+                        params![occ_id, item.id, today, now],
+                    )?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(item)
+    }
+
+    pub fn update_item(
+        &mut self,
+        id_or_prefix: &str,
+        patch: UpdateItemInput,
+        actor: &ActorContext,
+    ) -> Result<Item> {
+        let id = self.resolve_item_id(id_or_prefix)?;
+        let before = self
+            .get_item_exact(&id, false)?
+            .ok_or_else(|| VetroError::NotFound(id.clone()))?;
+        let mut after = before.clone();
+        let now = now_ms();
+
+        if let Some(t) = patch.title {
+            let trimmed = t.trim().to_string();
+            if trimmed.is_empty() {
+                return Err(VetroError::Validation("title cannot be empty".to_string()));
+            }
+            if trimmed.chars().count() > 240 {
+                return Err(VetroError::Validation(
+                    "title cannot exceed 240 characters".to_string(),
+                ));
+            }
+            after.title = trimmed;
+        }
+        if let Some(k) = patch.time_kind {
+            after.time_kind = k;
+            if k != TimeKind::Fixed {
+                after.end_at = None;
+            }
+            if k == TimeKind::Ongoing && after.start_at.is_none() {
+                after.start_at = Some(now);
+            }
+        }
+        if let Some(st) = patch.status {
+            after.status = st;
+            if st == ItemStatus::Completed {
+                after.completed_at = Some(after.completed_at.unwrap_or(now));
+                after.actual_end_at = Some(after.actual_end_at.unwrap_or(now));
+            } else if matches!(st, ItemStatus::Pending | ItemStatus::InProgress) {
+                after.completed_at = None;
+                after.skip_reason = None;
+            }
+            if st == ItemStatus::InProgress && after.actual_start_at.is_none() {
+                after.actual_start_at = Some(now);
+            }
+        }
+        if let Some(p) = patch.priority {
+            after.priority = p;
+        }
+        if let Some(c) = patch.color_tag {
+            after.color_tag = c;
+        }
+        if let Some(tags) = patch.tags {
+            after.tags = tags
+                .into_iter()
+                .map(|t| t.trim().trim_start_matches('#').to_string())
+                .filter(|t| !t.is_empty())
+                .collect();
+        }
+        if let Some(sa) = patch.start_at {
+            after.start_at = sa;
+        }
+        if let Some(ea) = patch.end_at {
+            after.end_at = ea;
+        }
+        if let Some(da) = patch.due_at {
+            after.due_at = da;
+        }
+        if let Some(pm) = patch.planned_min {
+            after.planned_min = pm;
+        }
+        if let Some(cn) = patch.completion_note {
+            after.completion_note = cn.filter(|s| !s.trim().is_empty());
+        }
+        if let Some(sr) = patch.skip_reason {
+            after.skip_reason = sr.filter(|s| !s.trim().is_empty());
+        }
+        if let Some(rt) = patch.reminder_tier {
+            after.reminder_tier = rt;
+        }
+        if let Some(rb) = patch.remind_before_min {
+            after.remind_before_min = rb.clamp(0, 10_080);
+        }
+        if let Some(rec) = patch.recurrence {
+            after.is_daily = rec.is_some();
+            after.recurrence = rec;
+        }
+        if let Some(pb) = patch.playbook {
+            after.playbook = pb.filter(|p| !p.is_empty());
+            after.has_detail = after.playbook.is_some();
+        }
+
+        Self::validate_item_times(
+            after.time_kind,
+            after.start_at,
+            after.end_at,
+            after.is_daily,
+            &after.recurrence,
+        )?;
+        if after.time_kind == TimeKind::Fixed {
+            if let (Some(s), Some(e)) = (after.start_at, after.end_at) {
+                after.planned_min = Some(((e - s) / 60_000).max(1));
+            }
+        }
+
+        after.version = before.version + 1;
+        after.updated_at = now;
+
+        let before_json = serde_json::to_string(&before)?;
+        let after_json = serde_json::to_string(&after)?;
+        let tx_id = new_id();
+        let tx = self.conn.transaction()?;
+        Self::upsert_item_row(&tx, &after)?;
+        Self::write_audit(
+            &tx,
+            &tx_id,
+            actor,
+            "update",
+            "item",
+            &after.id,
+            &format!("更新「{}」", after.title),
+            Some(before_json),
+            Some(after_json.clone()),
+            now,
+        )?;
+        Self::write_outbox(&tx, "item", &after.id, "upsert", after.version, &after_json, now)?;
+        tx.commit()?;
+        Ok(after)
+    }
+
+    /// Complete an item (idempotent: repeating on an already-completed item updates only note if given without inflating version).
+    pub fn complete_item(
+        &mut self,
+        id_or_prefix: &str,
+        note: Option<String>,
+        actor: &ActorContext,
+    ) -> Result<Item> {
+        let id = self.resolve_item_id(id_or_prefix)?;
+        let cur = self
+            .get_item_exact(&id, false)?
+            .ok_or_else(|| VetroError::NotFound(id.clone()))?;
+        if cur.status == ItemStatus::Completed && note.as_deref().unwrap_or("").trim().is_empty() {
+            return Ok(cur);
+        }
+        let clean_note = note.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        self.update_item(
+            &id,
+            UpdateItemInput {
+                status: Some(ItemStatus::Completed),
+                completion_note: if clean_note.is_some() {
+                    Some(clean_note)
+                } else {
+                    None
+                },
+                ..Default::default()
+            },
+            actor,
+        )
+    }
+
+    pub fn skip_item(
+        &mut self,
+        id_or_prefix: &str,
+        reason: Option<String>,
+        actor: &ActorContext,
+    ) -> Result<Item> {
+        let clean = reason
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "主动跳过".to_string());
+        self.update_item(
+            id_or_prefix,
+            UpdateItemInput {
+                status: Some(ItemStatus::Skipped),
+                skip_reason: Some(Some(clean)),
+                ..Default::default()
+            },
+            actor,
+        )
+    }
+
+    pub fn defer_item(
+        &mut self,
+        id_or_prefix: &str,
+        new_start_at: Option<i64>,
+        new_due_at: Option<i64>,
+        actor: &ActorContext,
+    ) -> Result<Item> {
+        let cur = self.get_item(id_or_prefix)?;
+        let mut patch = UpdateItemInput {
+            status: Some(ItemStatus::Pending),
+            ..Default::default()
+        };
+        if let Some(ns) = new_start_at {
+            patch.start_at = Some(Some(ns));
+            if cur.time_kind == TimeKind::Fixed {
+                let dur = match (cur.start_at, cur.end_at) {
+                    (Some(s), Some(e)) if e > s => e - s,
+                    _ => cur.planned_min.unwrap_or(60) * 60_000,
+                };
+                patch.end_at = Some(Some(ns + dur));
+            }
+        }
+        if let Some(nd) = new_due_at {
+            patch.due_at = Some(Some(nd));
+        }
+        self.update_item(&cur.id, patch, actor)
+    }
+
+    /// Soft-delete (tombstone) so Undo & Phase 2 mobile cloud sync remain intact.
+    pub fn delete_item(&mut self, id_or_prefix: &str, actor: &ActorContext) -> Result<Item> {
+        let id = self.resolve_item_id(id_or_prefix)?;
+        let before = self
+            .get_item_exact(&id, false)?
+            .ok_or_else(|| VetroError::NotFound(id.clone()))?;
+        let now = now_ms();
+        let mut after = before.clone();
+        after.deleted_at = Some(now);
+        after.version = before.version + 1;
+        after.updated_at = now;
+
+        let before_json = serde_json::to_string(&before)?;
+        let after_json = serde_json::to_string(&after)?;
+        let tx_id = new_id();
+        let tx = self.conn.transaction()?;
+        Self::upsert_item_row(&tx, &after)?;
+        Self::write_audit(
+            &tx,
+            &tx_id,
+            actor,
+            "delete",
+            "item",
+            &after.id,
+            &format!("删除「{}」", after.title),
+            Some(before_json),
+            Some(after_json.clone()),
+            now,
+        )?;
+        Self::write_outbox(&tx, "item", &after.id, "delete", after.version, &after_json, now)?;
+        tx.commit()?;
+        Ok(after)
+    }
+
+    pub fn list_items(&self, include_archived: bool) -> Result<Vec<Item>> {
+        let sql = if include_archived {
+            "SELECT * FROM items WHERE deleted_at IS NULL ORDER BY COALESCE(start_at, due_at, created_at) ASC"
+        } else {
+            "SELECT * FROM items WHERE deleted_at IS NULL AND status != 'archived' ORDER BY COALESCE(start_at, due_at, created_at) ASC"
+        };
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt
+            .query_map([], Self::row_to_item)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Non-destructive rollover at configurable boundary (default 03:00 local).
+    /// - Yesterday's unfinished daily occurrences move from `pending`/`in_progress` -> `unsettled` (NEVER deleted!).
+    /// - Today's matching daily routines spawn a fresh `pending` occurrence (idempotent via UNIQUE index).
+    /// - Past-due non-daily items with `due_at < now` move from `pending` -> `overdue`.
+    pub fn run_rollover(&mut self, at_ms: i64) -> Result<RolloverSummary> {
+        let settings = self.get_settings()?;
+        let logical_today =
+            logical_date_for_ms(at_ms, settings.rollover_hour, settings.rollover_minute);
+        self.run_rollover_for_date(at_ms, &logical_today)
+    }
+
+    pub fn run_rollover_for_date(
+        &mut self,
+        at_ms: i64,
+        logical_today: &str,
+    ) -> Result<RolloverSummary> {
+        let today_date = parse_date(logical_today)
+            .ok_or_else(|| VetroError::Validation(format!("bad date: {logical_today}")))?;
+        let today_bit = weekday_bit(today_date);
+
+        let tx = self.conn.transaction()?;
+        let newly_unsettled = tx.execute(
+            "UPDATE daily_occurrences
+             SET status = 'unsettled', version = version + 1, updated_at = ?1
+             WHERE logical_date < ?2 AND status IN ('pending', 'in_progress')",
+            params![at_ms, logical_today],
+        )?;
+
+        // Spawn today's occurrence for every active daily item scheduled on today's weekday
+        let mut stmt = tx.prepare(
+            "SELECT id, recurrence_json FROM items
+             WHERE deleted_at IS NULL AND is_daily = 1 AND status NOT IN ('archived')",
+        )?;
+        let dailies: Vec<(String, Option<String>)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        drop(stmt);
+
+        let mut spawned = 0usize;
+        for (item_id, rec_s) in dailies {
+            let mask = rec_s
+                .and_then(|s| serde_json::from_str::<RecurrenceRule>(&s).ok())
+                .map(|r| r.weekday_mask)
+                .unwrap_or(127);
+            if (mask & today_bit) != 0 {
+                let occ_id = new_id();
+                let changed = tx.execute(
+                    "INSERT OR IGNORE INTO daily_occurrences(id, item_id, logical_date, status, version, updated_at)
+                     VALUES(?1, ?2, ?3, 'pending', 1, ?4)",
+                    params![occ_id, item_id, logical_today, at_ms],
+                )?;
+                spawned += changed;
+            }
+        }
+
+        // Transition past-due non-daily items -> overdue (non-destructive)
+        let newly_overdue = tx.execute(
+            "UPDATE items
+             SET status = 'overdue', version = version + 1, updated_at = ?1
+             WHERE deleted_at IS NULL AND is_daily = 0
+               AND status IN ('pending')
+               AND due_at IS NOT NULL AND due_at < ?1",
+            params![at_ms],
+        )?;
+
+        tx.commit()?;
+
+        let unsettled_occurrences = self.list_unsettled_occurrences()?;
+        let overdue_items = self.list_overdue_items()?;
+        Ok(RolloverSummary {
+            logical_today: logical_today.to_string(),
+            spawned_count: spawned,
+            newly_unsettled_count: newly_unsettled,
+            newly_overdue_count: newly_overdue,
+            unsettled_occurrences,
+            overdue_items,
+        })
+    }
+
+    pub fn list_unsettled_occurrences(&self) -> Result<Vec<UnsettledDaily>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT o.*, i.title AS item_title, i.color_tag AS color_tag, i.source_agent AS source_agent
+             FROM daily_occurrences o
+             JOIN items i ON i.id = o.item_id
+             WHERE i.deleted_at IS NULL AND o.status = 'unsettled'
+             ORDER BY o.logical_date DESC, i.title ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(UnsettledDaily {
+                    occurrence: Self::row_to_occ(r)?,
+                    item_title: r.get("item_title")?,
+                    color_tag: r.get("color_tag")?,
+                    source_agent: r.get("source_agent")?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    pub fn list_overdue_items(&self) -> Result<Vec<Item>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT * FROM items
+             WHERE deleted_at IS NULL AND is_daily = 0 AND status = 'overdue'
+             ORDER BY due_at ASC",
+        )?;
+        let rows = stmt
+            .query_map([], Self::row_to_item)?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    /// Settle (retro check-in / complete / skip / mark missed / reset) any daily occurrence with full Undo support.
+    pub fn settle_daily_occurrence(
+        &mut self,
+        item_id_or_prefix: &str,
+        logical_date: &str,
+        new_status: ItemStatus,
+        note: Option<String>,
+        skip_reason: Option<String>,
+        actor: &ActorContext,
+    ) -> Result<DailyOccurrence> {
+        if parse_date(logical_date).is_none() {
+            return Err(VetroError::Validation(format!(
+                "invalid logical_date '{logical_date}', expected YYYY-MM-DD"
+            )));
+        }
+        let item_id = self.resolve_item_id(item_id_or_prefix)?;
+        let item = self
+            .get_item_exact(&item_id, false)?
+            .ok_or_else(|| VetroError::NotFound(item_id.clone()))?;
+        let now = now_ms();
+
+        let existing: Option<DailyOccurrence> = self
+            .conn
+            .query_row(
+                "SELECT * FROM daily_occurrences WHERE item_id = ?1 AND logical_date = ?2",
+                params![item_id, logical_date],
+                Self::row_to_occ,
+            )
+            .optional()?;
+
+        let before_json = existing
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+
+        let mut after = existing.unwrap_or(DailyOccurrence {
+            id: new_id(),
+            item_id: item_id.clone(),
+            logical_date: logical_date.to_string(),
+            status: ItemStatus::Pending,
+            actual_start_at: None,
+            actual_end_at: None,
+            completed_at: None,
+            completion_note: None,
+            skip_reason: None,
+            settled_at: None,
+            version: 0,
+            updated_at: now,
+        });
+
+        after.status = new_status;
+        after.version += 1;
+        after.updated_at = now;
+        match new_status {
+            ItemStatus::Completed => {
+                after.completed_at = Some(now);
+                after.actual_end_at = Some(now);
+                after.settled_at = Some(now);
+                after.skip_reason = None;
+                if let Some(n) = note.filter(|s| !s.trim().is_empty()) {
+                    after.completion_note = Some(n.trim().to_string());
+                }
+            }
+            ItemStatus::Skipped => {
+                after.completed_at = None;
+                after.settled_at = Some(now);
+                after.skip_reason = Some(
+                    skip_reason
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| "主动跳过".to_string()),
+                );
+            }
+            ItemStatus::Missed => {
+                after.completed_at = None;
+                after.settled_at = Some(now);
+            }
+            ItemStatus::Pending | ItemStatus::InProgress => {
+                after.completed_at = None;
+                after.settled_at = None;
+                after.skip_reason = None;
+                if new_status == ItemStatus::InProgress && after.actual_start_at.is_none() {
+                    after.actual_start_at = Some(now);
+                }
+            }
+            _ => {}
+        }
+
+        let after_json = serde_json::to_string(&after)?;
+        let tx_id = new_id();
+        let tx = self.conn.transaction()?;
+        Self::upsert_occ_row(&tx, &after)?;
+        Self::write_audit(
+            &tx,
+            &tx_id,
+            actor,
+            "settle_daily",
+            "daily_occurrence",
+            &after.id,
+            &format!(
+                "每日项「{}」({logical_date}) -> {}",
+                item.title,
+                new_status.as_str()
+            ),
+            before_json,
+            Some(after_json.clone()),
+            now,
+        )?;
+        Self::write_outbox(
+            &tx,
+            "daily_occurrence",
+            &after.id,
+            "upsert",
+            after.version,
+            &after_json,
+            now,
+        )?;
+        tx.commit()?;
+        Ok(after)
+    }
+
+    fn upsert_occ_row(tx: &Connection, o: &DailyOccurrence) -> Result<()> {
+        tx.execute(
+            "INSERT INTO daily_occurrences(
+                id, item_id, logical_date, status, actual_start_at, actual_end_at,
+                completed_at, completion_note, skip_reason, settled_at, version, updated_at
+             ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
+             ON CONFLICT(item_id, logical_date) DO UPDATE SET
+                status=excluded.status, actual_start_at=excluded.actual_start_at,
+                actual_end_at=excluded.actual_end_at, completed_at=excluded.completed_at,
+                completion_note=excluded.completion_note, skip_reason=excluded.skip_reason,
+                settled_at=excluded.settled_at, version=excluded.version,
+                updated_at=excluded.updated_at",
+            params![
+                o.id,
+                o.item_id,
+                o.logical_date,
+                o.status.as_str(),
+                o.actual_start_at,
+                o.actual_end_at,
+                o.completed_at,
+                o.completion_note,
+                o.skip_reason,
+                o.settled_at,
+                o.version,
+                o.updated_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_occurrences_range(
+        &self,
+        from_date: &str,
+        to_date: &str,
+    ) -> Result<Vec<DailyOccurrence>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT o.* FROM daily_occurrences o
+             JOIN items i ON i.id = o.item_id
+             WHERE i.deleted_at IS NULL AND o.logical_date >= ?1 AND o.logical_date <= ?2
+             ORDER BY o.logical_date ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![from_date, to_date], Self::row_to_occ)?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    pub fn compute_streaks(&self, item_id: &str, logical_today: &str) -> Result<(i64, i64)> {
+        let mut stmt = self.conn.prepare(
+            "SELECT logical_date, status FROM daily_occurrences
+             WHERE item_id = ?1 AND logical_date <= ?2 ORDER BY logical_date ASC",
+        )?;
+        let rows: Vec<(String, String)> = stmt
+            .query_map(params![item_id, logical_today], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut best = 0i64;
+        let mut run = 0i64;
+        let mut prev_date: Option<NaiveDate> = None;
+        let mut map: HashMap<String, String> = HashMap::new();
+        for (ds, st) in rows {
+            map.insert(ds.clone(), st.clone());
+            let Some(d) = parse_date(&ds) else { continue };
+            if st == "completed" {
+                let contiguous = prev_date
+                    .map(|p| (d - p).num_days() == 1)
+                    .unwrap_or(false);
+                run = if contiguous { run + 1 } else { 1 };
+                if run > best {
+                    best = run;
+                }
+                prev_date = Some(d);
+            } else if st == "skipped" {
+                // Skipped day preserves an active contiguous streak without incrementing count
+                if let Some(p) = prev_date {
+                    if (d - p).num_days() == 1 {
+                        prev_date = Some(d);
+                    } else {
+                        run = 0;
+                        prev_date = None;
+                    }
+                }
+            } else {
+                run = 0;
+                prev_date = None;
+            }
+        }
+        // Current streak ending today (or yesterday if today is still pending)
+        let mut current = 0i64;
+        if let Some(mut cursor) = parse_date(logical_today) {
+            let today_st = map.get(logical_today).map(String::as_str);
+            if matches!(today_st, None | Some("pending") | Some("in_progress")) {
+                cursor -= Duration::days(1);
+            }
+            loop {
+                let key = cursor.format("%Y-%m-%d").to_string();
+                match map.get(&key).map(String::as_str) {
+                    Some("completed") => {
+                        current += 1;
+                        cursor -= Duration::days(1);
+                    }
+                    Some("skipped") => {
+                        cursor -= Duration::days(1);
+                    }
+                    _ => break,
+                }
+            }
+        }
+        if current > best {
+            best = current;
+        }
+        Ok((current, best))
+    }
+
+    pub fn list_daily_views(&self, logical_date: &str) -> Result<Vec<DailyItemView>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT * FROM items WHERE deleted_at IS NULL AND is_daily = 1 AND status != 'archived'
+             ORDER BY created_at ASC",
+        )?;
+        let items: Vec<Item> = stmt
+            .query_map([], Self::row_to_item)?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut out = Vec::with_capacity(items.len());
+        for it in items {
+            let occ = self
+                .conn
+                .query_row(
+                    "SELECT * FROM daily_occurrences WHERE item_id = ?1 AND logical_date = ?2",
+                    params![it.id, logical_date],
+                    Self::row_to_occ,
+                )
+                .optional()?
+                .unwrap_or(DailyOccurrence {
+                    id: format!("virtual-{}-{}", it.id, logical_date),
+                    item_id: it.id.clone(),
+                    logical_date: logical_date.to_string(),
+                    status: ItemStatus::Pending,
+                    actual_start_at: None,
+                    actual_end_at: None,
+                    completed_at: None,
+                    completion_note: None,
+                    skip_reason: None,
+                    settled_at: None,
+                    version: 0,
+                    updated_at: 0,
+                });
+            let (cur, best) = self.compute_streaks(&it.id, logical_date)?;
+            out.push(DailyItemView {
+                item: it,
+                occurrence: occ,
+                current_streak: cur,
+                best_streak: best,
+            });
+        }
+        Ok(out)
+    }
+
+    // ---- Focus Timer Sessions ----
+    pub fn start_focus(
+        &mut self,
+        item_id_or_prefix: Option<&str>,
+        mode: &str,
+        target_min: Option<i64>,
+    ) -> Result<FocusSession> {
+        let now = now_ms();
+        // Close any lingering active focus session cleanly first
+        self.conn.execute(
+            "UPDATE focus_sessions
+             SET ended_at = ?1, elapsed_sec = MAX(0, (?1 - started_at) / 1000)
+             WHERE ended_at IS NULL",
+            params![now],
+        )?;
+        let resolved_item = match item_id_or_prefix {
+            Some(p) if !p.trim().is_empty() => Some(self.resolve_item_id(p)?),
+            _ => None,
+        };
+        if let Some(ref iid) = resolved_item {
+            self.conn.execute(
+                "UPDATE items SET status = CASE WHEN status = 'pending' THEN 'in_progress' ELSE status END,
+                 actual_start_at = COALESCE(actual_start_at, ?1), updated_at = ?1
+                 WHERE id = ?2 AND deleted_at IS NULL",
+                params![now, iid],
+            )?;
+        }
+        let session = FocusSession {
+            id: new_id(),
+            item_id: resolved_item,
+            occurrence_id: None,
+            mode: if mode == "pomodoro" {
+                "pomodoro".to_string()
+            } else {
+                "stopwatch".to_string()
+            },
+            target_min,
+            started_at: now,
+            ended_at: None,
+            elapsed_sec: 0,
+            completed: false,
+            note: None,
+        };
+        self.conn.execute(
+            "INSERT INTO focus_sessions(id, item_id, occurrence_id, mode, target_min, started_at, ended_at, elapsed_sec, completed, note)
+             VALUES(?1,?2,?3,?4,?5,?6,NULL,0,0,NULL)",
+            params![
+                session.id,
+                session.item_id,
+                session.occurrence_id,
+                session.mode,
+                session.target_min,
+                session.started_at,
+            ],
+        )?;
+        Ok(session)
+    }
+
+    pub fn stop_focus(
+        &mut self,
+        completed: bool,
+        note: Option<String>,
+        override_elapsed_sec: Option<i64>,
+    ) -> Result<Option<FocusSession>> {
+        let active: Option<FocusSession> = self
+            .conn
+            .query_row(
+                "SELECT * FROM focus_sessions WHERE ended_at IS NULL ORDER BY started_at DESC LIMIT 1",
+                [],
+                |r| {
+                    Ok(FocusSession {
+                        id: r.get("id")?,
+                        item_id: r.get("item_id")?,
+                        occurrence_id: r.get("occurrence_id")?,
+                        mode: r.get("mode")?,
+                        target_min: r.get("target_min")?,
+                        started_at: r.get("started_at")?,
+                        ended_at: r.get("ended_at")?,
+                        elapsed_sec: r.get("elapsed_sec")?,
+                        completed: r.get::<_, i64>("completed")? != 0,
+                        note: r.get("note")?,
+                    })
+                },
+            )
+            .optional()?;
+        let Some(mut s) = active else {
+            return Ok(None);
+        };
+        let now = now_ms();
+        let elapsed = override_elapsed_sec
+            .unwrap_or_else(|| ((now - s.started_at) / 1000).max(0));
+        s.ended_at = Some(now);
+        s.elapsed_sec = elapsed;
+        s.completed = completed;
+        s.note = note.filter(|x| !x.trim().is_empty());
+        self.conn.execute(
+            "UPDATE focus_sessions SET ended_at = ?1, elapsed_sec = ?2, completed = ?3, note = ?4 WHERE id = ?5",
+            params![s.ended_at, s.elapsed_sec, if completed { 1i64 } else { 0i64 }, s.note, s.id],
+        )?;
+        if let Some(ref iid) = s.item_id {
+            self.conn.execute(
+                "UPDATE items SET actual_end_at = ?1, updated_at = ?1 WHERE id = ?2",
+                params![now, iid],
+            )?;
+        }
+        Ok(Some(s))
+    }
+
+    pub fn get_active_focus(&self) -> Result<Option<FocusSession>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT * FROM focus_sessions WHERE ended_at IS NULL ORDER BY started_at DESC LIMIT 1",
+                [],
+                |r| {
+                    Ok(FocusSession {
+                        id: r.get("id")?,
+                        item_id: r.get("item_id")?,
+                        occurrence_id: r.get("occurrence_id")?,
+                        mode: r.get("mode")?,
+                        target_min: r.get("target_min")?,
+                        started_at: r.get("started_at")?,
+                        ended_at: r.get("ended_at")?,
+                        elapsed_sec: r.get("elapsed_sec")?,
+                        completed: r.get::<_, i64>("completed")? != 0,
+                        note: r.get("note")?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    // ---- Audit Trail & Transactional Undo ----
+    pub fn list_audit(&self, limit: usize) -> Result<Vec<AuditEntry>> {
+        let cap = limit.clamp(1, 500) as i64;
+        let mut stmt = self.conn.prepare(
+            "SELECT tx_id, seq, actor, session_id, action, entity_type, entity_id, summary, undone, created_at
+             FROM audit_log ORDER BY seq DESC LIMIT ?1",
+        )?;
+        let rows = stmt
+            .query_map(params![cap], |r| {
+                Ok(AuditEntry {
+                    tx_id: r.get("tx_id")?,
+                    seq: r.get("seq")?,
+                    actor: r.get("actor")?,
+                    session_id: r.get("session_id")?,
+                    action: r.get("action")?,
+                    entity_type: r.get("entity_type")?,
+                    entity_id: r.get("entity_id")?,
+                    summary: r.get("summary")?,
+                    undone: r.get::<_, i64>("undone")? != 0,
+                    created_at: r.get("created_at")?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    }
+
+    /// Undo either a specific `tx_id` or the latest non-undone audit entry.
+    pub fn undo(&mut self, tx_id_opt: Option<&str>) -> Result<AuditEntry> {
+        let row: Option<(i64, String, String, Option<String>, String, String, String, String, Option<String>, i64)> =
+            match tx_id_opt {
+                Some(tid) => self
+                    .conn
+                    .query_row(
+                        "SELECT seq, tx_id, actor, session_id, action, entity_type, entity_id, summary, before_json, created_at
+                         FROM audit_log WHERE tx_id = ?1 AND undone = 0 ORDER BY seq DESC LIMIT 1",
+                        params![tid],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?)),
+                    )
+                    .optional()?,
+                None => self
+                    .conn
+                    .query_row(
+                        "SELECT seq, tx_id, actor, session_id, action, entity_type, entity_id, summary, before_json, created_at
+                         FROM audit_log WHERE undone = 0 ORDER BY seq DESC LIMIT 1",
+                        [],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?)),
+                    )
+                    .optional()?,
+            };
+        let Some((seq, tx_id, actor, session_id, action, entity_type, entity_id, summary, before_json, created_at)) = row else {
+            return Err(VetroError::NothingToUndo);
+        };
+        let now = now_ms();
+        let tx = self.conn.transaction()?;
+        match entity_type.as_str() {
+            "item" => {
+                if let Some(bj) = before_json {
+                    let mut restored: Item = serde_json::from_str(&bj)?;
+                    // Bump version monotonically so sync never regresses
+                    let cur_ver: i64 = tx
+                        .query_row(
+                            "SELECT COALESCE(version, 0) FROM items WHERE id = ?1",
+                            params![restored.id],
+                            |r| r.get(0),
+                        )
+                        .optional()?
+                        .unwrap_or(restored.version);
+                    restored.version = cur_ver + 1;
+                    restored.updated_at = now;
+                    Self::upsert_item_row(&tx, &restored)?;
+                    let payload = serde_json::to_string(&restored)?;
+                    Self::write_outbox(&tx, "item", &restored.id, "upsert", restored.version, &payload, now)?;
+                } else {
+                    // Undo a `create` -> soft-delete tombstone
+                    tx.execute(
+                        "UPDATE items SET deleted_at = ?1, version = version + 1, updated_at = ?1 WHERE id = ?2",
+                        params![now, entity_id],
+                    )?;
+                }
+            }
+            "daily_occurrence" => {
+                if let Some(bj) = before_json {
+                    let mut restored: DailyOccurrence = serde_json::from_str(&bj)?;
+                    restored.version += 1;
+                    restored.updated_at = now;
+                    Self::upsert_occ_row(&tx, &restored)?;
+                } else {
+                    tx.execute("DELETE FROM daily_occurrences WHERE id = ?1", params![entity_id])?;
+                }
+            }
+            _ => {}
+        }
+        tx.execute("UPDATE audit_log SET undone = 1 WHERE seq = ?1", params![seq])?;
+        tx.commit()?;
+
+        Ok(AuditEntry {
+            tx_id,
+            seq,
+            actor,
+            session_id,
+            action,
+            entity_type,
+            entity_id,
+            summary,
+            undone: true,
+            created_at,
+        })
+    }
+
+    // ---- Deterministic Hard-Coded Analytics Engine ----
+    pub fn analytics(&self, range_days: i64, at_ms: Option<i64>) -> Result<AnalyticsReport> {
+        let range = range_days.clamp(1, 365);
+        let now = at_ms.unwrap_or_else(now_ms);
+        let settings = self.get_settings()?;
+        let logical_today =
+            logical_date_for_ms(now, settings.rollover_hour, settings.rollover_minute);
+        let today_d = parse_date(&logical_today).unwrap_or_else(|| Local::now().date_naive());
+        let start_d = today_d - Duration::days(range - 1);
+        let start_str = start_d.format("%Y-%m-%d").to_string();
+        let heatmap_start_d = today_d - Duration::days(range.max(90) - 1);
+        let heatmap_start_str = heatmap_start_d.format("%Y-%m-%d").to_string();
+        let cutoff_ms = now - range * 86_400_000;
+
+        let items = self.list_items(true)?;
+        let mut total_items = 0i64;
+        let mut completed_items = 0i64;
+        let mut overdue_items = 0i64;
+        let mut ongoing_items = 0i64;
+
+        let mut planned_sum = 0.0f64;
+        let mut planned_cnt = 0i64;
+        let mut actual_sum = 0.0f64;
+        let mut actual_cnt = 0i64;
+        let mut proc_sum = 0.0f64;
+        let mut proc_cnt = 0i64;
+
+        let mut by_agent: BTreeMap<String, (i64, i64, i64)> = BTreeMap::new();
+        let mut by_tag: BTreeMap<String, (i64, i64, i64)> = BTreeMap::new();
+        let mut by_weekday: BTreeMap<String, (i64, i64, i64)> = BTreeMap::new();
+        let wd_labels = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+        for l in wd_labels {
+            by_weekday.insert(l.to_string(), (0, 0, 0));
+        }
+        let mut by_hour: BTreeMap<String, (i64, i64, i64)> = BTreeMap::new();
+        for h in 0..24 {
+            by_hour.insert(format!("{h:02}:00"), (0, 0, 0));
+        }
+        let mut skip_reasons: BTreeMap<String, i64> = BTreeMap::new();
+        let mut heat: BTreeMap<String, (i64, i64, i64, i64)> = BTreeMap::new();
+
+        // Populate heatmap date skeleton
+        let mut cur_d = heatmap_start_d;
+        while cur_d <= today_d {
+            heat.insert(cur_d.format("%Y-%m-%d").to_string(), (0, 0, 0, 0));
+            cur_d += Duration::days(1);
+        }
+
+        for it in &items {
+            if it.time_kind == TimeKind::Ongoing && !matches!(it.status, ItemStatus::Completed | ItemStatus::Archived) {
+                ongoing_items += 1;
+            }
+            if it.status == ItemStatus::Overdue {
+                overdue_items += 1;
+            }
+            if it.is_daily {
+                continue;
+            }
+            let ref_ts = it.completed_at.or(it.start_at).or(it.due_at).unwrap_or(it.created_at);
+            if ref_ts >= cutoff_ms {
+                total_items += 1;
+                let is_done = it.status == ItemStatus::Completed;
+                if is_done {
+                    completed_items += 1;
+                }
+                let mins = match (it.actual_start_at, it.actual_end_at) {
+                    (Some(s), Some(e)) if e > s => (e - s) / 60_000,
+                    _ => it.planned_min.unwrap_or(0),
+                };
+                let ae = by_agent.entry(it.source.agent.clone()).or_default();
+                ae.0 += 1;
+                if is_done {
+                    ae.1 += 1;
+                }
+                ae.2 += mins;
+
+                for tag in &it.tags {
+                    let te = by_tag.entry(tag.clone()).or_default();
+                    te.0 += 1;
+                    if is_done {
+                        te.1 += 1;
+                    }
+                    te.2 += mins;
+                }
+                if let Some(pm) = it.planned_min {
+                    planned_sum += pm as f64;
+                    planned_cnt += 1;
+                }
+                if let (Some(s), Some(e)) = (it.actual_start_at, it.actual_end_at) {
+                    if e > s {
+                        actual_sum += (e - s) as f64 / 60_000.0;
+                        actual_cnt += 1;
+                    }
+                }
+                if let (Some(comp), Some(due)) = (it.completed_at, it.due_at) {
+                    proc_sum += (comp - due) as f64 / 60_000.0;
+                    proc_cnt += 1;
+                }
+                if it.status == ItemStatus::Skipped {
+                    let r = it.skip_reason.clone().unwrap_or_else(|| "未填原因".to_string());
+                    *skip_reasons.entry(r).or_default() += 1;
+                }
+                if let Some(comp) = it.completed_at {
+                    let ldt = chrono::DateTime::<Utc>::from_timestamp_millis(comp)
+                        .unwrap_or_else(Utc::now)
+                        .with_timezone(&Local);
+                    let wd = wd_labels[ldt.weekday().num_days_from_monday() as usize];
+                    let we = by_weekday.entry(wd.to_string()).or_default();
+                    we.0 += 1;
+                    we.1 += 1;
+                    we.2 += mins;
+                    let hk = format!("{:02}:00", ldt.hour());
+                    let he = by_hour.entry(hk).or_default();
+                    he.0 += 1;
+                    he.1 += 1;
+                    he.2 += mins;
+                }
+            }
+            if let Some(comp) = it.completed_at {
+                let ld = logical_date_for_ms(comp, settings.rollover_hour, settings.rollover_minute);
+                if let Some(he) = heat.get_mut(&ld) {
+                    he.0 += 1;
+                }
+            }
+        }
+
+        // Daily occurrences in range & heatmap
+        let occs_heat = self.list_occurrences_range(&heatmap_start_str, &logical_today)?;
+        let mut daily_total = 0i64;
+        let mut daily_done = 0i64;
+        for o in &occs_heat {
+            if let Some(he) = heat.get_mut(&o.logical_date) {
+                match o.status {
+                    ItemStatus::Completed => he.0 += 1,
+                    ItemStatus::Missed | ItemStatus::Unsettled => he.1 += 1,
+                    ItemStatus::Skipped => he.2 += 1,
+                    _ => {}
+                }
+            }
+            if o.logical_date >= start_str && o.logical_date <= logical_today {
+                if matches!(
+                    o.status,
+                    ItemStatus::Completed | ItemStatus::Missed | ItemStatus::Unsettled | ItemStatus::Pending | ItemStatus::InProgress
+                ) {
+                    daily_total += 1;
+                    if o.status == ItemStatus::Completed {
+                        daily_done += 1;
+                    }
+                }
+                if o.status == ItemStatus::Skipped {
+                    let r = o.skip_reason.clone().unwrap_or_else(|| "未填原因".to_string());
+                    *skip_reasons.entry(r).or_default() += 1;
+                }
+                if o.status == ItemStatus::Completed {
+                    if let Some(d) = parse_date(&o.logical_date) {
+                        let wd = wd_labels[d.weekday().num_days_from_monday() as usize];
+                        let we = by_weekday.entry(wd.to_string()).or_default();
+                        we.0 += 1;
+                        we.1 += 1;
+                    }
+                }
+            }
+        }
+
+        // Focus sessions
+        let mut fstmt = self.conn.prepare(
+            "SELECT started_at, elapsed_sec FROM focus_sessions WHERE started_at >= ?1",
+        )?;
+        let heat_cutoff = Local
+            .from_local_datetime(&heatmap_start_d.and_hms_opt(0, 0, 0).unwrap())
+            .earliest()
+            .map(|d| d.timestamp_millis())
+            .unwrap_or(0);
+        let frows: Vec<(i64, i64)> = fstmt
+            .query_map(params![heat_cutoff], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut total_focus_sec = 0i64;
+        for (st, sec) in frows {
+            let ld = logical_date_for_ms(st, settings.rollover_hour, settings.rollover_minute);
+            if let Some(he) = heat.get_mut(&ld) {
+                he.3 += sec / 60;
+            }
+            if st >= cutoff_ms {
+                total_focus_sec += sec;
+            }
+        }
+
+        let mut best_active_streak = 0i64;
+        for it in items.iter().filter(|i| i.is_daily) {
+            let (cur, _best) = self.compute_streaks(&it.id, &logical_today)?;
+            if cur > best_active_streak {
+                best_active_streak = cur;
+            }
+        }
+
+        let to_buckets = |m: BTreeMap<String, (i64, i64, i64)>| -> Vec<CountBucket> {
+            m.into_iter()
+                .map(|(key, (count, completed, minutes))| CountBucket {
+                    key,
+                    count,
+                    completed,
+                    minutes,
+                })
+                .collect()
+        };
+        let ordered_wd = wd_labels
+            .iter()
+            .map(|l| {
+                let (c, d, m) = by_weekday.get(*l).copied().unwrap_or_default();
+                CountBucket {
+                    key: (*l).to_string(),
+                    count: c,
+                    completed: d,
+                    minutes: m,
+                }
+            })
+            .collect();
+
+        let daily_completion_rate = if daily_total > 0 {
+            ((daily_done as f64 / daily_total as f64) * 1000.0).round() / 10.0
+        } else {
+            0.0
+        };
+
+        Ok(AnalyticsReport {
+            range_days: range,
+            generated_at: now,
+            logical_today,
+            total_items,
+            completed_items,
+            overdue_items,
+            ongoing_items,
+            daily_completion_rate,
+            total_focus_min: total_focus_sec / 60,
+            avg_planned_min: if planned_cnt > 0 {
+                ((planned_sum / planned_cnt as f64) * 10.0).round() / 10.0
+            } else {
+                0.0
+            },
+            avg_actual_min: if actual_cnt > 0 {
+                ((actual_sum / actual_cnt as f64) * 10.0).round() / 10.0
+            } else {
+                0.0
+            },
+            avg_procrastination_min: if proc_cnt > 0 {
+                ((proc_sum / proc_cnt as f64) * 10.0).round() / 10.0
+            } else {
+                0.0
+            },
+            best_active_streak,
+            heatmap: heat
+                .into_iter()
+                .map(|(date, (completed, missed, skipped, focus_min))| HeatmapDay {
+                    date,
+                    completed,
+                    missed,
+                    skipped,
+                    focus_min,
+                })
+                .collect(),
+            by_agent: to_buckets(by_agent),
+            by_tag: to_buckets(by_tag),
+            by_weekday: ordered_wd,
+            by_hour: to_buckets(by_hour),
+            skip_reasons: skip_reasons
+                .into_iter()
+                .map(|(key, count)| CountBucket {
+                    key,
+                    count,
+                    completed: 0,
+                    minutes: 0,
+                })
+                .collect(),
+        })
+    }
+
+    pub fn mark_reminder_dispatched(&mut self, key: &str) -> Result<bool> {
+        let changed = self.conn.execute(
+            "INSERT OR IGNORE INTO reminder_dispatches(key, dispatched_at) VALUES(?1, ?2)",
+            params![key, now_ms()],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Remove ONLY items tagged with `"demo"` along with their occurrences, focus sessions,
+    /// audit rows, and outbox rows. Never touches real user items.
+    pub fn clear_demo_data(&mut self) -> Result<usize> {
+        let mut stmt = self.conn.prepare("SELECT id, tags_json FROM items")?;
+        let demo_ids: Vec<String> = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .filter_map(|(id, tags_json)| {
+                let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+                if tags.iter().any(|t| t.eq_ignore_ascii_case("demo")) {
+                    Some(id)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        drop(stmt);
+
+        let tx = self.conn.transaction()?;
+        let mut occ_ids: Vec<String> = Vec::new();
+        {
+            let mut ostmt = tx.prepare("SELECT id FROM daily_occurrences WHERE item_id = ?1")?;
+            for iid in &demo_ids {
+                let rows = ostmt
+                    .query_map(params![iid], |r| r.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                occ_ids.extend(rows);
+            }
+        }
+
+        for oid in &occ_ids {
+            tx.execute("DELETE FROM audit_log WHERE entity_id = ?1", params![oid])?;
+            tx.execute("DELETE FROM sync_outbox WHERE entity_id = ?1", params![oid])?;
+        }
+        for iid in &demo_ids {
+            tx.execute("DELETE FROM focus_sessions WHERE item_id = ?1", params![iid])?;
+            tx.execute("DELETE FROM audit_log WHERE entity_id = ?1", params![iid])?;
+            tx.execute("DELETE FROM sync_outbox WHERE entity_id = ?1", params![iid])?;
+            tx.execute(
+                "DELETE FROM reminder_dispatches WHERE key LIKE ?1 OR key LIKE ?2",
+                params![format!("lead:{iid}:%"), format!("due:{iid}:%")],
+            )?;
+            tx.execute("DELETE FROM daily_occurrences WHERE item_id = ?1", params![iid])?;
+            tx.execute("DELETE FROM items WHERE id = ?1", params![iid])?;
+        }
+        // Clean any orphaned demo focus sessions / demo audit entries
+        tx.execute("DELETE FROM focus_sessions WHERE note LIKE '[demo]%'", [])?;
+        tx.execute("DELETE FROM audit_log WHERE session_id LIKE 'demo-%'", [])?;
+        tx.commit()?;
+        Ok(demo_ids.len())
+    }
+
+    /// Idempotently populate realistic Chinese AI-workbench demo items covering all 4 time models,
+    /// 4 daily habits with 14 days of occurrences (including yesterday `unsettled` rows),
+    /// completed focus sessions, and AI audit entries. Every item carries tag `"demo"`.
+    pub fn seed_demo_data(&mut self) -> Result<DemoSeedResult> {
+        let cleared_previous = self.clear_demo_data()?;
+        let now = now_ms();
+        let settings = self.get_settings()?;
+        let logical_today =
+            logical_date_for_ms(now, settings.rollover_hour, settings.rollover_minute);
+        let today_d = parse_date(&logical_today).unwrap_or_else(|| Local::now().date_naive());
+        let today_wd = today_d.weekday().num_days_from_monday() as i64;
+        let monday_d = today_d - Duration::days(today_wd);
+        let clamp_wd = |offset: i64| (today_wd + offset).clamp(0, 6);
+
+        let local_ms = |date: NaiveDate, h: u32, m: u32| -> i64 {
+            let naive = date.and_hms_opt(h, m, 0).unwrap_or_else(|| date.and_hms_opt(9, 0, 0).unwrap());
+            Local
+                .from_local_datetime(&naive)
+                .earliest()
+                .map(|dt| dt.timestamp_millis())
+                .unwrap_or(now)
+        };
+        let week_slot = |wd_idx: i64, h: u32, m: u32| -> i64 {
+            local_ms(monday_d + Duration::days(wd_idx), h, m)
+        };
+        let dev_id = self.device_id.clone();
+
+        let make_item = |title: &str,
+                         time_kind: TimeKind,
+                         status: ItemStatus,
+                         priority: Priority,
+                         color_tag: &str,
+                         extra_tags: &[&str],
+                         agent: &str,
+                         session: Option<&str>,
+                         project: Option<&str>|
+         -> Item {
+            let mut tags = Vec::with_capacity(extra_tags.len() + 1);
+            tags.push("demo".to_string());
+            for t in extra_tags {
+                tags.push((*t).to_string());
+            }
+            Item {
+                id: new_id(),
+                title: title.to_string(),
+                time_kind,
+                status,
+                priority,
+                color_tag: color_tag.to_string(),
+                tags,
+                start_at: None,
+                end_at: None,
+                due_at: None,
+                planned_min: None,
+                actual_start_at: None,
+                actual_end_at: None,
+                completed_at: None,
+                completion_note: None,
+                skip_reason: None,
+                is_daily: false,
+                recurrence: None,
+                reminder_tier: ReminderTier::Bubble,
+                remind_before_min: 15,
+                source: SourceAnchor {
+                    agent: agent.to_string(),
+                    session_id: session.map(|s| s.to_string()),
+                    workspace: None,
+                    project: project.map(|s| s.to_string()),
+                },
+                has_detail: false,
+                playbook: None,
+                version: 1,
+                device_id: dev_id.clone(),
+                created_at: now - 3_600_000,
+                updated_at: now - 1_800_000,
+                deleted_at: None,
+            }
+        };
+
+        let mut items: Vec<Item> = Vec::with_capacity(18);
+
+        // 1-2: Cross-day ongoing [start, ∞) ribbons
+        let mut og1 = make_item(
+            "护照办理与出入境预约跟进",
+            TimeKind::Ongoing,
+            ItemStatus::InProgress,
+            Priority::High,
+            "violet",
+            &["life", "travel"],
+            "gemini",
+            Some("demo-travel-09"),
+            Some("个人证件"),
+        );
+        og1.start_at = Some(now - 3 * 86_400_000);
+        og1.actual_start_at = Some(now - 3 * 86_400_000);
+        og1.due_at = Some(now + 10 * 86_400_000);
+        og1.created_at = now - 3 * 86_400_000;
+        og1.has_detail = true;
+        og1.playbook = Some(ActionPlaybook {
+            summary_md: "提前在出入境小程序预约工作日早间号源，现场拍照与指纹采集约 20 分钟完成。".into(),
+            steps: vec![
+                ChecklistStep { id: new_id(), text: "准备有效期 6 个月以上身份证原件".into(), done: true },
+                ChecklistStep { id: new_id(), text: "移民局 12367 小程序预约出入境大厅时段".into(), done: true },
+                ChecklistStep { id: new_id(), text: "现场办理并缴费，选择 EMS 邮寄到家".into(), done: false },
+                ChecklistStep { id: new_id(), text: "拿到受理单号后回填到备注给 AI".into(), done: false },
+            ],
+            links: vec![AnchorLink { label: "国家移民管理局政务平台".into(), url: "https://s.nia.gov.cn".into() }],
+            local_paths: vec![],
+            copy_snippets: vec![CopySnippet { label: "回填模板".into(), content: "已预约出入境大厅 09:30，受理单号：".into() }],
+            cost_note: Some("¥120 工本费 + ¥18 邮寄".into()),
+            materials: vec!["身份证原件".into(), "深色有领上衣".into()],
+        });
+        let og1_id = og1.id.clone();
+        items.push(og1);
+
+        let mut og2 = make_item(
+            "云服务 OAuth2 沙箱密钥审核",
+            TimeKind::Ongoing,
+            ItemStatus::Pending,
+            Priority::Normal,
+            "amber",
+            &["backend", "oauth"],
+            "claude",
+            Some("demo-api-sprint1"),
+            Some("SyncService"),
+        );
+        og2.start_at = Some(now - 86_400_000);
+        og2.created_at = now - 86_400_000;
+        og2.has_detail = true;
+        og2.playbook = Some(ActionPlaybook {
+            summary_md: "申请开发者沙箱获取 OAuth2 测试凭据，写入本地 `.env` 供联调。".into(),
+            steps: vec![
+                ChecklistStep { id: new_id(), text: "登录开发者控制台创建 OAuth2 测试应用".into(), done: true },
+                ChecklistStep { id: new_id(), text: "配置回调 URI 并勾选只读同步权限".into(), done: false },
+                ChecklistStep { id: new_id(), text: "记录凭据存放路径至完成备注（勿贴明文）".into(), done: false },
+            ],
+            links: vec![AnchorLink { label: "OAuth2 开发者文档".into(), url: "https://oauth.net/2/".into() }],
+            local_paths: vec![],
+            copy_snippets: vec![CopySnippet { label: "本地回调 URI".into(), content: "http://127.0.0.1:3000/api/oauth/callback".into() }],
+            cost_note: Some("免费（开发者沙箱）".into()),
+            materials: vec!["开发者邮箱".into()],
+        });
+        items.push(og2);
+
+        // 3-6: Today's fixed + open_day blocks
+        let mut f1 = make_item(
+            "英语精听与影子跟读",
+            TimeKind::Fixed,
+            ItemStatus::Completed,
+            Priority::Normal,
+            "glacier",
+            &["english"],
+            "manual",
+            None,
+            None,
+        );
+        f1.start_at = Some(local_ms(today_d, 8, 30));
+        f1.end_at = Some(local_ms(today_d, 9, 15));
+        f1.due_at = Some(local_ms(today_d, 9, 30));
+        f1.planned_min = Some(45);
+        f1.actual_start_at = Some(local_ms(today_d, 8, 32));
+        f1.actual_end_at = Some(local_ms(today_d, 9, 14));
+        f1.completed_at = Some(local_ms(today_d, 9, 14));
+        f1.completion_note = Some("完成 1 集无字幕精听，生词已整理导入 Anki。".into());
+        let f1_id = f1.id.clone();
+        items.push(f1);
+
+        let mut f2 = make_item(
+            "核对核心数据库并发测试",
+            TimeKind::Fixed,
+            ItemStatus::Completed,
+            Priority::High,
+            "sapphire",
+            &["rust", "vetrobox"],
+            "deepseek",
+            Some("demo-ds-core-02"),
+            Some("VetroBox"),
+        );
+        f2.start_at = Some(local_ms(today_d, 10, 0));
+        f2.end_at = Some(local_ms(today_d, 12, 0));
+        f2.due_at = Some(local_ms(today_d, 12, 15));
+        f2.planned_min = Some(120);
+        f2.actual_start_at = Some(local_ms(today_d, 10, 4));
+        f2.actual_end_at = Some(local_ms(today_d, 11, 52));
+        f2.completed_at = Some(local_ms(today_d, 11, 52));
+        f2.completion_note = Some("SQLite WAL 6 线程并发写 + 03:00 边界 + Undo 全绿。".into());
+        f2.has_detail = true;
+        f2.playbook = Some(ActionPlaybook {
+            summary_md: "验证 02:59:59 与 03:00:00 逻辑日切换、幂等打卡、前缀通配符注入拦截与多线程 WAL 写入。".into(),
+            steps: vec![
+                ChecklistStep { id: new_id(), text: "运行 cargo test -p vetrobox-core".into(), done: true },
+                ChecklistStep { id: new_id(), text: "检查 ICS 折叠与中文标题反转义".into(), done: true },
+            ],
+            links: vec![],
+            local_paths: vec![],
+            copy_snippets: vec![CopySnippet { label: "运行全量单测".into(), content: "cargo test --workspace".into() }],
+            cost_note: None,
+            materials: vec![],
+        });
+        let f2_id = f2.id.clone();
+        items.push(f2);
+
+        let mut f3 = make_item(
+            "Webhook 幂等队列与超时复核",
+            TimeKind::Fixed,
+            ItemStatus::Pending,
+            Priority::High,
+            "amber",
+            &["backend", "queue"],
+            "claude",
+            Some("demo-api-review-18"),
+            Some("SyncService"),
+        );
+        f3.start_at = Some(local_ms(today_d, 14, 0));
+        f3.end_at = Some(local_ms(today_d, 15, 30));
+        f3.planned_min = Some(90);
+        f3.reminder_tier = ReminderTier::PortraitCard;
+        f3.has_detail = true;
+        f3.playbook = Some(ActionPlaybook {
+            summary_md: "抽查 FIFO 幂等锁与 40 秒超时兜底逻辑，确认推送前无残留调试日志。".into(),
+            steps: vec![
+                ChecklistStep { id: new_id(), text: "核对 HMAC 验签失败返回 401".into(), done: true },
+                ChecklistStep { id: new_id(), text: "复核并发重放幂等键去重".into(), done: false },
+                ChecklistStep { id: new_id(), text: "确认提交记录干净后推送远端".into(), done: false },
+            ],
+            links: vec![],
+            local_paths: vec![],
+            copy_snippets: vec![CopySnippet { label: "查看待推送提交".into(), content: "git log origin/main..HEAD --oneline".into() }],
+            cost_note: None,
+            materials: vec![],
+        });
+        items.push(f3);
+
+        let mut op1 = make_item(
+            "优化桌面端界面细节与动效",
+            TimeKind::OpenDay,
+            ItemStatus::InProgress,
+            Priority::High,
+            "sapphire",
+            &["ui", "vetrobox"],
+            "gemini",
+            Some("demo-vb-ui-01"),
+            Some("VetroBox"),
+        );
+        op1.start_at = Some(local_ms(today_d, 16, 30));
+        op1.actual_start_at = Some(local_ms(today_d, 16, 30));
+        op1.planned_min = Some(135);
+        op1.has_detail = true;
+        op1.playbook = Some(ActionPlaybook {
+            summary_md: "右端点开放式时段：做到视觉与性能均满意为止，完成后自动记录实际结束时刻并写入统计。".into(),
+            steps: vec![
+                ChecklistStep { id: new_id(), text: "深空黑曜 + 日光通透双主题对比度校准".into(), done: true },
+                ChecklistStep { id: new_id(), text: "静磨砂 / 清透玻 / 水光晶三档质感拉开差距".into(), done: true },
+                ChecklistStep { id: new_id(), text: "桌宠单击展开与低功耗休眠验收".into(), done: false },
+            ],
+            links: vec![],
+            local_paths: vec![],
+            copy_snippets: vec![],
+            cost_note: None,
+            materials: vec![],
+        });
+        let op1_id = op1.id.clone();
+        items.push(op1);
+
+        // 7-10: Neighboring week blocks so Week View is lively on any weekday
+        let d_m2 = if today_wd >= 2 { clamp_wd(-2) } else { 4 };
+        let mut w1 = make_item(
+            "架构设计评审与技术债清点",
+            TimeKind::Fixed,
+            ItemStatus::Completed,
+            Priority::Normal,
+            "amethyst",
+            &["arch"],
+            "gpt",
+            Some("demo-arch-03"),
+            Some("架构"),
+        );
+        w1.start_at = Some(week_slot(d_m2, 10, 0));
+        w1.end_at = Some(week_slot(d_m2, 11, 30));
+        w1.planned_min = Some(90);
+        w1.actual_start_at = Some(week_slot(d_m2, 10, 0));
+        w1.actual_end_at = Some(week_slot(d_m2, 11, 20));
+        w1.completed_at = Some(local_ms(today_d - Duration::days(2), 11, 20));
+        w1.due_at = Some(local_ms(today_d - Duration::days(2), 11, 30));
+        let w1_id = w1.id.clone();
+        items.push(w1);
+
+        let d_m1 = if today_wd >= 1 { clamp_wd(-1) } else { 5 };
+        let mut w2 = make_item(
+            "力量训练 · 上肢推拉",
+            TimeKind::Fixed,
+            ItemStatus::Completed,
+            Priority::Normal,
+            "glacier",
+            &["health"],
+            "manual",
+            None,
+            None,
+        );
+        w2.start_at = Some(week_slot(d_m1, 18, 0));
+        w2.end_at = Some(week_slot(d_m1, 19, 15));
+        w2.planned_min = Some(75);
+        w2.actual_start_at = Some(week_slot(d_m1, 18, 5));
+        w2.actual_end_at = Some(week_slot(d_m1, 19, 12));
+        w2.completed_at = Some(local_ms(today_d - Duration::days(1), 19, 12));
+        items.push(w2);
+
+        let d_p1 = if today_wd == 6 { 1 } else { clamp_wd(1) };
+        let mut w3 = make_item(
+            "录制 VetroBox 开源演示短片脚本",
+            TimeKind::Fixed,
+            ItemStatus::Pending,
+            Priority::Normal,
+            "violet",
+            &["whitebox", "video"],
+            "gemini",
+            Some("demo-wb-video"),
+            Some("WhiteBox"),
+        );
+        w3.start_at = Some(week_slot(d_p1, 13, 30));
+        w3.end_at = Some(week_slot(d_p1, 15, 0));
+        w3.planned_min = Some(90);
+        items.push(w3);
+
+        let d_p2 = if today_wd >= 5 { 2 } else { clamp_wd(2) };
+        let mut w4 = make_item(
+            "周度技术复盘与下周排期",
+            TimeKind::OpenDay,
+            ItemStatus::Pending,
+            Priority::Normal,
+            "amethyst",
+            &["review"],
+            "gpt",
+            Some("demo-review-01"),
+            Some("复盘"),
+        );
+        w4.start_at = Some(week_slot(d_p2, 19, 30));
+        w4.planned_min = Some(60);
+        items.push(w4);
+
+        let d_alt1 = if today_wd == 0 { 3 } else { 0 };
+        let mut w5 = make_item(
+            "Pond 浏览器桥接回归核验",
+            TimeKind::Fixed,
+            ItemStatus::Completed,
+            Priority::Normal,
+            "sapphire",
+            &["pond", "rust"],
+            "deepseek",
+            Some("demo-pond-reg"),
+            Some("Pond"),
+        );
+        w5.start_at = Some(week_slot(d_alt1, 15, 0));
+        w5.end_at = Some(week_slot(d_alt1, 16, 30));
+        w5.planned_min = Some(90);
+        w5.actual_start_at = Some(week_slot(d_alt1, 15, 0));
+        w5.actual_end_at = Some(week_slot(d_alt1, 16, 18));
+        w5.completed_at = Some(local_ms(today_d - Duration::days(3), 16, 18));
+        items.push(w5);
+
+        // 12-15: Inbox & overdue DDL
+        let mut ib1 = make_item(
+            "续费个人域名与 DNS 解析核对",
+            TimeKind::Inbox,
+            ItemStatus::Pending,
+            Priority::Critical,
+            "amber",
+            &["infra", "dns"],
+            "claude",
+            Some("demo-infra-ops-04"),
+            Some("基础设施"),
+        );
+        ib1.due_at = Some(now + 20 * 3_600_000);
+        ib1.planned_min = Some(20);
+        ib1.reminder_tier = ReminderTier::PortraitCard;
+        ib1.remind_before_min = 60;
+        ib1.has_detail = true;
+        ib1.playbook = Some(ActionPlaybook {
+            summary_md: "主域名即将到期，登录注册商完成 1 年续费并确认 Cloudflare HTTPS 证书自动签发正常。".into(),
+            steps: vec![
+                ChecklistStep { id: new_id(), text: "登录域名注册商检查到期时间".into(), done: false },
+                ChecklistStep { id: new_id(), text: "完成年度续费并关闭多余增值项".into(), done: false },
+                ChecklistStep { id: new_id(), text: "确认 A / CNAME 解析与 TLS 证书有效".into(), done: false },
+            ],
+            links: vec![AnchorLink { label: "Cloudflare Dashboard".into(), url: "https://dash.cloudflare.com".into() }],
+            local_paths: vec![],
+            copy_snippets: vec![],
+            cost_note: Some("约 $10 / 年".into()),
+            materials: vec!["注册商账号".into(), "两步验证器".into()],
+        });
+        let ib1_id = ib1.id.clone();
+        items.push(ib1);
+
+        let mut ib2 = make_item(
+            "检查测试环境 TLS 证书自动续期",
+            TimeKind::Inbox,
+            ItemStatus::Overdue,
+            Priority::High,
+            "sapphire",
+            &["infra", "ops"],
+            "deepseek",
+            Some("demo-ops-cert-11"),
+            Some("运维巡检"),
+        );
+        ib2.due_at = Some(now - 5 * 3_600_000);
+        ib2.planned_min = Some(10);
+        ib2.remind_before_min = 30;
+        ib2.created_at = now - 28 * 3_600_000;
+        ib2.has_detail = true;
+        ib2.playbook = Some(ActionPlaybook {
+            summary_md: "确认 Caddy / Certbot 定时续期任务正常触发，避免测试站点证书过期导致回调失败。".into(),
+            steps: vec![
+                ChecklistStep { id: new_id(), text: "核对证书剩余天数 >= 30 天".into(), done: false },
+                ChecklistStep { id: new_id(), text: "检查 443 端口与自动跳转规则".into(), done: true },
+            ],
+            links: vec![],
+            local_paths: vec![],
+            copy_snippets: vec![],
+            cost_note: Some("免费（Let's Encrypt）".into()),
+            materials: vec![],
+        });
+        items.push(ib2);
+
+        let mut ib3 = make_item(
+            "补齐开源仓库英文 README 截图",
+            TimeKind::Inbox,
+            ItemStatus::Pending,
+            Priority::Normal,
+            "amethyst",
+            &["docs", "whitebox"],
+            "gpt",
+            Some("demo-docs-en-07"),
+            Some("VetroBox"),
+        );
+        ib3.due_at = Some(now + 3 * 86_400_000);
+        ib3.planned_min = Some(30);
+        let ib3_id = ib3.id.clone();
+        items.push(ib3);
+
+        let mut ib4 = make_item(
+            "选购人体工学椅腰靠垫",
+            TimeKind::Inbox,
+            ItemStatus::Pending,
+            Priority::Low,
+            "glacier",
+            &["life"],
+            "manual",
+            None,
+            None,
+        );
+        ib4.planned_min = Some(10);
+        ib4.reminder_tier = ReminderTier::None;
+        ib4.remind_before_min = 0;
+        items.push(ib4);
+
+        // 16-19: 4 daily recurring habits (with 14 days of occurrences!)
+        let mut dm1 = make_item(
+            "英语听力冲刺 30 分钟",
+            TimeKind::Fixed,
+            ItemStatus::Pending,
+            Priority::High,
+            "sapphire",
+            &["english", "daily"],
+            "manual",
+            None,
+            None,
+        );
+        dm1.is_daily = true;
+        dm1.planned_min = Some(30);
+        dm1.recurrence = Some(RecurrenceRule {
+            weekday_mask: 127,
+            start_hhmm: Some("08:00".into()),
+            duration_min: Some(30),
+        });
+        dm1.created_at = now - 20 * 86_400_000;
+        dm1.has_detail = true;
+        dm1.playbook = Some(ActionPlaybook {
+            summary_md: "先无字幕盲听 15 分钟记关键词，再精听跟读连读弱读段落 15 分钟。".into(),
+            steps: vec![
+                ChecklistStep { id: new_id(), text: "盲听 15 分钟记关键词".into(), done: false },
+                ChecklistStep { id: new_id(), text: "跟读难句段落 15 分钟".into(), done: false },
+            ],
+            ..Default::default()
+        });
+
+        let mut dm2 = make_item(
+            "整理当日未完成待办",
+            TimeKind::OpenDay,
+            ItemStatus::Pending,
+            Priority::Normal,
+            "violet",
+            &["workflow", "daily"],
+            "gemini",
+            Some("demo-daily-wf"),
+            None,
+        );
+        dm2.is_daily = true;
+        dm2.planned_min = Some(15);
+        dm2.recurrence = Some(RecurrenceRule {
+            weekday_mask: 127,
+            start_hhmm: Some("21:30".into()),
+            duration_min: Some(15),
+        });
+        dm2.created_at = now - 16 * 86_400_000;
+
+        let mut dm3 = make_item(
+            "颈椎拉伸与饮水 2L 打卡",
+            TimeKind::Inbox,
+            ItemStatus::Pending,
+            Priority::Normal,
+            "glacier",
+            &["health", "daily"],
+            "manual",
+            None,
+            None,
+        );
+        dm3.is_daily = true;
+        dm3.planned_min = Some(10);
+        dm3.recurrence = Some(RecurrenceRule {
+            weekday_mask: 127,
+            start_hhmm: Some("17:30".into()),
+            duration_min: Some(10),
+        });
+        dm3.created_at = now - 24 * 86_400_000;
+
+        let mut dm4 = make_item(
+            "GitHub / AI 行业动态速览",
+            TimeKind::Fixed,
+            ItemStatus::Pending,
+            Priority::Low,
+            "amber",
+            &["reading", "daily"],
+            "claude",
+            Some("demo-daily-read"),
+            None,
+        );
+        dm4.is_daily = true;
+        dm4.planned_min = Some(20);
+        dm4.reminder_tier = ReminderTier::None;
+        dm4.recurrence = Some(RecurrenceRule {
+            weekday_mask: 127,
+            start_hhmm: Some("12:30".into()),
+            duration_min: Some(20),
+        });
+        dm4.created_at = now - 14 * 86_400_000;
+
+        let daily_ids = vec![dm1.id.clone(), dm2.id.clone(), dm3.id.clone(), dm4.id.clone()];
+        items.push(dm1);
+        items.push(dm2);
+        items.push(dm3);
+        items.push(dm4);
+
+        let items_created = items.len();
+        let mut occurrences_created = 0usize;
+
+        let tx = self.conn.transaction()?;
+        for it in &items {
+            Self::upsert_item_row(&tx, it)?;
+        }
+
+        // 14 days of realistic past occurrences (13 days ago .. logical_today)
+        for d_off in (0..=13i64).rev() {
+            let d = today_d - Duration::days(d_off);
+            let ds = d.format("%Y-%m-%d").to_string();
+            let day_done_ms = local_ms(d, 10, 15);
+            let day_settle_ms = local_ms(d, 22, 0);
+            for (idx, did) in daily_ids.iter().enumerate() {
+                let (st, reason): (ItemStatus, Option<String>) = if d_off == 0 {
+                    if idx == 0 {
+                        (ItemStatus::Completed, None)
+                    } else {
+                        (ItemStatus::Pending, None)
+                    }
+                } else if d_off == 1 && (idx == 1 || idx == 2) {
+                    // 2 yesterday unsettled rows so the 03:00 rollover triage pill shines!
+                    (ItemStatus::Unsettled, None)
+                } else if (d_off + (idx as i64) * 3) % 7 == 0 && idx != 0 {
+                    let r = match idx {
+                        1 => "临时加班",
+                        2 => "外出安排",
+                        _ => "优先级调整",
+                    };
+                    (ItemStatus::Skipped, Some(r.to_string()))
+                } else if d_off == 9 && idx == 3 {
+                    (ItemStatus::Missed, None)
+                } else {
+                    (ItemStatus::Completed, None)
+                };
+
+                let occ = DailyOccurrence {
+                    id: new_id(),
+                    item_id: did.clone(),
+                    logical_date: ds.clone(),
+                    status: st,
+                    actual_start_at: if st == ItemStatus::Completed { Some(day_done_ms - 1_500_000) } else { None },
+                    actual_end_at: if st == ItemStatus::Completed { Some(day_done_ms) } else { None },
+                    completed_at: if st == ItemStatus::Completed { Some(day_done_ms) } else { None },
+                    completion_note: None,
+                    skip_reason: reason,
+                    settled_at: if matches!(st, ItemStatus::Pending | ItemStatus::Unsettled) {
+                        None
+                    } else {
+                        Some(day_settle_ms)
+                    },
+                    version: 1,
+                    updated_at: day_settle_ms.min(now),
+                };
+                Self::upsert_occ_row(&tx, &occ)?;
+                occurrences_created += 1;
+            }
+        }
+
+        // 4 completed focus sessions across recent days (tagged with "[demo]" note)
+        let focus_specs: Vec<(String, i64, i64, &str)> = vec![
+            (f1_id, local_ms(today_d, 8, 32), 42 * 60, "[demo] 英语精听"),
+            (f2_id.clone(), local_ms(today_d, 10, 4), 108 * 60, "[demo] 数据库并发单测"),
+            (w1_id, local_ms(today_d - Duration::days(2), 10, 0), 80 * 60, "[demo] 架构设计评审"),
+            (op1_id.clone(), local_ms(today_d - Duration::days(1), 15, 0), 55 * 60, "[demo] 界面细节调整"),
+        ];
+        for (iid, started, elapsed_sec, note) in &focus_specs {
+            let ended = started + elapsed_sec * 1000;
+            tx.execute(
+                "INSERT INTO focus_sessions(id, item_id, occurrence_id, mode, target_min, started_at, ended_at, elapsed_sec, completed, note)
+                 VALUES(?1, ?2, NULL, 'stopwatch', NULL, ?3, ?4, ?5, 1, ?6)",
+                params![new_id(), iid, started, ended, elapsed_sec, note],
+            )?;
+        }
+
+        // Compact curated audit entries so the Activity view immediately demonstrates traceability
+        let audit_specs: Vec<(&str, &str, &str, &str, &str, i64)> = vec![
+            ("gemini", "demo-travel-09", "create", &og1_id, "创建「护照办理与出入境预约跟进」", now - 3 * 86_400_000),
+            ("gpt", "demo-docs-en-07", "create", &ib3_id, "创建「补齐开源仓库英文 README 截图」", now - 260 * 60_000),
+            ("deepseek", "demo-ds-core-02", "update", &f2_id, "完成「核对核心数据库并发测试」", now - 190 * 60_000),
+            ("gemini", "demo-vb-ui-01", "create", &op1_id, "创建「优化桌面端界面细节与动效」", now - 110 * 60_000),
+            ("claude", "demo-infra-ops-04", "create", &ib1_id, "创建「续费个人域名与 DNS 解析核对」", now - 42 * 60_000),
+        ];
+        for (actor_name, sess, action, eid, summary, ts) in audit_specs {
+            let act = ActorContext {
+                actor: actor_name.to_string(),
+                session_id: Some(sess.to_string()),
+            };
+            Self::write_audit(&tx, &new_id(), &act, action, "item", eid, summary, None, None, ts)?;
+        }
+
+        tx.commit()?;
+        Ok(DemoSeedResult {
+            items_created,
+            occurrences_created,
+            focus_sessions_created: focus_specs.len(),
+            cleared_previous,
+        })
+    }
+}

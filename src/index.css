@@ -1,0 +1,448 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: 'Inter', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', Arial, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
+}
+
+/* ============================================================================
+   VetroBox Architectural Neutral Glass Design System
+   Dual Theme: Smoked Obsidian (default) & Porcelain Daylight
+   Continuous Optical Blur (0..24px) & Panel Translucency
+   Zero neon/electric colors, zero SVG displacement filters, strictly sans-serif
+   ============================================================================ */
+:root,
+[data-theme="obsidian"] {
+  --bg-base: #0b0c0e;
+  --bg-veil-pure: radial-gradient(circle at 22% 16%, rgba(255, 255, 255, 0.045), transparent 48%),
+    radial-gradient(circle at 82% 84%, rgba(255, 255, 255, 0.025), transparent 52%),
+    linear-gradient(160deg, #121418 0%, #0d0e11 52%, #090a0c 100%);
+
+  /* Default (subtle / 清透) neutral smoked glass — alpha driven dynamically by --glass-panel-alpha */
+  --glass-surface: rgba(13, 15, 19, var(--glass-panel-alpha, 0.52));
+  --glass-drawer-surface: rgba(11, 13, 17, var(--glass-drawer-alpha, 0.69));
+  --glass-surface-strong: rgba(14, 16, 20, var(--glass-bar-alpha, 0.64));
+  --glass-surface-soft: rgba(255, 255, 255, 0.048);
+  --glass-surface-hover: rgba(255, 255, 255, 0.09);
+  --glass-active-pill: rgba(255, 255, 255, 0.125);
+  --glass-card-bg: rgba(255, 255, 255, 0.048);
+  --glass-sub-bg: rgba(255, 255, 255, 0.042);
+  --glass-popover: rgba(15, 16, 20, 0.94);
+  --sheen-opacity: 0.18;
+  --rim-top: rgba(255, 255, 255, 0.16);
+  --rim-bottom: rgba(255, 255, 255, 0.04);
+
+  --rim-bright: rgba(255, 255, 255, 0.26);
+  --rim-mid: rgba(255, 255, 255, 0.11);
+  --rim-dim: rgba(255, 255, 255, 0.04);
+  --hairline: rgba(255, 255, 255, 0.07);
+  --hairline-strong: rgba(255, 255, 255, 0.13);
+  --grid-line: rgba(255, 255, 255, 0.055);
+  --grid-col-line: rgba(255, 255, 255, 0.045);
+
+  --text-primary: #f4f5f7;
+  --text-secondary: rgba(238, 240, 244, 0.88);
+  --text-muted: rgba(230, 234, 242, 0.80);
+  --text-on-accent: #0c0d10;
+
+  --shadow-glass: 0 22px 48px -20px rgba(0, 0, 0, 0.68),
+    0 2px 10px -2px rgba(0, 0, 0, 0.34),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.14);
+  --shadow-pill: 0 10px 26px -12px rgba(0, 0, 0, 0.54),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.16);
+  --shadow-card: 0 4px 14px -8px rgba(0, 0, 0, 0.42),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.08);
+
+  --caustic-sheen: linear-gradient(
+    136deg,
+    rgba(255, 255, 255, 0.11) 0%,
+    rgba(255, 255, 255, 0.025) 26%,
+    transparent 52%,
+    rgba(255, 255, 255, 0.02) 84%,
+    rgba(255, 255, 255, 0.07) 100%
+  );
+
+  /* Architectural monochrome titanium accent + muted mineral status tones */
+  --accent: #eceef2;
+  --accent-2: #a0a6b2;
+  --accent-soft: rgba(255, 255, 255, 0.11);
+  --accent-glow: rgba(255, 255, 255, 0.16);
+  --selection-bg: rgba(125, 168, 224, 0.30);
+
+  --now-line: #ef6461;
+  --ok: #78a89b;
+  --ok-soft: rgba(120, 168, 155, 0.13);
+  --warn: #c4b18c;
+  --warn-soft: rgba(196, 177, 140, 0.12);
+  --danger: #c7828a;
+  --danger-soft: rgba(199, 130, 138, 0.13);
+  --event-surface: rgba(20, 22, 27, 0.72);
+  --event-surface-done: rgba(18, 20, 24, 0.54);
+  --event-surface-hover: rgba(30, 33, 40, 0.84);
+  --event-border: rgba(255, 255, 255, 0.11);
+  --bubble-bg: rgba(17, 19, 24, 0.92);
+  --bubble-inset-bg: rgba(255, 255, 255, 0.055);
+  --bubble-border: rgba(255, 255, 255, 0.135);
+  --bubble-top-sheen: rgba(255, 255, 255, 0.15);
+  --bubble-shadow: 0 14px 30px -10px rgba(0, 0, 0, 0.58), 0 2px 6px rgba(0, 0, 0, 0.28);
+  color-scheme: dark;
+}
+
+[data-theme="daylight"] {
+  --bg-base: #f4f4f6;
+  --bg-veil-pure: radial-gradient(circle at 20% 14%, rgba(255, 255, 255, 0.9), transparent 50%),
+    linear-gradient(160deg, #f8f8fa 0%, #f1f2f5 52%, #eceef2 100%);
+
+  /* Default (subtle / 清透) porcelain daylight glass — alpha driven dynamically by --glass-panel-alpha */
+  --glass-surface: rgba(255, 255, 255, var(--glass-panel-alpha, 0.65));
+  --glass-drawer-surface: rgba(252, 252, 255, var(--glass-drawer-alpha, 0.79));
+  --glass-surface-strong: rgba(255, 255, 255, var(--glass-bar-alpha, 0.77));
+  --glass-surface-soft: rgba(18, 20, 24, 0.044);
+  --glass-surface-hover: rgba(18, 20, 24, 0.078);
+  --glass-active-pill: rgba(18, 20, 24, 0.09);
+  --glass-card-bg: rgba(255, 255, 255, 0.66);
+  --glass-sub-bg: rgba(255, 255, 255, 0.56);
+  --glass-popover: rgba(255, 255, 255, 0.96);
+  --sheen-opacity: 0.22;
+  --rim-top: rgba(255, 255, 255, 0.92);
+  --rim-bottom: rgba(18, 20, 24, 0.05);
+
+  --rim-bright: rgba(255, 255, 255, 0.96);
+  --rim-mid: rgba(18, 20, 24, 0.10);
+  --rim-dim: rgba(18, 20, 24, 0.05);
+  --hairline: rgba(18, 20, 24, 0.075);
+  --hairline-strong: rgba(18, 20, 24, 0.13);
+  --grid-line: rgba(18, 20, 24, 0.06);
+  --grid-col-line: rgba(18, 20, 24, 0.05);
+
+  --text-primary: #14161a;
+  --text-secondary: rgba(20, 22, 26, 0.84);
+  --text-muted: rgba(20, 22, 26, 0.74);
+  --text-on-accent: #ffffff;
+
+  --shadow-glass: 0 18px 42px -22px rgba(15, 18, 24, 0.16),
+    0 2px 10px -4px rgba(15, 18, 24, 0.06),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.92);
+  --shadow-pill: 0 10px 24px -12px rgba(15, 18, 24, 0.12),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.96);
+  --shadow-card: 0 4px 14px -8px rgba(15, 18, 24, 0.08),
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.92);
+
+  --caustic-sheen: linear-gradient(
+    136deg,
+    rgba(255, 255, 255, 0.65) 0%,
+    rgba(255, 255, 255, 0.16) 28%,
+    transparent 54%,
+    rgba(255, 255, 255, 0.48) 100%
+  );
+
+  --accent: #181a1f;
+  --accent-2: #5b616e;
+  --accent-soft: rgba(20, 22, 26, 0.085);
+  --accent-glow: rgba(20, 22, 26, 0.12);
+  --selection-bg: rgba(56, 114, 206, 0.22);
+
+  --now-line: #dc4643;
+  --ok: #3b7364;
+  --ok-soft: rgba(59, 115, 100, 0.11);
+  --warn: #8b7348;
+  --warn-soft: rgba(139, 115, 72, 0.11);
+  --danger: #963e48;
+  --danger-soft: rgba(150, 62, 72, 0.11);
+  --event-surface: rgba(255, 255, 255, 0.92);
+  --event-surface-done: rgba(255, 255, 255, 0.82);
+  --event-surface-hover: rgba(255, 255, 255, 0.98);
+  --event-border: rgba(18, 20, 24, 0.09);
+  --bubble-bg: rgba(252, 253, 255, 0.96);
+  --bubble-inset-bg: rgba(15, 23, 42, 0.045);
+  --bubble-border: rgba(15, 23, 42, 0.12);
+  --bubble-top-sheen: rgba(255, 255, 255, 0.95);
+  --bubble-shadow: 0 14px 28px -10px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.06);
+  color-scheme: light;
+}
+
+@layer base {
+  * {
+    box-sizing: border-box;
+  }
+
+  html,
+  body,
+  #root {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--bg-base);
+    font-family: var(--font-sans);
+    color: var(--text-primary);
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  html:has(body.pet-body),
+  body.pet-body,
+  body.pet-body #root {
+    background: transparent !important;
+    user-select: none;
+  }
+
+  ::selection {
+    background: var(--selection-bg);
+  }
+
+  input,
+  textarea,
+  code,
+  pre {
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  input,
+  textarea,
+  button {
+    font-family: inherit;
+    caret-color: var(--text-primary);
+  }
+
+  button {
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  textarea {
+    resize: none !important;
+  }
+
+  :focus-visible {
+    outline: 1.5px solid var(--rim-bright);
+    outline-offset: 2px;
+  }
+
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible {
+    outline: none;
+  }
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* ============================================================================
+   Top-Level Optical Glass Shells (Zero CSS backdrop-filter & Zero mask-composite!)
+   Optical blur behind every `[data-glass-region]` panel is composited in a single
+   pass by WallpaperStage.tsx — guaranteeing zero Windows WebView2 tile flicker.
+   ============================================================================ */
+@layer components {
+  .lg-panel,
+  .lg-drawer,
+  .lg-bar,
+  .lg-pill,
+  .lg-popover {
+    position: relative;
+    background: var(--glass-surface);
+    box-shadow: var(--shadow-glass), inset 0 1px 0 0 var(--rim-top), inset 0 -1px 0 0 var(--rim-bottom);
+    border: 1px solid var(--rim-mid);
+  }
+
+  /* Deeper smoked frosted glass for right inspector drawer — distinct yet cohesive with .lg-panel */
+  .lg-drawer {
+    background: var(--glass-drawer-surface);
+    border: 1px solid var(--hairline-strong);
+    box-shadow: var(--shadow-glass), inset 0 1px 0 0 var(--rim-top), inset 1px 0 0 0 rgba(255, 255, 255, 0.08);
+  }
+
+  .lg-bar {
+    background: var(--glass-surface-strong);
+    box-shadow: var(--shadow-pill), inset 0 1px 0 0 var(--rim-top);
+  }
+
+  .lg-pill {
+    box-shadow: var(--shadow-pill), inset 0 1px 0 0 var(--rim-top);
+  }
+
+  .lg-popover {
+    background: var(--glass-popover);
+    box-shadow: var(--shadow-glass), inset 0 1px 0 0 var(--rim-top);
+    border: 1px solid var(--hairline-strong);
+  }
+
+  /* Static subtle diagonal optical sheen (pure linear-gradient, zero mask RenderPass) */
+  .lg-sheen::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: var(--caustic-sheen);
+    opacity: var(--sheen-opacity);
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  /* Zero-Blur Nested Surface Classes (for child cards INSIDE .lg-panel) */
+  .lg-card {
+    position: relative;
+    background: var(--glass-card-bg);
+    border: 1px solid var(--hairline-strong);
+    box-shadow: var(--shadow-card);
+  }
+
+  .lg-sub {
+    background: var(--glass-sub-bg);
+    border: 1px solid var(--hairline);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pet-idle-bob,
+  .open-pulse,
+  .anim-tab {
+    animation: none !important;
+  }
+}
+
+/* Flush with Windows 11 DWM native 8px rounded frame — zero double-radius corner gap */
+.window-shell {
+  border-radius: 0;
+}
+
+/* Crisp 120ms pure-opacity tab reveal (zero layout/transform shift against glass canvas) */
+@keyframes tabReveal {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.anim-tab {
+  animation: tabReveal 120ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.tab-pane {
+  min-height: 0;
+}
+
+/* Chinese-text safe popover/modal/drawer entrance */
+@keyframes glassFadeUp {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 5px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes drawerSlideIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.anim-fade-up {
+  animation: glassFadeUp 140ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes bubbleFloatIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.anim-bubble-in {
+  animation: bubbleFloatIn 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes tooltipReveal {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.anim-tip {
+  animation: tooltipReveal 110ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.anim-drawer {
+  animation: drawerSlideIn 140ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Subtle live dot pulse */
+@keyframes openPulse {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
+}
+
+.open-pulse {
+  animation: openPulse 2.6s ease-in-out infinite;
+}
+
+/* Desktop Pet spring physics micro-motion */
+@keyframes petIdleBob {
+  0%, 100% { transform: translate3d(0, 0px, 0) scaleY(1) scaleX(1); }
+  50% { transform: translate3d(0, -5px, 0) scaleY(1.016) scaleX(0.992); }
+}
+
+@keyframes petBounce {
+  0% { transform: scale(1, 1) translateY(0); }
+  25% { transform: scale(1.10, 0.88) translateY(5px); }
+  55% { transform: scale(0.95, 1.07) translateY(-12px); }
+  80% { transform: scale(1.03, 0.97) translateY(2px); }
+  100% { transform: scale(1, 1) translateY(0); }
+}
+
+.pet-idle-bob {
+  animation: petIdleBob 3.4s ease-in-out infinite;
+}
+
+.pet-bounce {
+  animation: petBounce 420ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Sleek ultra-thin glass scrollbars */
+.glass-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: var(--rim-mid) transparent;
+}
+.glass-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.glass-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.glass-scroll::-webkit-scrollbar-thumb {
+  background: var(--rim-mid);
+  border-radius: 999px;
+}
+.glass-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--rim-bright);
+}
+
+/* Tauri drag region helper */
+.tauri-drag {
+  -webkit-app-region: drag;
+}
+.tauri-no-drag {
+  -webkit-app-region: no-drag;
+}

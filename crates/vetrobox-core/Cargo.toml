@@ -1,0 +1,16 @@
+[package]
+name = "vetrobox-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Shared SQLite WAL ledger, 4-state timetable engine, 03:00 rollover, AI action anchors, audit undo, and deterministic analytics for VetroBox."
+
+[dependencies]
+chrono.workspace = true
+directories.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true

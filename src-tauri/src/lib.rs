@@ -1,0 +1,1230 @@
+mod ai_integration;
+mod pack_registry;
+
+use base64::Engine as _;
+use serde::{Deserialize, Serialize};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State};
+use vetrobox_core::ipc::{remove_ipc_endpoint, write_ipc_endpoint, IpcEndpoint, IpcEvent};
+use vetrobox_core::time_util::{logical_date_for_ms, now_ms};
+use vetrobox_core::*;
+
+struct AppState {
+    store: Arc<Mutex<Store>>,
+    data_dir: PathBuf,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PackBackground {
+    pub id: String,
+    pub label: String,
+    pub file: String,
+    #[serde(default)]
+    pub video: Option<String>,
+    #[serde(default)]
+    pub object_position: Option<String>,
+    #[serde(default)]
+    pub data_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PetPackManifest {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub subtitle: String,
+    #[serde(default)]
+    pub accent: String,
+    #[serde(default)]
+    pub accent_secondary: Option<String>,
+    #[serde(default)]
+    pub renderer: String, // "image" | "sprite" | "video" | "prism" | "live2d"
+    #[serde(default)]
+    pub credit: String,
+    #[serde(default)]
+    pub license: String,
+    #[serde(default)]
+    pub chibi: Option<String>,
+    #[serde(default)]
+    pub avatar: Option<String>,
+    #[serde(default)]
+    pub chibi_focus: Option<String>,
+    #[serde(default)]
+    pub chibi_remind: Option<String>,
+    #[serde(default)]
+    pub chibi_sleep: Option<String>,
+    #[serde(default)]
+    pub chibi_pout: Option<String>,
+    #[serde(default)]
+    pub chibi_video: Option<String>,
+    #[serde(default)]
+    pub chibi_focus_video: Option<String>,
+    #[serde(default)]
+    pub chibi_remind_video: Option<String>,
+    #[serde(default)]
+    pub chibi_sleep_video: Option<String>,
+    #[serde(default)]
+    pub chibi_pout_video: Option<String>,
+    #[serde(default)]
+    pub portrait: Option<String>,
+    #[serde(default)]
+    pub backgrounds: Vec<PackBackground>,
+    /// Populated at runtime with resolved absolute path (not persisted).
+    #[serde(default)]
+    pub root_dir: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReminderPayload {
+    pub item_id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub tier: ReminderTier,
+    pub agent: String,
+    pub due_or_start: Option<i64>,
+    pub has_detail: bool,
+    #[serde(default)]
+    pub is_overdue: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WallpaperInfo {
+    pub path: Option<String>,
+    pub data_url: Option<String>,
+}
+
+fn packs_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("packs")
+}
+
+fn err_str<E: std::fmt::Display>(e: E) -> String {
+    e.to_string()
+}
+
+fn emit_db_changed(app: &AppHandle, actor: &str, message: Option<String>, item_id: Option<String>) {
+    let _ = app.emit(
+        "vetrobox://db-changed",
+        serde_json::json!({
+            "actor": actor,
+            "message": message,
+            "item_id": item_id,
+            "ts": now_ms(),
+        }),
+    );
+}
+
+#[cfg(target_os = "windows")]
+fn apply_windows_autostart(enabled: bool, minimized: bool) -> std::result::Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+    if !enabled {
+        let _ = Command::new("reg")
+            .args(["delete", key, "/v", "VetroBox", "/f"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+        return Ok(());
+    }
+    let exe = std::env::current_exe().map_err(err_str)?;
+    let cmd_val = if minimized {
+        format!("\"{}\" --minimized", exe.display())
+    } else {
+        format!("\"{}\"", exe.display())
+    };
+    let out = Command::new("reg")
+        .args(["add", key, "/v", "VetroBox", "/t", "REG_SZ", "/d", &cmd_val, "/f"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(err_str)?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).to_string());
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn apply_windows_autostart(_enabled: bool, _minimized: bool) -> std::result::Result<(), String> {
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn read_windows_wallpaper() -> WallpaperInfo {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let out = Command::new("reg")
+        .args(["query", r"HKCU\Control Panel\Desktop", "/v", "WallPaper"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+    let Ok(o) = out else {
+        return WallpaperInfo { path: None, data_url: None };
+    };
+    let txt = String::from_utf8_lossy(&o.stdout);
+    let found = txt.lines().find_map(|line| {
+        let idx = line.find("REG_SZ")?;
+        let val = line[idx + 6..].trim();
+        if !val.is_empty() && Path::new(val).exists() {
+            Some(val.to_string())
+        } else {
+            None
+        }
+    });
+    let Some(wp_path) = found else {
+        return WallpaperInfo { path: None, data_url: None };
+    };
+    // Skip very large (>8 MB) raw BMPs to stay snappy
+    let meta_ok = std::fs::metadata(&wp_path)
+        .map(|m| m.len() <= 8 * 1024 * 1024)
+        .unwrap_or(false);
+    if !meta_ok {
+        return WallpaperInfo { path: Some(wp_path), data_url: None };
+    }
+    let lower = wp_path.to_lowercase();
+    let mime = if lower.ends_with(".png") {
+        "image/png"
+    } else if lower.ends_with(".webp") {
+        "image/webp"
+    } else {
+        "image/jpeg"
+    };
+    let data_url = std::fs::read(&wp_path).ok().map(|bytes| {
+        format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes))
+    });
+    WallpaperInfo { path: Some(wp_path), data_url }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn read_windows_wallpaper() -> WallpaperInfo {
+    WallpaperInfo { path: None, data_url: None }
+}
+
+#[tauri::command]
+fn get_bootstrap(state: State<'_, AppState>) -> std::result::Result<serde_json::Value, String> {
+    let mut s = state.store.lock().map_err(err_str)?;
+    let now = now_ms();
+    let rollover = s.run_rollover(now).map_err(err_str)?;
+    let settings = s.get_settings().map_err(err_str)?;
+    let items = s.list_items(false).map_err(err_str)?;
+    let dailies = s.list_daily_views(&rollover.logical_today).map_err(err_str)?;
+    let today_d = vetrobox_core::time_util::parse_date(&rollover.logical_today)
+        .unwrap_or_else(|| chrono::Local::now().date_naive());
+    let from_d = (today_d - chrono::Duration::days(13)).format("%Y-%m-%d").to_string();
+    let occurrences = s.list_occurrences_range(&from_d, &rollover.logical_today).map_err(err_str)?;
+    let focus = s.get_active_focus().map_err(err_str)?;
+    let audit = s.list_audit(40).map_err(err_str)?;
+    let analytics = s.analytics(7, Some(now)).map_err(err_str)?;
+    Ok(serde_json::json!({
+        "settings": settings,
+        "rollover": rollover,
+        "items": items,
+        "dailies": dailies,
+        "occurrences": occurrences,
+        "active_focus": focus,
+        "audit": audit,
+        "analytics": analytics,
+        "packs_dir": packs_dir(&state.data_dir).display().to_string(),
+        "data_dir": state.data_dir.display().to_string(),
+    }))
+}
+
+#[tauri::command]
+fn create_item(app: AppHandle, state: State<'_, AppState>, input: CreateItemInput) -> std::result::Result<Item, String> {
+    let mut s = state.store.lock().map_err(err_str)?;
+    let actor = ActorContext {
+        actor: input.source.as_ref().map(|x| x.agent.clone()).unwrap_or_else(|| "manual".into()),
+        session_id: input.source.as_ref().and_then(|x| x.session_id.clone()),
+    };
+    let it = s.create_item(input, &actor).map_err(err_str)?;
+    emit_db_changed(&app, &actor.actor, Some(format!("新增：{}", it.title)), Some(it.id.clone()));
+    Ok(it)
+}
+
+#[tauri::command]
+fn update_item(app: AppHandle, state: State<'_, AppState>, id: String, patch: UpdateItemInput) -> std::result::Result<Item, String> {
+    let mut s = state.store.lock().map_err(err_str)?;
+    let it = s.update_item(&id, patch, &ActorContext::default()).map_err(err_str)?;
+    emit_db_changed(&app, "manual", None, Some(it.id.clone()));
+    Ok(it)
+}
+
+#[tauri::command]
+fn complete_item(app: AppHandle, state: State<'_, AppState>, id: String, note: Option<String>) -> std::result::Result<Item, String> {
+    let mut s = state.store.lock().map_err(err_str)?;
+    let it = s.complete_item(&id, note, &ActorContext::default()).map_err(err_str)?;
+    emit_db_changed(&app, "manual", Some(format!("完成：{}", it.title)), Some(it.id.clone()));
+    Ok(it)
+}
+
+#[tauri::command]
+fn skip_item(app: AppHandle, state: State<'_, AppState>, id: String, reason: Option<String>) -> std::result::Result<Item, String> {
+    let mut s = state.store.lock().map_err(err_str)?;
+    let it = s.skip_item(&id, reason, &ActorContext::default()).map_err(err_str)?;
+    emit_db_changed(&app, "manual", None, Some(it.id.clone()));
+    Ok(it)
+}
+
+#[tauri::command]
+fn defer_item(app: AppHandle, state: State<'_, AppState>, id: String, start_at: Option<i64>, due_at: Option<i64>) -> std::result::Result<Item, String> {
+    let mut s = state.store.lock().map_err(err_str)?;
+    let it = s.defer_item(&id, start_at, due_at, &ActorContext::default()).map_err(err_str)?;
+    emit_db_changed(&app, "manual", None, Some(it.id.clone()));
+    Ok(it)
+}
+
+#[tauri::command]
+fn delete_item(app: AppHandle, state: State<'_, AppState>, id: String) -> std::result::Result<Item, String> {
+    let mut s = state.store.lock().map_err(err_str)?;
+    let it = s.delete_item(&id, &ActorContext::default()).map_err(err_str)?;
+    emit_db_changed(&app, "manual", Some(format!("已删除：{}", it.title)), Some(it.id.clone()));
+    Ok(it)
+}
+
+#[tauri::command]
+fn settle_daily(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    item_id: String,
+    logical_date: String,
+    status: ItemStatus,
+    note: Option<String>,
+    skip_reason: Option<String>,
+) -> std::result::Result<DailyOccurrence, String> {
+    let mut s = state.store.lock().map_err(err_str)?;
+    let occ = s
+        .settle_daily_occurrence(&item_id, &logical_date, status, note, skip_reason, &ActorContext::default())
+        .map_err(err_str)?;
+    emit_db_changed(&app, "manual", None, Some(item_id));
+    Ok(occ)
+}
+
+#[tauri::command]
+fn start_focus(app: AppHandle, state: State<'_, AppState>, item_id: Option<String>, mode: String, target_min: Option<i64>) -> std::result::Result<FocusSession, String> {
+    let mut s = state.store.lock().map_err(err_str)?;
+    let fs = s.start_focus(item_id.as_deref(), &mode, target_min).map_err(err_str)?;
+    emit_db_changed(&app, "manual", Some("开始计时".into()), fs.item_id.clone());
+    Ok(fs)
+}
+
+#[tauri::command]
+fn stop_focus(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    completed: bool,
+    note: Option<String>,
+    elapsed_sec: Option<i64>,
+) -> std::result::Result<Option<FocusSession>, String> {
+    let mut s = state.store.lock().map_err(err_str)?;
+    let fs = s
+        .stop_focus(completed, note, elapsed_sec.map(|v| v.max(0)))
+        .map_err(err_str)?;
+    emit_db_changed(&app, "manual", Some("计时结束".into()), None);
+    Ok(fs)
+}
+
+#[tauri::command]
+fn get_analytics(state: State<'_, AppState>, range_days: i64) -> std::result::Result<AnalyticsReport, String> {
+    let s = state.store.lock().map_err(err_str)?;
+    s.analytics(range_days, None).map_err(err_str)
+}
+
+#[tauri::command]
+fn undo_action(app: AppHandle, state: State<'_, AppState>, tx_id: Option<String>) -> std::result::Result<AuditEntry, String> {
+    let mut s = state.store.lock().map_err(err_str)?;
+    let e = s.undo(tx_id.as_deref()).map_err(err_str)?;
+    emit_db_changed(&app, "manual", Some(format!("已撤回：{}", e.summary)), Some(e.entity_id.clone()));
+    Ok(e)
+}
+
+#[tauri::command]
+fn update_settings(app: AppHandle, state: State<'_, AppState>, mut settings: AppSettings) -> std::result::Result<AppSettings, String> {
+    let mut s = state.store.lock().map_err(err_str)?;
+    let prev = s.get_settings().map_err(err_str)?;
+    // Always preserve authoritative pet window coordinates written by drag/move so main-window settings never clobber them
+    settings.pet_x = prev.pet_x;
+    settings.pet_y = prev.pet_y;
+    if prev.autostart != settings.autostart
+        || prev.start_minimized_to_pet != settings.start_minimized_to_pet
+    {
+        apply_windows_autostart(settings.autostart, settings.start_minimized_to_pet)?;
+    }
+    let saved = s.update_settings(settings).map_err(err_str)?;
+    let _ = app.emit("vetrobox://settings-changed", &saved);
+    Ok(saved)
+}
+
+#[tauri::command]
+fn export_ics_text(state: State<'_, AppState>) -> std::result::Result<String, String> {
+    let s = state.store.lock().map_err(err_str)?;
+    let items = s.list_items(false).map_err(err_str)?;
+    Ok(vetrobox_core::ics::export_ics(&items))
+}
+
+#[tauri::command]
+fn import_ics_text(app: AppHandle, state: State<'_, AppState>, content: String) -> std::result::Result<usize, String> {
+    let parsed = vetrobox_core::ics::parse_ics(&content).map_err(err_str)?;
+    let mut s = state.store.lock().map_err(err_str)?;
+    let actor = ActorContext { actor: "ics-import".into(), session_id: None };
+    for inp in &parsed {
+        s.create_item(inp.clone(), &actor).map_err(err_str)?;
+    }
+    emit_db_changed(&app, "ics-import", Some(format!("导入 {} 条日程", parsed.len())), None);
+    Ok(parsed.len())
+}
+
+#[tauri::command]
+fn get_skill_md() -> String {
+    include_str!("../../skills/vetrobox/SKILL.md").to_string()
+}
+
+#[tauri::command]
+fn get_ai_integration_status(
+    state: State<'_, AppState>,
+) -> std::result::Result<ai_integration::AiIntegrationStatus, String> {
+    Ok(ai_integration::get_status(&state.data_dir))
+}
+
+#[tauri::command]
+async fn install_ai_integration(
+    state: State<'_, AppState>,
+    targets: Vec<String>,
+) -> std::result::Result<ai_integration::AiInstallResult, String> {
+    let data_dir = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        ai_integration::install_integration(&data_dir, &targets)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn uninstall_ai_skill(
+    state: State<'_, AppState>,
+    target_id: String,
+) -> std::result::Result<ai_integration::AiIntegrationStatus, String> {
+    ai_integration::uninstall_client_skill(&state.data_dir, &target_id)
+}
+
+#[tauri::command]
+async fn fetch_pack_registry(
+    state: State<'_, AppState>,
+    registry_url: Option<String>,
+) -> std::result::Result<pack_registry::RegistryManifest, String> {
+    let root = packs_dir(&state.data_dir);
+    tauri::async_runtime::spawn_blocking(move || {
+        pack_registry::fetch_registry(registry_url.as_deref(), &root)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn install_pack_from_url(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    pack_id: String,
+    download_url: String,
+    expected_sha256: Option<String>,
+) -> std::result::Result<String, String> {
+    let root = packs_dir(&state.data_dir);
+    let installed = tauri::async_runtime::spawn_blocking(move || {
+        pack_registry::install_pack_from_url(
+            &root,
+            &pack_id,
+            &download_url,
+            expected_sha256.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let _ = app.emit("vetrobox://packs-changed", &installed);
+    Ok(installed)
+}
+
+#[tauri::command]
+async fn install_pack_from_zip(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    zip_path: String,
+) -> std::result::Result<String, String> {
+    let root = packs_dir(&state.data_dir);
+    let installed = tauri::async_runtime::spawn_blocking(move || {
+        pack_registry::extract_pack_zip_safely(Path::new(&zip_path), &root, None)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let _ = app.emit("vetrobox://packs-changed", &installed);
+    Ok(installed)
+}
+
+#[tauri::command]
+fn remove_local_pack(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    pack_id: String,
+) -> std::result::Result<(), String> {
+    let root = packs_dir(&state.data_dir);
+    pack_registry::remove_local_pack(&root, &pack_id)?;
+    let mut s = state.store.lock().map_err(err_str)?;
+    let mut cfg = s.get_settings().map_err(err_str)?;
+    if cfg.active_pack_id == pack_id {
+        cfg.active_pack_id = "default-prism".to_string();
+        cfg.active_bg_id = None;
+        let saved = s.update_settings(cfg).map_err(err_str)?;
+        let _ = app.emit("vetrobox://settings-changed", &saved);
+    }
+    let _ = app.emit("vetrobox://packs-changed", &pack_id);
+    Ok(())
+}
+
+#[tauri::command]
+fn seed_demo_data(app: AppHandle, state: State<'_, AppState>) -> std::result::Result<DemoSeedResult, String> {
+    let mut s = state.store.lock().map_err(err_str)?;
+    let res = s.seed_demo_data().map_err(err_str)?;
+    emit_db_changed(&app, "manual", Some(format!("已载入 {} 条示例数据", res.items_created)), None);
+    Ok(res)
+}
+
+#[tauri::command]
+fn clear_demo_data(app: AppHandle, state: State<'_, AppState>) -> std::result::Result<usize, String> {
+    let mut s = state.store.lock().map_err(err_str)?;
+    let removed = s.clear_demo_data().map_err(err_str)?;
+    emit_db_changed(&app, "manual", Some(format!("已清空 {} 条示例数据", removed)), None);
+    Ok(removed)
+}
+
+#[tauri::command]
+fn get_wallpaper() -> WallpaperInfo {
+    read_windows_wallpaper()
+}
+
+/// List open-format local pet packs in `%LOCALAPPDATA%\VetroBox\packs\<id>\pack.json`.
+#[tauri::command]
+fn list_local_packs(state: State<'_, AppState>) -> std::result::Result<Vec<PetPackManifest>, String> {
+    let root = packs_dir(&state.data_dir);
+    let _ = std::fs::create_dir_all(&root);
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return Ok(out);
+    };
+    for ent in entries.flatten() {
+        let dir = ent.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let manifest_path = dir.join("pack.json");
+        if !manifest_path.exists() {
+            continue;
+        }
+        if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
+            if let Ok(mut m) = serde_json::from_str::<PetPackManifest>(&raw) {
+                m.root_dir = Some(dir.display().to_string());
+                out.push(m);
+            }
+        }
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(out)
+}
+
+fn mime_for_pack_path(rel_path: &str) -> &'static str {
+    let lower = rel_path.to_lowercase();
+    if lower.ends_with(".png") {
+        "image/png"
+    } else if lower.ends_with(".webp") {
+        "image/webp"
+    } else if lower.ends_with(".gif") {
+        "image/gif"
+    } else if lower.ends_with(".webm") {
+        "video/webm"
+    } else if lower.ends_with(".mp4") || lower.ends_with(".m4v") {
+        "video/mp4"
+    } else if lower.ends_with(".svg") {
+        "image/svg+xml"
+    } else {
+        "image/jpeg"
+    }
+}
+
+fn percent_decode_segment(input: &str) -> std::result::Result<String, String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err("malformed percent encoding".into());
+            }
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).map_err(|_| "invalid utf8 escape")?;
+            let val = u8::from_str_radix(hex, 16).map_err(|_| "invalid hex escape")?;
+            out.push(val);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).map_err(|_| "non-utf8 asset path".into())
+}
+
+fn resolve_safe_pack_file(data_dir: &Path, pack_id: &str, rel_path: &str) -> std::result::Result<PathBuf, String> {
+    if pack_id.is_empty()
+        || rel_path.is_empty()
+        || pack_id.contains("..")
+        || pack_id.contains('/')
+        || pack_id.contains('\\')
+        || pack_id.contains(':')
+        || rel_path.contains("..")
+        || rel_path.starts_with('/')
+        || rel_path.starts_with('\\')
+        || rel_path.contains(':')
+        || pack_id.chars().any(|c| c.is_control())
+        || rel_path.chars().any(|c| c.is_control())
+    {
+        return Err("invalid asset path".into());
+    }
+    let root = packs_dir(data_dir).join(pack_id);
+    let target = root.join(rel_path);
+    let canon_root = std::fs::canonicalize(&root).map_err(err_str)?;
+    let canon_target = std::fs::canonicalize(&target).map_err(err_str)?;
+    if !canon_target.starts_with(&canon_root) || !canon_target.is_file() {
+        return Err("path escapes pack directory".into());
+    }
+    Ok(canon_target)
+}
+
+fn parse_byte_range(header: &str, total_len: u64) -> Option<(u64, u64)> {
+    if total_len == 0 {
+        return None;
+    }
+    let rest = header.trim().strip_prefix("bytes=")?;
+    let first = rest.split(',').next()?.trim();
+    let (start_s, end_s) = first.split_once('-')?;
+    if start_s.is_empty() {
+        let suffix: u64 = end_s.parse().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        let start = total_len.saturating_sub(suffix);
+        return Some((start, total_len - 1));
+    }
+    let start: u64 = start_s.parse().ok()?;
+    if start >= total_len {
+        return None;
+    }
+    let end = if end_s.is_empty() {
+        (start + 16 * 1024 * 1024 - 1).min(total_len - 1)
+    } else {
+        end_s.parse::<u64>().ok()?.min(total_len - 1)
+    };
+    if end < start {
+        return None;
+    }
+    Some((start, end))
+}
+
+fn serve_vetropack_request(
+    data_dir: &Path,
+    req: tauri::http::Request<Vec<u8>>,
+) -> tauri::http::Response<Vec<u8>> {
+    let err_resp = |status: u16, msg: &str| {
+        tauri::http::Response::builder()
+            .status(status)
+            .header("Content-Type", "text/plain; charset=utf-8")
+            .header("Access-Control-Allow-Origin", "*")
+            .body(msg.as_bytes().to_vec())
+            .unwrap_or_default()
+    };
+    let raw_path = req.uri().path().trim_start_matches('/');
+    let Some((raw_pack, raw_rel)) = raw_path.split_once('/') else {
+        return err_resp(400, "missing pack asset path");
+    };
+    let Ok(pack_id) = percent_decode_segment(raw_pack) else {
+        return err_resp(400, "invalid pack id encoding");
+    };
+    let Ok(rel_path) = percent_decode_segment(raw_rel) else {
+        return err_resp(400, "invalid asset path encoding");
+    };
+    let Ok(file_path) = resolve_safe_pack_file(data_dir, &pack_id, &rel_path) else {
+        return err_resp(404, "pack asset not found");
+    };
+    let Ok(mut file) = std::fs::File::open(&file_path) else {
+        return err_resp(404, "unable to open pack asset");
+    };
+    let Ok(meta) = file.metadata() else {
+        return err_resp(500, "unable to stat pack asset");
+    };
+    let total_len = meta.len();
+    let mtime_secs = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let etag = format!("\"{total_len:x}-{mtime_secs:x}\"");
+    let mime = mime_for_pack_path(&rel_path);
+
+    if req.headers().get("if-none-match").and_then(|v| v.to_str().ok()) == Some(etag.as_str()) {
+        return tauri::http::Response::builder()
+            .status(304)
+            .header("ETag", &etag)
+            .header("Cache-Control", "no-cache")
+            .header("Access-Control-Allow-Origin", "*")
+            .body(Vec::new())
+            .unwrap_or_default();
+    }
+
+    if let Some(range_hdr) = req.headers().get("range").and_then(|v| v.to_str().ok()) {
+        if let Some((start, end)) = parse_byte_range(range_hdr, total_len) {
+            let chunk_len = (end - start + 1) as usize;
+            let mut buf = vec![0u8; chunk_len];
+            if file.seek(SeekFrom::Start(start)).is_ok() && file.read_exact(&mut buf).is_ok() {
+                return tauri::http::Response::builder()
+                    .status(206)
+                    .header("Content-Type", mime)
+                    .header("Accept-Ranges", "bytes")
+                    .header("Content-Range", format!("bytes {start}-{end}/{total_len}"))
+                    .header("Content-Length", chunk_len.to_string())
+                    .header("ETag", &etag)
+                    .header("Cache-Control", "no-cache")
+                    .header("Access-Control-Allow-Origin", "*")
+                    .body(buf)
+                    .unwrap_or_default();
+            }
+        }
+        return tauri::http::Response::builder()
+            .status(416)
+            .header("Content-Range", format!("bytes */{total_len}"))
+            .header("Access-Control-Allow-Origin", "*")
+            .body(Vec::new())
+            .unwrap_or_default();
+    }
+
+    let mut full = Vec::with_capacity(total_len.min(64 * 1024 * 1024) as usize);
+    if file.read_to_end(&mut full).is_err() {
+        return err_resp(500, "unable to read pack asset");
+    }
+    tauri::http::Response::builder()
+        .status(200)
+        .header("Content-Type", mime)
+        .header("Accept-Ranges", "bytes")
+        .header("Content-Length", full.len().to_string())
+        .header("ETag", &etag)
+        .header("Cache-Control", "no-cache")
+        .header("Access-Control-Allow-Origin", "*")
+        .body(full)
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn read_pack_asset_data_url(state: State<'_, AppState>, pack_id: String, rel_path: String) -> std::result::Result<String, String> {
+    let canon_target = resolve_safe_pack_file(&state.data_dir, &pack_id, &rel_path)?;
+    let bytes = std::fs::read(&canon_target).map_err(err_str)?;
+    let mime = mime_for_pack_path(&rel_path);
+    Ok(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
+/// Safe open for http/https links or existing local files/directories (for Human Action Anchors).
+#[tauri::command]
+fn open_external_safe(target: String) -> std::result::Result<(), String> {
+    let t = target.trim();
+    if t.is_empty() || t.chars().any(|c| c == '\0' || c == '\r' || c == '\n') {
+        return Err("invalid target string".into());
+    }
+    let is_web = t.starts_with("https://") || t.starts_with("http://");
+    let is_local = !is_web && Path::new(t).exists();
+    if !is_web && !is_local {
+        return Err("only http/https URLs or existing local paths can be opened".into());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if is_web {
+            std::process::Command::new("rundll32")
+                .args(["url.dll,FileProtocolHandler", t])
+                .spawn()
+                .map_err(err_str)?;
+        } else {
+            std::process::Command::new("explorer")
+                .arg(t)
+                .spawn()
+                .map_err(err_str)?;
+        }
+    }
+    Ok(())
+}
+
+fn persist_pet_outer_position(pet_win: &tauri::WebviewWindow, store: &Arc<Mutex<Store>>) {
+    let Ok(pos) = pet_win.outer_position() else { return };
+    if pos.x < -10000 || pos.y < -10000 {
+        return;
+    }
+    if let Ok(mut s) = store.lock() {
+        if let Ok(mut cfg) = s.get_settings() {
+            if cfg.pet_x != pos.x || cfg.pet_y != pos.y {
+                cfg.pet_x = pos.x;
+                cfg.pet_y = pos.y;
+                let _ = s.update_settings(cfg);
+            }
+        }
+    }
+}
+
+fn position_pet_window(pet_win: &tauri::WebviewWindow, store: &Arc<Mutex<Store>>) {
+    let Ok(s) = store.lock() else { return };
+    let Ok(cfg) = s.get_settings() else { return };
+    let scale = pet_win.scale_factor().unwrap_or(1.0).max(0.5);
+    let (win_w, win_h) = pet_win
+        .outer_size()
+        .map(|sz| (sz.width as i32, sz.height as i32))
+        .unwrap_or(((360.0 * scale) as i32, (416.0 * scale) as i32));
+
+    // 1. Restore saved position verbatim whenever the companion sits on ANY connected monitor
+    if cfg.pet_x >= -8000 && cfg.pet_y >= -8000 && !(cfg.pet_x == -1 && cfg.pet_y == -1) {
+        let anchor_x = cfg.pet_x + win_w / 2;
+        let anchor_y = cfg.pet_y + win_h - (80.0 * scale) as i32;
+        let on_any_monitor = pet_win
+            .available_monitors()
+            .ok()
+            .map(|mons| {
+                mons.iter().any(|m| {
+                    let wa = m.work_area();
+                    anchor_x >= wa.position.x
+                        && anchor_x <= wa.position.x + wa.size.width as i32
+                        && anchor_y >= wa.position.y
+                        && anchor_y <= wa.position.y + wa.size.height as i32
+                })
+            })
+            .unwrap_or(true);
+        if on_any_monitor {
+            let _ = pet_win.set_position(PhysicalPosition::new(cfg.pet_x, cfg.pet_y));
+            return;
+        }
+    }
+
+    // 2. Default position: true bottom-right corner resting cleanly above the Windows taskbar
+    if let Ok(Some(mon)) = pet_win.primary_monitor() {
+        let wa = mon.work_area();
+        let x = (wa.position.x + wa.size.width as i32 - win_w + (12.0 * scale) as i32).max(wa.position.x);
+        let y = (wa.position.y + wa.size.height as i32 - win_h + (14.0 * scale) as i32).max(wa.position.y);
+        let _ = pet_win.set_position(PhysicalPosition::new(x, y));
+    }
+}
+
+/// Instantly switch from desktop pet window back to main workbench (zero transition delay).
+/// Persists the pet window's exact position before hiding so the next collapse restores it.
+#[tauri::command]
+fn expand_from_pet(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    item_id: Option<String>,
+) -> std::result::Result<(), String> {
+    if let Some(pet_win) = app.get_webview_window("pet") {
+        if pet_win.is_visible().unwrap_or(false) {
+            persist_pet_outer_position(&pet_win, &state.store);
+        }
+        let _ = pet_win.hide();
+        let _ = pet_win.emit("vetrobox://pet-visible", false);
+    }
+    let main_win = app
+        .get_webview_window("main")
+        .ok_or_else(|| "main window missing".to_string())?;
+    let _ = main_win.unminimize();
+    let _ = main_win.show();
+    let _ = main_win.set_focus();
+    let _ = main_win.emit("vetrobox://main-visible", true);
+    if let Some(iid) = item_id.filter(|s| !s.trim().is_empty()) {
+        let _ = main_win.emit("vetrobox://focus-item", iid);
+    }
+    Ok(())
+}
+
+/// Instantly switch from main workbench to desktop pet window (zero transition delay).
+#[tauri::command]
+fn collapse_to_pet(app: AppHandle, state: State<'_, AppState>) -> std::result::Result<(), String> {
+    let pet_win = app
+        .get_webview_window("pet")
+        .ok_or_else(|| "pet window missing".to_string())?;
+    let _ = pet_win.set_shadow(false);
+    position_pet_window(&pet_win, &state.store);
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.emit("vetrobox://main-visible", false);
+        let _ = main_win.hide();
+    }
+    let _ = pet_win.show();
+    let _ = pet_win.emit("vetrobox://pet-visible", true);
+    Ok(())
+}
+
+#[tauri::command]
+fn save_pet_position(app: AppHandle, state: State<'_, AppState>) -> std::result::Result<(), String> {
+    if let Some(pet_win) = app.get_webview_window("pet") {
+        persist_pet_outer_position(&pet_win, &state.store);
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PetCursorLocal {
+    pub inside: bool,
+    pub x: f64,
+    pub y: f64,
+}
+
+#[tauri::command]
+fn set_pet_passthrough(app: AppHandle, ignore: bool) -> std::result::Result<(), String> {
+    if let Some(pet_win) = app.get_webview_window("pet") {
+        pet_win.set_ignore_cursor_events(ignore).map_err(err_str)?;
+    }
+    Ok(())
+}
+
+/// Returns cursor coordinates in logical CSS pixels relative to the pet window's top-left corner,
+/// working even while `set_ignore_cursor_events(true)` is active so per-pixel alpha hit-testing
+/// never deadlocks on Windows `WS_EX_TRANSPARENT`.
+#[tauri::command]
+fn get_pet_cursor_local(app: AppHandle) -> std::result::Result<PetCursorLocal, String> {
+    let Some(pet_win) = app.get_webview_window("pet") else {
+        return Ok(PetCursorLocal { inside: false, x: -1.0, y: -1.0 });
+    };
+    if !pet_win.is_visible().unwrap_or(false) {
+        return Ok(PetCursorLocal { inside: false, x: -1.0, y: -1.0 });
+    }
+    let cursor = app.cursor_position().map_err(err_str)?;
+    let pos = pet_win.inner_position().map_err(err_str)?;
+    let size = pet_win.inner_size().map_err(err_str)?;
+    let scale = pet_win.scale_factor().unwrap_or(1.0).max(0.5);
+    let lx = (cursor.x - pos.x as f64) / scale;
+    let ly = (cursor.y - pos.y as f64) / scale;
+    let lw = size.width as f64 / scale;
+    let lh = size.height as f64 / scale;
+    let inside = lx >= 0.0 && ly >= 0.0 && lx < lw && ly < lh;
+    Ok(PetCursorLocal { inside, x: lx, y: ly })
+}
+
+fn spawn_ipc_server(app: AppHandle, data_dir: PathBuf) {
+    let token = uuid::Uuid::now_v7().to_string();
+    let Ok(listener) = TcpListener::bind("127.0.0.1:0") else {
+        return;
+    };
+    let Ok(addr) = listener.local_addr() else {
+        return;
+    };
+    let ep = IpcEndpoint {
+        port: addr.port(),
+        token: token.clone(),
+        pid: std::process::id(),
+    };
+    let _ = write_ipc_endpoint(&data_dir, &ep);
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            if reader.read_line(&mut line).is_ok() {
+                if let Ok(ev) = serde_json::from_str::<IpcEvent>(line.trim()) {
+                    if ev.token != token {
+                        continue;
+                    }
+                    match ev.event.as_str() {
+                        "db_changed" => emit_db_changed(&app, &ev.actor, ev.message.clone(), ev.item_id.clone()),
+                        "notify" => {
+                            let _ = app.emit("vetrobox://pet-bubble", serde_json::json!({
+                                "actor": ev.actor,
+                                "message": ev.message.unwrap_or_default(),
+                            }));
+                        }
+                        "show_main" => {
+                            if let Some(st) = app.try_state::<AppState>() {
+                                let _ = expand_from_pet(app.clone(), st, None);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    });
+}
+
+fn spawn_reminder_scheduler(app: AppHandle, store: Arc<Mutex<Store>>) {
+    std::thread::spawn(move || {
+        let mut last_logical_day = String::new();
+        loop {
+            std::thread::sleep(Duration::from_secs(15));
+            let now = now_ms();
+            let mut pending_alerts: Vec<ReminderPayload> = Vec::new();
+            let mut rolled = false;
+            if let Ok(mut s) = store.lock() {
+                if let Ok(cfg) = s.get_settings() {
+                    let today = logical_date_for_ms(now, cfg.rollover_hour, cfg.rollover_minute);
+                    if today != last_logical_day {
+                        if let Ok(r) = s.run_rollover(now) {
+                            last_logical_day = r.logical_today;
+                            if r.spawned_count > 0 || r.newly_unsettled_count > 0 || r.newly_overdue_count > 0 {
+                                rolled = true;
+                            }
+                        }
+                    }
+                    if let Ok(items) = s.list_items(false) {
+                        for it in items {
+                            if it.reminder_tier == ReminderTier::None
+                                || matches!(it.status, ItemStatus::Completed | ItemStatus::Skipped | ItemStatus::Archived)
+                            {
+                                continue;
+                            }
+                            let target = it.start_at.or(it.due_at);
+                            if let Some(t) = target {
+                                let lead_ms = it.remind_before_min * 60_000;
+                                let diff = t - now;
+                                if lead_ms > 0 && diff <= lead_ms && diff > lead_ms - 60_000 {
+                                    let k = format!("lead:{}:{}", it.id, t);
+                                    if s.mark_reminder_dispatched(&k).unwrap_or(false) {
+                                        pending_alerts.push(ReminderPayload {
+                                            item_id: it.id.clone(),
+                                            title: it.title.clone(),
+                                            subtitle: format!("{} 分钟后开始/截止", it.remind_before_min),
+                                            tier: ReminderTier::Bubble,
+                                            agent: it.source.agent.clone(),
+                                            due_or_start: Some(t),
+                                            has_detail: it.has_detail,
+                                            is_overdue: false,
+                                        });
+                                    }
+                                }
+                                if diff <= 0 && diff > -60_000 {
+                                    let k = format!("due:{}:{}", it.id, t);
+                                    if s.mark_reminder_dispatched(&k).unwrap_or(false) {
+                                        pending_alerts.push(ReminderPayload {
+                                            item_id: it.id.clone(),
+                                            title: it.title.clone(),
+                                            subtitle: "已到预定时间".to_string(),
+                                            tier: it.reminder_tier,
+                                            agent: it.source.agent.clone(),
+                                            due_or_start: Some(t),
+                                            has_detail: it.has_detail,
+                                            is_overdue: false,
+                                        });
+                                    }
+                                }
+                            }
+                            if let Some(due) = it.due_at {
+                                let past_ms = now - due;
+                                if past_ms >= 60_000 && past_ms < 24 * 3_600_000 {
+                                    let k = format!("overdue:{}:{}", it.id, due);
+                                    if s.mark_reminder_dispatched(&k).unwrap_or(false) {
+                                        pending_alerts.push(ReminderPayload {
+                                            item_id: it.id.clone(),
+                                            title: it.title.clone(),
+                                            subtitle: "任务已逾期，等你处理".to_string(),
+                                            tier: ReminderTier::Bubble,
+                                            agent: it.source.agent.clone(),
+                                            due_or_start: Some(due),
+                                            has_detail: it.has_detail,
+                                            is_overdue: true,
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if rolled {
+                emit_db_changed(&app, "system", Some("已刷新今日习惯".into()), None);
+            }
+            for alert in pending_alerts {
+                let _ = app.emit("vetrobox://reminder", &alert);
+            }
+        }
+    });
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let data_dir = default_data_dir();
+    let store = Store::open_dir(&data_dir).expect("failed to open VetroBox SQLite WAL database");
+    let start_min_flag = std::env::args().any(|a| a == "--minimized");
+    let start_min_cfg = store
+        .get_settings()
+        .map(|c| c.start_minimized_to_pet)
+        .unwrap_or(false);
+    let shared_store = Arc::new(Mutex::new(store));
+    let cleanup_dir = data_dir.clone();
+
+    let proto_data_dir = data_dir.clone();
+
+    tauri::Builder::default()
+        .register_asynchronous_uri_scheme_protocol("vetropack", move |_ctx, req, responder| {
+            let dir = proto_data_dir.clone();
+            std::thread::spawn(move || {
+                responder.respond(serve_vetropack_request(&dir, req));
+            });
+        })
+        .manage(AppState {
+            store: shared_store.clone(),
+            data_dir: data_dir.clone(),
+        })
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            // Tray icon menu
+            let show_i = MenuItem::with_id(app, "show", "打开 VetroBox", true, None::<&str>)?;
+            let pet_i = MenuItem::with_id(app, "pet", "收起为桌宠", true, None::<&str>)?;
+            let quit_i = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_i, &pet_i, &quit_i])?;
+            let tray_icon = tauri::include_image!("icons/128x128.png");
+            let tray_builder = TrayIconBuilder::new()
+                .menu(&menu)
+                .tooltip("VetroBox")
+                .icon(tray_icon);
+            let _tray = tray_builder
+                .on_menu_event(|app, ev| match ev.id.as_ref() {
+                    "show" => {
+                        if let Some(st) = app.try_state::<AppState>() {
+                            let _ = expand_from_pet(app.clone(), st, None);
+                        }
+                    }
+                    "pet" => {
+                        if let Some(st) = app.try_state::<AppState>() {
+                            let _ = collapse_to_pet(app.clone(), st);
+                        }
+                    }
+                    "quit" => {
+                        if let Some(st) = app.try_state::<AppState>() {
+                            remove_ipc_endpoint(&st.data_dir);
+                        }
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, ev| {
+                    if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = ev {
+                        if let Some(st) = tray.app_handle().try_state::<AppState>() {
+                            let _ = expand_from_pet(tray.app_handle().clone(), st, None);
+                        }
+                    }
+                })
+                .build(app)?;
+
+            spawn_ipc_server(handle.clone(), data_dir.clone());
+            spawn_reminder_scheduler(handle.clone(), shared_store.clone());
+
+            if let Some(mw) = app.get_webview_window("main") {
+                let _ = mw.set_icon(tauri::include_image!("icons/128x128@2x.png"));
+            }
+            if let Some(pw) = app.get_webview_window("pet") {
+                let _ = pw.set_shadow(false);
+            }
+
+            if start_min_flag || start_min_cfg {
+                if let Some(mw) = app.get_webview_window("main") {
+                    let _ = mw.hide();
+                    let _ = mw.emit("vetrobox://main-visible", false);
+                }
+                if let Some(pw) = app.get_webview_window("pet") {
+                    position_pet_window(&pw, &shared_store);
+                    let _ = pw.show();
+                    let _ = pw.emit("vetrobox://pet-visible", true);
+                }
+            } else if let Some(pw) = app.get_webview_window("pet") {
+                let _ = pw.emit("vetrobox://pet-visible", false);
+            }
+            Ok(())
+        })
+        .on_window_event(move |win, ev| {
+            if win.label() == "main" {
+                if let tauri::WindowEvent::Destroyed = ev {
+                    remove_ipc_endpoint(&cleanup_dir);
+                }
+            } else if win.label() == "pet" {
+                if let tauri::WindowEvent::Moved(pos) = ev {
+                    if win.is_visible().unwrap_or(false) && pos.x >= -10000 && pos.y >= -10000 {
+                        if let Some(st) = win.app_handle().try_state::<AppState>() {
+                            if let Ok(mut s) = st.store.lock() {
+                                if let Ok(mut cfg) = s.get_settings() {
+                                    if cfg.pet_x != pos.x || cfg.pet_y != pos.y {
+                                        cfg.pet_x = pos.x;
+                                        cfg.pet_y = pos.y;
+                                        let _ = s.update_settings(cfg);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_bootstrap,
+            create_item,
+            update_item,
+            complete_item,
+            skip_item,
+            defer_item,
+            delete_item,
+            settle_daily,
+            start_focus,
+            stop_focus,
+            get_analytics,
+            undo_action,
+            update_settings,
+            export_ics_text,
+            import_ics_text,
+            get_skill_md,
+            get_ai_integration_status,
+            install_ai_integration,
+            uninstall_ai_skill,
+            fetch_pack_registry,
+            install_pack_from_url,
+            install_pack_from_zip,
+            remove_local_pack,
+            seed_demo_data,
+            clear_demo_data,
+            get_wallpaper,
+            list_local_packs,
+            read_pack_asset_data_url,
+            open_external_safe,
+            expand_from_pet,
+            collapse_to_pet,
+            save_pet_position,
+            set_pet_passthrough,
+            get_pet_cursor_local,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running VetroBox");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pack_path_traversal_and_byte_ranges_are_safe() {
+        let tmp = std::env::temp_dir().join(format!("vb-pack-test-{}", uuid::Uuid::now_v7()));
+        let pack_dir = tmp.join("packs").join("demo");
+        std::fs::create_dir_all(&pack_dir).unwrap();
+        let file = pack_dir.join("bg.mp4");
+        std::fs::write(&file, b"0123456789").unwrap();
+
+        assert!(resolve_safe_pack_file(&tmp, "demo", "bg.mp4").is_ok());
+        assert!(resolve_safe_pack_file(&tmp, "..", "bg.mp4").is_err());
+        assert!(resolve_safe_pack_file(&tmp, "demo/sub", "bg.mp4").is_err());
+        assert!(resolve_safe_pack_file(&tmp, "demo", "../demo/bg.mp4").is_err());
+        assert!(resolve_safe_pack_file(&tmp, "demo", "/etc/passwd").is_err());
+        assert!(resolve_safe_pack_file(&tmp, "demo", "C:\\Windows\\win.ini").is_err());
+        assert_eq!(mime_for_pack_path("loop.mp4"), "video/mp4");
+        assert_eq!(mime_for_pack_path("pet.webm"), "video/webm");
+        assert_eq!(parse_byte_range("bytes=0-3", 10), Some((0, 3)));
+        assert_eq!(parse_byte_range("bytes=-4", 10), Some((6, 9)));
+        assert_eq!(parse_byte_range("bytes=10-12", 10), None);
+        assert_eq!(parse_byte_range("bytes=5-2", 10), None);
+        assert_eq!(percent_decode_segment("bg%20v4.mp4").unwrap(), "bg v4.mp4");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

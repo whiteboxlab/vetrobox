@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: swatinem/rust-cache@v2
+
+      - name: Install dependencies & build frontend
+        shell: pwsh
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Verify MIT repo contains zero third-party packs
+        shell: pwsh
+        run: |
+          if (Test-Path "public/local-packs") { throw "Found unexpected public/local-packs in MIT repo!" }
+          if (Test-Path "dist/local-packs") { throw "Found unexpected dist/local-packs in build output!" }
+
+      - name: Run Rust workspace tests
+        shell: pwsh
+        run: cargo test --workspace
