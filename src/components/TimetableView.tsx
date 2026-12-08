@@ -1,11 +1,13 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import {
+  Check,
   ChevronLeft,
   ChevronRight,
   FileText,
   Play,
+  Plus,
 } from "lucide-react";
-import type { Item } from "../lib/types";
+import type { ActionPlaybook, Item } from "../lib/types";
 import {
   formatHM,
   getAgentStyle,
@@ -19,6 +21,8 @@ interface TimetableViewProps {
   selectedId: string | null;
   activeFocusItemId?: string | null;
   onSelectItem: (id: string) => void;
+  onCompleteItem: (id: string) => void;
+  onUpdatePlaybook: (id: string, pb: ActionPlaybook) => void;
   onScheduleDrop: (itemId: string, startMs: number, endMs: number | null) => void;
   onResizeItem: (itemId: string, newEndMs: number) => void;
   onCreateAtSlot: (startMs: number, endMs: number) => void;
@@ -27,10 +31,6 @@ interface TimetableViewProps {
 
 type ScheduleMode = "day" | "three_day" | "week";
 
-const START_HOUR = 7;
-const END_HOUR = 23;
-const TOTAL_HOURS = END_HOUR - START_HOUR;
-const ROW_H = 56;
 const WD_NAMES = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 
 function startOfDay(base: Date): Date {
@@ -53,76 +53,40 @@ function sameDay(a: Date, b: Date): boolean {
   );
 }
 
-interface PositionedBlock {
-  item: Item;
-  startMin: number;
-  endMin: number;
-  effEndMs: number;
-  col: number;
-  totalCols: number;
+function formatDurationBadge(startMs: number, endMs: number | null, plannedMin?: number | null): string {
+  const mins =
+    endMs != null
+      ? Math.max(15, Math.round((endMs - startMs) / 60_000))
+      : plannedMin && plannedMin > 0
+        ? plannedMin
+        : 60;
+  if (mins >= 60 && mins % 60 === 0) return `${mins / 60}h`;
+  if (mins > 60) {
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    return `${h}h${m}m`;
+  }
+  return `${mins}m`;
 }
 
-/**
- * Clean side-by-side column packing for overlapping events on the same day.
- */
-function layoutDayBlocks(
-  dayItems: Item[],
-  resizing: { id: string; previewEndMs: number } | null,
-): PositionedBlock[] {
-  const raw = dayItems
-    .map((item) => {
-      const stDate = new Date(item.start_at!);
-      const startMin = (stDate.getHours() - START_HOUR) * 60 + stDate.getMinutes();
-      const effEndMs =
-        resizing?.id === item.id
-          ? resizing.previewEndMs
-          : item.end_at ?? item.start_at! + (item.planned_min ?? 90) * 60_000;
-      const durMin = Math.max(30, Math.round((effEndMs - item.start_at!) / 60_000));
-      return {
-        item,
-        startMin: Math.max(0, startMin),
-        endMin: Math.min(TOTAL_HOURS * 60, Math.max(0, startMin) + durMin),
-        effEndMs,
-        col: 0,
-        totalCols: 1,
-      };
-    })
-    .sort((a, b) => a.startMin - b.startMin || b.endMin - a.endMin);
-
-  let i = 0;
-  while (i < raw.length) {
-    const cluster: PositionedBlock[] = [raw[i]];
-    let clusterEnd = raw[i].endMin;
-    let j = i + 1;
-    while (j < raw.length && raw[j].startMin < clusterEnd) {
-      cluster.push(raw[j]);
-      clusterEnd = Math.max(clusterEnd, raw[j].endMin);
-      j++;
-    }
-    const colEnds: number[] = [];
-    for (const blk of cluster) {
-      let placed = -1;
-      for (let c = 0; c < colEnds.length; c++) {
-        if (colEnds[c] <= blk.startMin) {
-          placed = c;
-          colEnds[c] = blk.endMin;
-          break;
-        }
-      }
-      if (placed === -1) {
-        placed = colEnds.length;
-        colEnds.push(blk.endMin);
-      }
-      blk.col = placed;
-    }
-    const totalCols = Math.max(1, colEnds.length);
-    for (const blk of cluster) {
-      blk.totalCols = totalCols;
-    }
-    i = j;
+function formatGapLabel(gapMin: number): string {
+  if (gapMin >= 60) {
+    const h = Math.floor(gapMin / 60);
+    const m = gapMin % 60;
+    return m >= 15 ? `空闲 ${h}h ${m}m` : `空闲 ${h}h`;
   }
+  return `空闲 ${gapMin}m`;
+}
 
-  return raw;
+function nextDropTimestamp(day: Date, now: Date): number {
+  if (sameDay(day, now)) {
+    const mins = now.getHours() * 60 + now.getMinutes();
+    const rounded = Math.ceil((mins + 15) / 30) * 30;
+    const clamped = Math.min(22 * 60, Math.max(8 * 60, rounded));
+    const d = new Date(day.getFullYear(), day.getMonth(), day.getDate(), Math.floor(clamped / 60), clamped % 60);
+    return d.getTime();
+  }
+  return new Date(day.getFullYear(), day.getMonth(), day.getDate(), 9, 30).getTime();
 }
 
 export const TimetableView = memo(function TimetableView({
@@ -130,85 +94,47 @@ export const TimetableView = memo(function TimetableView({
   selectedId,
   activeFocusItemId,
   onSelectItem,
+  onCompleteItem,
+  onUpdatePlaybook,
   onScheduleDrop,
-  onResizeItem,
   onCreateAtSlot,
   onStartFocus,
 }: TimetableViewProps) {
-  const [mode, setMode] = useState<ScheduleMode>("three_day");
+  const [mode, setMode] = useState<ScheduleMode>("day");
   const [anchorDate, setAnchorDate] = useState<Date>(() => startOfDay(new Date()));
   const [nowTick, setNowTick] = useState<Date>(() => new Date());
-  const [dropHint, setDropHint] = useState<{ dayIdx: number; topPx: number; label: string } | null>(
-    null,
-  );
-  const [resizing, setResizing] = useState<{
-    id: string;
-    startMs: number;
-    origEndMs: number;
-    startY: number;
-    previewEndMs: number;
-  } | null>(null);
-  const scrollRef = useRef<HTMLDivElement>(null);
+  const [dragDayIdx, setDragDayIdx] = useState<number | null>(null);
 
   useEffect(() => {
     const t = window.setInterval(() => setNowTick(new Date()), 60_000);
     return () => window.clearInterval(t);
   }, []);
 
-  useEffect(() => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = Math.max(0, (8 - START_HOUR) * ROW_H - 12);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!resizing) return;
-    const onMove = (e: PointerEvent) => {
-      const dy = e.clientY - resizing.startY;
-      const deltaMin = Math.round(((dy / ROW_H) * 60) / 15) * 15;
-      const nextEnd = Math.max(
-        resizing.startMs + 15 * 60_000,
-        resizing.origEndMs + deltaMin * 60_000,
-      );
-      setResizing((prev) => (prev ? { ...prev, previewEndMs: nextEnd } : null));
-    };
-    const onUp = () => {
-      if (resizing.previewEndMs !== resizing.origEndMs) {
-        onResizeItem(resizing.id, resizing.previewEndMs);
+  const days = useMemo(() => {
+    const out: Date[] = [];
+    if (mode === "day") {
+      out.push(anchorDate);
+    } else if (mode === "three_day") {
+      for (let i = 0; i < 3; i++) {
+        const d = new Date(anchorDate);
+        d.setDate(d.getDate() + i);
+        out.push(d);
       }
-      setResizing(null);
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    return () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-    };
-  }, [resizing, onResizeItem]);
-
-  const columns = useMemo(() => {
-    const base = startOfDay(anchorDate);
-    if (mode === "day") return [base];
-    if (mode === "three_day") {
-      return Array.from({ length: 3 }, (_, i) => {
-        const d = new Date(base.getTime());
-        d.setDate(base.getDate() + i);
-        return d;
-      });
+    } else {
+      const mon = startOfWeekMon(anchorDate);
+      for (let i = 0; i < 7; i++) {
+        const d = new Date(mon);
+        d.setDate(d.getDate() + i);
+        out.push(d);
+      }
     }
-    const mon = startOfWeekMon(base);
-    return Array.from({ length: 7 }, (_, i) => {
-      const d = new Date(mon.getTime());
-      d.setDate(mon.getDate() + i);
-      return d;
-    });
+    return out;
   }, [mode, anchorDate]);
 
   const scheduledItems = useMemo(
     () =>
       items.filter(
         (i) =>
-          !i.is_daily &&
           (i.time_kind === "fixed" || i.time_kind === "open_day") &&
           i.start_at != null &&
           i.status !== "archived",
@@ -216,360 +142,619 @@ export const TimetableView = memo(function TimetableView({
     [items],
   );
 
-  const shiftAnchor = (dir: -1 | 1) => {
-    const step = mode === "week" ? 7 : mode === "three_day" ? 3 : 1;
-    const next = startOfDay(anchorDate);
-    next.setDate(next.getDate() + dir * step);
+  const dayGroups = useMemo(() => {
+    return days.map((day) => {
+      const list = scheduledItems
+        .filter((i) => sameDay(new Date(i.start_at!), day))
+        .sort((a, b) => (a.start_at ?? 0) - (b.start_at ?? 0));
+      const done = list.filter((i) => i.status === "completed");
+      const active = list.filter((i) => i.status !== "completed");
+      return { day, all: list, done, active };
+    });
+  }, [days, scheduledItems]);
+
+  const shiftAnchor = (delta: number) => {
+    const next = new Date(anchorDate);
+    const step = mode === "day" ? 1 : mode === "three_day" ? 3 : 7;
+    next.setDate(next.getDate() + delta * step);
     setAnchorDate(next);
   };
 
-  const monthHeading = `${columns[0].getFullYear()}年 ${columns[0].getMonth() + 1}月`;
-  const rangeSub =
-    columns.length === 1
-      ? `${columns[0].getMonth() + 1}月${columns[0].getDate()}日 · ${WD_NAMES[columns[0].getDay() === 0 ? 6 : columns[0].getDay() - 1]}`
-      : `${columns[0].getMonth() + 1}/${columns[0].getDate()} – ${columns[columns.length - 1].getMonth() + 1}/${columns[columns.length - 1].getDate()}`;
-
-  const nowMinutes = (nowTick.getHours() - START_HOUR) * 60 + nowTick.getMinutes();
-  const nowTopPx = (nowMinutes / 60) * ROW_H;
-  const showNowLine = nowMinutes >= 0 && nowMinutes <= TOTAL_HOURS * 60;
-  const hasTodayCol = columns.some((c) => sameDay(c, nowTick));
-
-  const snapFromY = (colDate: Date, clientY: number, colEl: HTMLElement) => {
-    const rect = colEl.getBoundingClientRect();
-    const relY = Math.max(0, Math.min(TOTAL_HOURS * ROW_H - 15, clientY - rect.top));
-    const totalMin = Math.round(((relY / ROW_H) * 60) / 15) * 15;
-    const h = START_HOUR + Math.floor(totalMin / 60);
-    const m = totalMin % 60;
-    const d = new Date(colDate.getFullYear(), colDate.getMonth(), colDate.getDate(), h, m, 0, 0);
-    return {
-      ms: d.getTime(),
-      topPx: (totalMin / 60) * ROW_H,
-      label: `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`,
-    };
+  const isLiveItem = (it: Item, nowMs: number): boolean => {
+    if (it.status === "completed") return false;
+    if (activeFocusItemId === it.id || it.status === "in_progress") return true;
+    if (it.start_at == null) return false;
+    const isOpen = it.time_kind === "open_day";
+    if (nowMs < it.start_at) return false;
+    if (isOpen) return sameDay(new Date(it.start_at), nowTick);
+    const endMs = it.end_at ?? it.start_at + (it.planned_min ?? 60) * 60_000;
+    return nowMs < endMs;
   };
+
+  const handleToggleStep = (it: Item, stepId: string) => {
+    if (!it.playbook) return;
+    const nextSteps = it.playbook.steps.map((s) =>
+      s.id === stepId ? { ...s, done: !s.done } : s,
+    );
+    onUpdatePlaybook(it.id, { ...it.playbook, steps: nextSteps });
+  };
+
+  const handleDropOnDay = (day: Date, e: React.DragEvent) => {
+    e.preventDefault();
+    setDragDayIdx(null);
+    const id = e.dataTransfer.getData("text/vetrobox-item");
+    if (!id) return;
+    const dragged = items.find((x) => x.id === id);
+    const targetStart = nextDropTimestamp(day, nowTick);
+    const durMs =
+      dragged?.start_at != null && dragged?.end_at != null
+        ? Math.max(30 * 60_000, dragged.end_at - dragged.start_at)
+        : (dragged?.planned_min ?? 60) * 60_000;
+    const nextEnd = dragged?.time_kind === "open_day" ? null : targetStart + durMs;
+    onScheduleDrop(id, targetStart, nextEnd);
+  };
+
+  const handleQuickCreateForDay = (day: Date) => {
+    const st = nextDropTimestamp(day, nowTick);
+    onCreateAtSlot(st, st + 60 * 60_000);
+  };
+
+  const firstDay = days[0];
+  const lastDay = days[days.length - 1];
+  const wdFirst = WD_NAMES[(firstDay.getDay() + 6) % 7];
+  const headerTitle =
+    mode === "day"
+      ? `${firstDay.getMonth() + 1}月${firstDay.getDate()}日 · ${wdFirst}`
+      : `${firstDay.getFullYear()}年 ${firstDay.getMonth() + 1}月`;
+  const headerSub =
+    mode === "day"
+      ? sameDay(firstDay, nowTick)
+        ? "今日叙事流"
+        : `${firstDay.getFullYear()}年`
+      : `${firstDay.getMonth() + 1}/${firstDay.getDate()} – ${lastDay.getMonth() + 1}/${lastDay.getDate()}`;
+
+  const nowMs = nowTick.getTime();
+  const isDayFocus = mode === "day";
 
   return (
     <section
       data-glass-region="timetable"
-      className="lg-panel lg-sheen flex-1 min-w-0 min-h-0 rounded-[22px] flex flex-col overflow-hidden"
+      className={`lg-panel lg-sheen min-w-0 min-h-0 rounded-[22px] flex flex-col overflow-hidden ${
+        isDayFocus ? "w-[508px] max-w-full flex-none" : "flex-1"
+      }`}
     >
-      {/* Calm Single-Row Control Header */}
-      <div className="relative z-10 shrink-0 px-4 py-2.5 border-b border-[var(--hairline)] flex items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
-          <h1 className="text-[15.5px] font-semibold tracking-[-0.01em] text-[var(--text-primary)] m-0 whitespace-nowrap">
-            {monthHeading}
-          </h1>
-          <span className="tabular text-[12px] text-[var(--text-muted)] whitespace-nowrap">
-            {rangeSub}
+      {/* Header Bar */}
+      <div className="relative z-10 px-4 py-3 border-b border-[var(--hairline)] flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <h2 className="text-[15px] font-bold tracking-tight text-[var(--text-primary)] m-0 whitespace-nowrap">
+            {headerTitle}
+          </h2>
+          <span className="text-[11.5px] text-[var(--text-muted)] tabular whitespace-nowrap hidden sm:inline">
+            {headerSub}
           </span>
-          <div className="inline-flex items-center gap-0.5 rounded-lg p-0.5 bg-[var(--glass-surface-soft)] border border-[var(--hairline)]">
-            <Tooltip label="上一周期" side="bottom">
-              <button
-                type="button"
-                aria-label="上一周期"
-                onClick={() => shiftAnchor(-1)}
-                className="w-6.5 h-6.5 rounded-md flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer"
-              >
-                <ChevronLeft className="w-3.5 h-3.5" />
-              </button>
-            </Tooltip>
-            <Tooltip label="回到今天" side="bottom">
-              <button
-                type="button"
-                onClick={() => setAnchorDate(startOfDay(new Date()))}
-                className="h-6.5 px-2.5 rounded-md text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer whitespace-nowrap"
-              >
-                今天
-              </button>
-            </Tooltip>
-            <Tooltip label="下一周期" side="bottom">
-              <button
-                type="button"
-                aria-label="下一周期"
-                onClick={() => shiftAnchor(1)}
-                className="w-6.5 h-6.5 rounded-md flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer"
-              >
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-            </Tooltip>
+          <div className="inline-flex items-center rounded-full bg-[var(--glass-surface-soft)] border border-[var(--hairline)] p-0.5 ml-0.5">
+            <button
+              type="button"
+              aria-label="上一周期"
+              onClick={() => shiftAnchor(-1)}
+              className="w-6 h-6 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setAnchorDate(startOfDay(new Date()))}
+              className="px-2 h-6 rounded-full text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer whitespace-nowrap"
+            >
+              今天
+            </button>
+            <button
+              type="button"
+              aria-label="下一周期"
+              onClick={() => shiftAnchor(1)}
+              className="w-6 h-6 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer"
+            >
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
           </div>
         </div>
 
-        {/* Clean 3-mode view switch: 今日 / 3日 (default) / 周 */}
-        <div className="inline-flex rounded-lg p-0.5 bg-[var(--glass-surface-soft)] border border-[var(--hairline)] shrink-0">
-          {(
-            [
-              { k: "day", label: "今日", tip: "单日视图" },
-              { k: "three_day", label: "3日", tip: "三日视图" },
-              { k: "week", label: "周", tip: "周视图" },
-            ] as const
-          ).map((m) => (
-            <Tooltip key={m.k} label={m.tip} side="bottom">
+        <div className="flex items-center gap-1.5 shrink-0">
+          <div className="inline-flex items-center p-0.5 rounded-full bg-[var(--glass-surface-soft)] border border-[var(--hairline)]">
+            {(
+              [
+                { k: "day", label: "今日" },
+                { k: "three_day", label: "3日" },
+                { k: "week", label: "周" },
+              ] as const
+            ).map((opt) => (
               <button
+                key={opt.k}
                 type="button"
-                onClick={() => setMode(m.k)}
-                className={`h-6.5 px-2.5 rounded-md text-[11.5px] font-medium cursor-pointer transition-colors whitespace-nowrap ${
-                  mode === m.k
+                onClick={() => setMode(opt.k)}
+                className={`h-6 px-2.5 rounded-full text-[11.5px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  mode === opt.k
                     ? "bg-[var(--glass-active-pill)] text-[var(--text-primary)]"
                     : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 }`}
               >
-                {m.label}
+                {opt.label}
               </button>
-            </Tooltip>
-          ))}
-        </div>
-      </div>
+            ))}
+          </div>
 
-      {/* Column Day Headers — flows cleanly directly into the hourly canvas! */}
-      <div className="relative z-10 shrink-0 flex border-b border-[var(--hairline)] pr-[5px]">
-        <div className="w-14 shrink-0" />
-        <div
-          className="flex-1 grid min-w-0"
-          style={{ gridTemplateColumns: `repeat(${columns.length}, minmax(0, 1fr))` }}
-        >
-          {columns.map((d) => {
-            const isToday = sameDay(d, nowTick);
-            const wd = WD_NAMES[d.getDay() === 0 ? 6 : d.getDay() - 1];
-            return (
-              <div
-                key={d.toISOString()}
-                className="py-2 px-3 flex items-center gap-2 border-l first:border-l-0 border-[var(--grid-col-line)]"
-              >
-                <span
-                  className={`text-[11.5px] font-medium ${
-                    isToday ? "text-[var(--text-primary)]" : "text-[var(--text-muted)]"
-                  }`}
-                >
-                  {wd}
-                </span>
-                <span
-                  className={`tabular text-[12.5px] font-semibold w-6 h-6 rounded-full inline-flex items-center justify-center ${
-                    isToday
-                      ? "bg-[var(--accent)] text-[var(--text-on-accent)]"
-                      : "text-[var(--text-secondary)]"
-                  }`}
-                >
-                  {d.getDate()}
-                </span>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Scrollable Hourly Canvas */}
-      <div
-        ref={scrollRef}
-        className="relative z-10 flex-1 min-h-0 overflow-y-auto glass-scroll flex"
-      >
-        {/* Time Gutter */}
-        <div
-          className="w-14 shrink-0 relative select-none"
-          style={{ height: TOTAL_HOURS * ROW_H }}
-        >
-          {Array.from({ length: TOTAL_HOURS }, (_, idx) => {
-            const h = START_HOUR + idx;
-            const labelTop = idx * ROW_H + (idx === 0 ? 10 : 0);
-            // Hide integer hour tick when current-time indicator overlaps within ±16px (zero text-on-text collision!)
-            const collidesWithNow =
-              hasTodayCol && showNowLine && Math.abs(labelTop - nowTopPx) < 16;
-            if (collidesWithNow) return null;
-            return (
-              <div
-                key={h}
-                className="tabular absolute right-2.5 -translate-y-1/2 text-[11px] font-mono text-[var(--text-secondary)]"
-                style={{ top: labelTop }}
-              >
-                {String(h).padStart(2, "0")}:00
-              </div>
-            );
-          })}
-
-          {hasTodayCol && showNowLine && (
-            <div
-              className="tabular absolute right-2.5 -translate-y-1/2 text-[11px] font-mono font-semibold tracking-tight z-20 pointer-events-none"
-              style={{ top: nowTopPx, color: "var(--now-line)" }}
+          <Tooltip label="添加时段日程" side="bottom">
+            <button
+              type="button"
+              aria-label="添加时段日程"
+              onClick={() => handleQuickCreateForDay(firstDay)}
+              className="w-7 h-7 rounded-full bg-[var(--glass-surface-soft)] border border-[var(--hairline)] hover:bg-[var(--glass-surface-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center cursor-pointer transition-colors"
             >
-              {formatHM(nowTick.getTime())}
-            </div>
-          )}
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+          </Tooltip>
         </div>
+      </div>
 
-        {/* Day Columns */}
-        <div
-          className="flex-1 grid min-w-0 relative"
-          style={{
-            height: TOTAL_HOURS * ROW_H,
-            gridTemplateColumns: `repeat(${columns.length}, minmax(0, 1fr))`,
-          }}
-        >
-          {columns.map((colDate, colIdx) => {
-            const isToday = sameDay(colDate, nowTick);
-            const dayItems = scheduledItems.filter(
-              (i) => i.start_at != null && sameDay(new Date(i.start_at), colDate),
-            );
-            const blocks = layoutDayBlocks(dayItems, resizing);
+      {/* Mode 1: Single-Day Narrative Agenda Stream (Content-Driven, Zero Empty Grid!) */}
+      {isDayFocus ? (
+        (() => {
+          const { day, done, active } = dayGroups[0];
+          const isToday = sameDay(day, nowTick);
 
-            return (
-              <div
-                key={colDate.toISOString()}
-                className="relative border-l border-[var(--grid-col-line)]"
-                onDoubleClick={(e) => {
-                  if ((e.target as HTMLElement).closest("[data-block]")) return;
-                  const snap = snapFromY(colDate, e.clientY, e.currentTarget);
-                  onCreateAtSlot(snap.ms, snap.ms + 60 * 60_000);
-                }}
-                onDragOver={(e) => {
+          // Determine where the live "此刻 HH:MM" divider belongs in the active list
+          let nowInsertIndex = -1;
+          if (isToday) {
+            nowInsertIndex = active.findIndex((it) => (it.start_at ?? 0) > nowMs);
+            if (nowInsertIndex === -1) {
+              // If all active items already started or list is empty, place before first live item or at top
+              const firstLive = active.findIndex((it) => isLiveItem(it, nowMs));
+              nowInsertIndex = firstLive >= 0 ? firstLive : 0;
+            }
+          }
+
+          return (
+            <div
+              className={`relative z-10 flex-1 min-h-0 overflow-y-auto glass-scroll px-4 py-3.5 flex flex-col gap-3 transition-colors ${
+                dragDayIdx === 0 ? "bg-[var(--glass-surface-soft)]" : ""
+              }`}
+              onDragOver={(e) => {
+                if (e.dataTransfer.types.includes("text/vetrobox-item")) {
                   e.preventDefault();
                   e.dataTransfer.dropEffect = "move";
-                  const snap = snapFromY(colDate, e.clientY, e.currentTarget);
-                  setDropHint({ dayIdx: colIdx, topPx: snap.topPx, label: snap.label });
-                }}
-                onDragLeave={() => {
-                  setDropHint((prev) => (prev?.dayIdx === colIdx ? null : prev));
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  const itemId = e.dataTransfer.getData("text/vetrobox-item");
-                  setDropHint(null);
-                  if (!itemId) return;
-                  const snap = snapFromY(colDate, e.clientY, e.currentTarget);
-                  const existing = items.find((x) => x.id === itemId);
-                  if (existing?.time_kind === "open_day") {
-                    onScheduleDrop(itemId, snap.ms, null);
-                  } else {
-                    const durMs =
-                      existing?.start_at && existing?.end_at && existing.end_at > existing.start_at
-                        ? existing.end_at - existing.start_at
-                        : (existing?.planned_min ?? 60) * 60_000;
-                    onScheduleDrop(itemId, snap.ms, snap.ms + durMs);
+                  if (dragDayIdx !== 0) setDragDayIdx(0);
+                }
+              }}
+              onDragLeave={() => setDragDayIdx(null)}
+              onDrop={(e) => handleDropOnDay(day, e)}
+            >
+              {/* Compact Completed Strip — collapses finished morning blocks cleanly */}
+              {done.length > 0 && (
+                <div className="flex flex-col gap-1.5">
+                  <div className="text-[11px] font-medium text-[var(--text-muted)] px-0.5 flex items-center justify-between">
+                    <span>已完成 · {done.length}</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {done.map((it) => {
+                      const isSel = selectedId === it.id;
+                      const ag = getAgentStyle(it.source.agent);
+                      const showAg = isAiAgent(it.source.agent);
+                      return (
+                        <button
+                          key={it.id}
+                          type="button"
+                          onClick={() => onSelectItem(it.id)}
+                          className={`inline-flex items-center gap-1.5 max-w-full px-2.5 py-1.5 rounded-xl text-[12px] border transition-colors cursor-pointer text-left ${
+                            isSel
+                              ? "bg-[var(--glass-active-pill)] border-[var(--text-primary)] text-[var(--text-primary)]"
+                              : "bg-[var(--glass-surface-soft)] border-[var(--hairline)] text-[var(--text-secondary)] hover:bg-[var(--glass-surface-hover)]"
+                          }`}
+                        >
+                          <Check className="w-3 h-3 text-[var(--ok)] shrink-0 stroke-[2.5]" />
+                          <span className="tabular font-mono text-[11px] text-[var(--text-muted)] shrink-0">
+                            {formatHM(it.start_at!)}
+                          </span>
+                          <span className="line-through truncate">{it.title}</span>
+                          {showAg && (
+                            <span className="font-mono text-[11px] text-[var(--text-muted)] shrink-0">
+                              {ag.short}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Active / Upcoming Chronological Narrative Stream */}
+              {active.length === 0 ? (
+                <div className="flex-1 flex flex-col items-center justify-center text-center py-10 px-6 gap-2.5">
+                  {isToday && (
+                    <div className="inline-flex items-center gap-2 text-[11.5px] font-mono font-semibold text-[var(--now-line)] mb-1">
+                      <span className="w-1.5 h-1.5 rounded-full bg-[var(--now-line)]" />
+                      此刻 {formatHM(nowMs)}
+                    </div>
+                  )}
+                  <div className="text-[13px] font-medium text-[var(--text-secondary)]">
+                    {done.length > 0 ? "今日排定日程已全部完成" : "这一天还没有排定时段"}
+                  </div>
+                  <div className="text-[11.5px] text-[var(--text-muted)] max-w-[280px]">
+                    把左侧待办拖到这里即可排进时间流，或点击下方按钮新建时段
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleQuickCreateForDay(day)}
+                    className="mt-1 h-8 px-3.5 rounded-full bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> 添加日程
+                  </button>
+                </div>
+              ) : (
+                <div className="flex flex-col gap-2.5">
+                  {active.map((it, idx) => {
+                    const isOpen = it.time_kind === "open_day";
+                    const slotIdx = getEventPaletteSlot(it.id);
+                    const ag = getAgentStyle(it.source.agent);
+                    const showAg = isAiAgent(it.source.agent);
+                    const isSel = selectedId === it.id;
+                    const liveNow = isLiveItem(it, nowMs);
+                    const steps = it.playbook?.steps ?? [];
+                    const prev = idx > 0 ? active[idx - 1] : null;
+                    const prevEndMs =
+                      prev && prev.time_kind === "fixed"
+                        ? prev.end_at ?? prev.start_at! + (prev.planned_min ?? 60) * 60_000
+                        : null;
+                    const gapMin =
+                      prevEndMs != null && it.start_at != null
+                        ? Math.round((it.start_at - prevEndMs) / 60_000)
+                        : 0;
+                    const showNowHere = isToday && idx === nowInsertIndex;
+
+                    return (
+                      <div key={it.id} className="flex flex-col gap-2.5">
+                        {showNowHere && (
+                          <div className="flex items-center gap-2 py-0.5 select-none">
+                            <span className="w-[68px] text-right tabular font-mono text-[11px] font-semibold text-[var(--now-line)] shrink-0">
+                              {formatHM(nowMs)}
+                            </span>
+                            <span
+                              className="w-1.5 h-1.5 rounded-full shrink-0"
+                              style={{
+                                background: "var(--now-line)",
+                                boxShadow: "0 0 6px var(--now-line)",
+                              }}
+                            />
+                            <span className="text-[11px] font-semibold text-[var(--now-line)] shrink-0">
+                              此刻
+                            </span>
+                            <span
+                              className="flex-1 h-[1px]"
+                              style={{ background: "var(--now-line)", opacity: 0.42 }}
+                            />
+                          </div>
+                        )}
+
+                        {!showNowHere && gapMin >= 45 && (
+                          <div className="grid grid-cols-[68px_1fr] gap-3 items-center select-none py-0.5">
+                            <span className="text-right text-[11px] text-[var(--text-muted)] tabular">
+                              {formatGapLabel(gapMin)}
+                            </span>
+                            <span className="border-t border-dashed border-[var(--hairline-strong)]" />
+                          </div>
+                        )}
+
+                        <div className="grid grid-cols-[68px_1fr] gap-3 items-start">
+                          {/* Left Chronological Time Gutter */}
+                          <div className="pt-2.5 text-right select-none shrink-0">
+                            <div className="tabular font-mono text-[13px] font-semibold text-[var(--text-primary)] leading-tight">
+                              {formatHM(it.start_at!)}
+                            </div>
+                            {isOpen ? (
+                              <div className="mt-0.5 text-[11px] font-medium text-[var(--ok)]">
+                                起 · 开放
+                              </div>
+                            ) : (
+                              <div className="mt-0.5 tabular font-mono text-[11px] text-[var(--text-muted)]">
+                                至{" "}
+                                {formatHM(
+                                  it.end_at ?? it.start_at! + (it.planned_min ?? 60) * 60_000,
+                                )}
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Right Content-Driven B1 Smoked Glass Card (Zero Left Rail, Zero Empty Void!) */}
+                          <div
+                            data-block="true"
+                            draggable
+                            onDragStart={(e) => {
+                              e.dataTransfer.setData("text/vetrobox-item", it.id);
+                              e.dataTransfer.effectAllowed = "move";
+                            }}
+                            onClick={() => onSelectItem(it.id)}
+                            className={`group rounded-2xl px-3.5 py-2.5 cursor-pointer transition-[box-shadow,background-color] duration-150 select-none ${
+                              isOpen ? "rounded-b-[10px]" : ""
+                            }`}
+                            style={{
+                              background: isSel
+                                ? `var(--ev-${slotIdx}-hover)`
+                                : `var(--ev-${slotIdx}-bg)`,
+                              color: `var(--ev-${slotIdx}-fg)`,
+                              borderTop: `1px solid var(--ev-${slotIdx}-bdr)`,
+                              borderRight: `1px solid var(--ev-${slotIdx}-bdr)`,
+                              borderLeft: `1px solid var(--ev-${slotIdx}-bdr)`,
+                              borderBottom: isOpen
+                                ? `1px dashed var(--ev-${slotIdx}-bdr)`
+                                : `1px solid var(--ev-${slotIdx}-bdr)`,
+                              boxShadow: isSel
+                                ? "0 0 0 1.5px var(--text-primary)"
+                                : "var(--shadow-card)",
+                            }}
+                          >
+                            <div className="flex items-start justify-between gap-2 min-w-0">
+                              <div className="flex items-start gap-2 min-w-0 flex-1">
+                                <Tooltip label="标记完成" side="top">
+                                  <button
+                                    type="button"
+                                    aria-label={`完成 ${it.title}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onCompleteItem(it.id);
+                                    }}
+                                    className="group/ck mt-[2px] w-4 h-4 rounded-full border border-current/35 hover:border-[var(--ok)] hover:bg-[var(--ok-soft)] flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                                  >
+                                    <Check className="w-2.5 h-2.5 opacity-0 group-hover/ck:opacity-100 text-[var(--ok)] stroke-[2.5] transition-opacity" />
+                                  </button>
+                                </Tooltip>
+
+                                <div className="min-w-0 flex-1">
+                                  <div
+                                    className="text-[13.5px] font-semibold leading-[1.38] break-words"
+                                    style={{ color: `var(--ev-${slotIdx}-fg)` }}
+                                  >
+                                    {it.title}
+                                  </div>
+                                  <div
+                                    className="mt-1 flex items-center gap-2 flex-wrap text-[11px]"
+                                    style={{ color: `var(--ev-${slotIdx}-sub)` }}
+                                  >
+                                    {liveNow && (
+                                      <span className="inline-flex items-center gap-1.5 font-medium">
+                                        <span
+                                          aria-label="进行中"
+                                          className="open-pulse w-1.5 h-1.5 rounded-full inline-block shrink-0"
+                                          style={{ background: "var(--ok)" }}
+                                        />
+                                        进行中
+                                      </span>
+                                    )}
+                                    {isOpen ? (
+                                      <span className="px-1.5 py-0.5 rounded-full text-[11px] font-medium bg-[var(--ok-soft)] text-[var(--ok)]">
+                                        不限时长
+                                      </span>
+                                    ) : (
+                                      <span className="tabular font-mono">
+                                        {formatDurationBadge(it.start_at!, it.end_at ?? null, it.planned_min)}
+                                      </span>
+                                    )}
+                                    {showAg && <span className="font-mono">{ag.short}</span>}
+                                    {it.has_detail && steps.length === 0 && (
+                                      <FileText className="w-3 h-3 shrink-0 opacity-80" />
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+
+                              <Tooltip label="开始计时" side="top">
+                                <button
+                                  type="button"
+                                  aria-label={`开始计时 ${it.title}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onStartFocus(it.id);
+                                  }}
+                                  className="opacity-0 group-hover:opacity-100 w-6 h-6 rounded-full bg-[var(--glass-popover)] border border-[var(--hairline-strong)] flex items-center justify-center shrink-0 transition-opacity cursor-pointer"
+                                >
+                                  <Play className="w-3 h-3 ml-0.5 text-[var(--text-primary)]" />
+                                </button>
+                              </Tooltip>
+                            </div>
+
+                            {/* Inline Interactive Checklist inside card — rich, useful, zero dead space */}
+                            {steps.length > 0 && (
+                              <div
+                                className="mt-2.5 pt-2 border-t flex flex-col gap-1.5"
+                                style={{ borderColor: `var(--ev-${slotIdx}-bdr)` }}
+                              >
+                                {steps.slice(0, 3).map((st) => (
+                                  <button
+                                    key={st.id}
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleToggleStep(it, st.id);
+                                    }}
+                                    className="flex items-center gap-2 text-left text-[12px] leading-snug cursor-pointer hover:opacity-100 transition-opacity"
+                                    style={{
+                                      color: st.done
+                                        ? `var(--ev-${slotIdx}-sub)`
+                                        : `var(--ev-${slotIdx}-fg)`,
+                                    }}
+                                  >
+                                    <span
+                                      className={`w-3.5 h-3.5 rounded-full border flex items-center justify-center shrink-0 ${
+                                        st.done
+                                          ? "border-[var(--ok)] bg-[var(--ok-soft)] text-[var(--ok)]"
+                                          : "border-current/40"
+                                      }`}
+                                    >
+                                      {st.done && <Check className="w-2.5 h-2.5 stroke-[2.5]" />}
+                                    </span>
+                                    <span className={`truncate ${st.done ? "line-through" : ""}`}>
+                                      {st.text}
+                                    </span>
+                                  </button>
+                                ))}
+                                {steps.length > 3 && (
+                                  <div
+                                    className="text-[11px] pl-5.5"
+                                    style={{ color: `var(--ev-${slotIdx}-sub)` }}
+                                  >
+                                    还有 {steps.length - 3} 个子步骤…
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })()
+      ) : (
+        /* Mode 2 & 3: 3-Day / Week Content-Driven Narrative Columns (Zero Empty Hour Boxes!) */
+        <div
+          className={`relative z-10 flex-1 min-h-0 overflow-x-auto glass-scroll grid gap-2.5 p-3 ${
+            mode === "three_day" ? "grid-cols-3" : "grid-cols-7 min-w-[760px]"
+          }`}
+        >
+          {dayGroups.map(({ day, done, active }, dIdx) => {
+            const isToday = sameDay(day, nowTick);
+            const wd = WD_NAMES[(day.getDay() + 6) % 7];
+            const isOver = dragDayIdx === dIdx;
+
+            return (
+              <div
+                key={day.toISOString()}
+                onDragOver={(e) => {
+                  if (e.dataTransfer.types.includes("text/vetrobox-item")) {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "move";
+                    if (dragDayIdx !== dIdx) setDragDayIdx(dIdx);
                   }
                 }}
+                onDragLeave={() => setDragDayIdx(null)}
+                onDrop={(e) => handleDropOnDay(day, e)}
+                className={`rounded-2xl p-2.5 flex flex-col gap-2 min-h-0 border transition-colors ${
+                  isOver
+                    ? "bg-[var(--glass-surface-hover)] border-[var(--rim-bright)]"
+                    : "bg-[var(--glass-surface-soft)] border-[var(--hairline)]"
+                }`}
               >
-                {/* Delicate horizontal hour lines */}
-                {Array.from({ length: TOTAL_HOURS }, (_, idx) => (
-                  <div
-                    key={idx}
-                    className="absolute inset-x-0 border-t border-[var(--grid-line)] pointer-events-none"
-                    style={{ top: idx * ROW_H }}
-                  />
-                ))}
-
-                {/* Drag drop guide */}
-                {dropHint?.dayIdx === colIdx && (
-                  <div
-                    className="absolute inset-x-1.5 h-12 rounded-xl border border-dashed border-[var(--rim-bright)] bg-[var(--glass-active-pill)] pointer-events-none z-20 flex items-start px-2.5 pt-1 text-[11px] font-mono text-[var(--text-primary)]"
-                    style={{ top: dropHint.topPx }}
+                {/* Day Column Header */}
+                <div className="flex items-center justify-between gap-1 px-0.5 pb-1.5 border-b border-[var(--hairline)] shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAnchorDate(day);
+                      setMode("day");
+                    }}
+                    className="inline-flex items-center gap-1.5 cursor-pointer hover:opacity-85"
                   >
-                    放置到 {dropHint.label}
-                  </div>
-                )}
-
-                {/* Crisp architectural Now line — subpixel-aligned with gutter time label */}
-                {isToday && showNowLine && (
-                  <div
-                    className="absolute inset-x-0 -translate-y-1/2 z-20 pointer-events-none flex items-center"
-                    style={{ top: nowTopPx }}
-                  >
+                    <span className="text-[12px] font-semibold text-[var(--text-secondary)]">
+                      {wd}
+                    </span>
                     <span
-                      className="w-1.5 h-1.5 -ml-[3px] rounded-full shrink-0"
-                      style={{
-                        background: "var(--now-line)",
-                        boxShadow: "0 0 6px var(--now-line)",
-                      }}
-                    />
-                    <span
-                      className="flex-1 h-[1.5px]"
-                      style={{ background: "var(--now-line)", opacity: 0.9 }}
-                    />
-                  </div>
-                )}
-
-                {/* B1 Smoked Architectural Glass Schedule Blocks (zero left vertical rail) */}
-                {blocks.map(({ item: it, startMin, endMin, effEndMs, col, totalCols }) => {
-                  const isOpen = it.time_kind === "open_day";
-                  const topPx = Math.max(2, (startMin / 60) * ROW_H + 1);
-                  const heightPx = Math.max(
-                    36,
-                    Math.min(TOTAL_HOURS * ROW_H - topPx - 3, ((endMin - startMin) / 60) * ROW_H - 2),
-                  );
-                  const widthPct = 100 / totalCols;
-                  const leftPct = col * widthPct;
-
-                  const ag = getAgentStyle(it.source.agent);
-                  const showAgent = isAiAgent(it.source.agent);
-                  const done = it.status === "completed";
-                  const active = selectedId === it.id;
-                  const slotIdx = getEventPaletteSlot(it.id);
-                  const nowMs = nowTick.getTime();
-                  const inCurrentSlot =
-                    !done &&
-                    it.start_at != null &&
-                    nowMs >= it.start_at &&
-                    (isOpen ? sameDay(new Date(it.start_at), nowTick) : nowMs < effEndMs);
-                  const isLiveNow =
-                    !done &&
-                    (activeFocusItemId === it.id || it.status === "in_progress" || inCurrentSlot);
-
-                  return (
-                    <div
-                      key={it.id}
-                      data-block="true"
-                      draggable={!resizing}
-                      onDragStart={(e) => {
-                        e.dataTransfer.setData("text/vetrobox-item", it.id);
-                        e.dataTransfer.effectAllowed = "move";
-                      }}
-                      onClick={() => onSelectItem(it.id)}
-                      className={`group absolute px-3 py-1.5 cursor-pointer transition-[box-shadow,background-color] duration-150 overflow-hidden select-none z-10 ${
-                        isOpen ? "rounded-t-xl rounded-b-[6px]" : "rounded-xl"
+                      className={`tabular w-6 h-6 rounded-full inline-flex items-center justify-center text-[11.5px] font-bold ${
+                        isToday
+                          ? "bg-[var(--accent)] text-[var(--text-on-accent)]"
+                          : "text-[var(--text-primary)]"
                       }`}
-                      style={{
-                        top: topPx,
-                        height: heightPx,
-                        left: `calc(${leftPct}% + 5px)`,
-                        width: `calc(${widthPct}% - 10px)`,
-                        background: done
-                          ? "var(--event-surface-done)"
-                          : active
+                    >
+                      {day.getDate()}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`在 ${day.getMonth() + 1}月${day.getDate()}日 添加日程`}
+                    onClick={() => handleQuickCreateForDay(day)}
+                    className="w-6 h-6 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {/* Column Stream */}
+                <div className="flex-1 min-h-0 overflow-y-auto glass-scroll flex flex-col gap-2 pr-0.5">
+                  {done.length > 0 && (
+                    <div className="flex flex-col gap-1">
+                      {done.map((it) => {
+                        const isSel = selectedId === it.id;
+                        return (
+                          <button
+                            key={it.id}
+                            type="button"
+                            onClick={() => onSelectItem(it.id)}
+                            className={`w-full rounded-xl px-2.5 py-1.5 text-left border transition-colors cursor-pointer flex items-center gap-1.5 ${
+                              isSel
+                                ? "bg-[var(--glass-active-pill)] border-[var(--text-primary)]"
+                                : "bg-[var(--event-surface-done)] border-[var(--hairline)] hover:bg-[var(--glass-surface-hover)]"
+                            }`}
+                          >
+                            <Check className="w-3 h-3 text-[var(--ok)] shrink-0 stroke-[2.5]" />
+                            <span className="tabular font-mono text-[11px] text-[var(--text-muted)] shrink-0">
+                              {formatHM(it.start_at!)}
+                            </span>
+                            <span className="text-[11.5px] text-[var(--text-secondary)] line-through truncate">
+                              {it.title}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {active.map((it) => {
+                    const isOpen = it.time_kind === "open_day";
+                    const slotIdx = getEventPaletteSlot(it.id);
+                    const ag = getAgentStyle(it.source.agent);
+                    const showAg = isAiAgent(it.source.agent);
+                    const isSel = selectedId === it.id;
+                    const liveNow = isLiveItem(it, nowMs);
+                    const steps = it.playbook?.steps ?? [];
+                    const doneSteps = steps.filter((s) => s.done).length;
+
+                    return (
+                      <div
+                        key={it.id}
+                        data-block="true"
+                        draggable
+                        onDragStart={(e) => {
+                          e.dataTransfer.setData("text/vetrobox-item", it.id);
+                          e.dataTransfer.effectAllowed = "move";
+                        }}
+                        onClick={() => onSelectItem(it.id)}
+                        className={`group rounded-xl px-2.5 py-2 cursor-pointer transition-[box-shadow,background-color] duration-150 select-none ${
+                          isOpen ? "rounded-b-[6px]" : ""
+                        }`}
+                        style={{
+                          background: isSel
                             ? `var(--ev-${slotIdx}-hover)`
                             : `var(--ev-${slotIdx}-bg)`,
-                        color: done ? "var(--text-secondary)" : `var(--ev-${slotIdx}-fg)`,
-                        borderTop: done
-                          ? "1px solid var(--hairline)"
-                          : `1px solid var(--ev-${slotIdx}-bdr)`,
-                        borderRight: done
-                          ? "1px solid var(--hairline)"
-                          : `1px solid var(--ev-${slotIdx}-bdr)`,
-                        borderLeft: done
-                          ? "1px solid var(--hairline)"
-                          : `1px solid var(--ev-${slotIdx}-bdr)`,
-                        borderBottom: isOpen
-                          ? `1px dashed ${done ? "var(--hairline-strong)" : `var(--ev-${slotIdx}-bdr)`}`
-                          : done
-                            ? "1px solid var(--hairline)"
+                          color: `var(--ev-${slotIdx}-fg)`,
+                          borderTop: `1px solid var(--ev-${slotIdx}-bdr)`,
+                          borderRight: `1px solid var(--ev-${slotIdx}-bdr)`,
+                          borderLeft: `1px solid var(--ev-${slotIdx}-bdr)`,
+                          borderBottom: isOpen
+                            ? `1px dashed var(--ev-${slotIdx}-bdr)`
                             : `1px solid var(--ev-${slotIdx}-bdr)`,
-                        boxShadow: active
-                          ? "0 0 0 1.5px var(--text-primary)"
-                          : done
-                            ? "none"
+                          boxShadow: isSel
+                            ? "0 0 0 1.5px var(--text-primary)"
                             : "var(--shadow-card)",
-                      }}
-                    >
-                      <div className="flex items-start justify-between gap-1.5 min-w-0">
-                        <div
-                          className={`text-[12.5px] font-medium leading-[1.35] ${
-                            heightPx < 54 ? "truncate" : "line-clamp-2"
-                          } ${done ? "line-through" : ""}`}
-                          style={{
-                            color: done ? "var(--text-secondary)" : `var(--ev-${slotIdx}-fg)`,
-                          }}
-                        >
-                          {it.title}
-                        </div>
-
-                        {!done && heightPx >= 42 && (
+                        }}
+                      >
+                        <div className="flex items-start justify-between gap-1.5 min-w-0">
+                          <div
+                            className="text-[12.5px] font-semibold leading-[1.35] line-clamp-2"
+                            style={{ color: `var(--ev-${slotIdx}-fg)` }}
+                          >
+                            {it.title}
+                          </div>
                           <Tooltip label="开始计时" side="top">
                             <button
                               type="button"
@@ -583,18 +768,14 @@ export const TimetableView = memo(function TimetableView({
                               <Play className="w-2.5 h-2.5 ml-0.5 text-[var(--text-primary)]" />
                             </button>
                           </Tooltip>
-                        )}
-                      </div>
+                        </div>
 
-                      {heightPx >= 46 && (
                         <div
-                          className="mt-0.5 flex items-center gap-2 text-[11px] whitespace-nowrap overflow-hidden"
-                          style={{
-                            color: done ? "var(--text-muted)" : `var(--ev-${slotIdx}-sub)`,
-                          }}
+                          className="mt-1 flex items-center gap-1.5 flex-wrap text-[11px]"
+                          style={{ color: `var(--ev-${slotIdx}-sub)` }}
                         >
-                          <span className="tabular font-mono inline-flex items-center gap-1.5">
-                            {isLiveNow && (
+                          <span className="tabular font-mono inline-flex items-center gap-1">
+                            {liveNow && (
                               <span
                                 aria-label="进行中"
                                 className="open-pulse w-1.5 h-1.5 rounded-full inline-block shrink-0"
@@ -603,43 +784,39 @@ export const TimetableView = memo(function TimetableView({
                             )}
                             {isOpen
                               ? `${formatHM(it.start_at!)} 起`
-                              : `${formatHM(it.start_at!)} – ${formatHM(effEndMs)}`}
+                              : `${formatHM(it.start_at!)}–${formatHM(
+                                  it.end_at ?? it.start_at! + (it.planned_min ?? 60) * 60_000,
+                                )}`}
                           </span>
-                          {heightPx >= 64 && showAgent && (
-                            <span className="font-mono text-[11px]">{ag.short}</span>
+                          {isOpen && (
+                            <span className="px-1.5 rounded-full text-[11px] font-medium bg-[var(--ok-soft)] text-[var(--ok)]">
+                              开放
+                            </span>
                           )}
-                          {heightPx >= 64 && it.has_detail && (
-                            <FileText className="w-2.5 h-2.5 shrink-0" />
+                          {steps.length > 0 && (
+                            <span className="tabular">
+                              {doneSteps}/{steps.length}步
+                            </span>
+                          )}
+                          {showAg && mode === "three_day" && (
+                            <span className="font-mono">{ag.short}</span>
                           )}
                         </div>
-                      )}
+                      </div>
+                    );
+                  })}
 
-                      {!isOpen && !done && (
-                        <div
-                          onPointerDown={(e) => {
-                            e.stopPropagation();
-                            e.preventDefault();
-                            setResizing({
-                              id: it.id,
-                              startMs: it.start_at!,
-                              origEndMs: effEndMs,
-                              startY: e.clientY,
-                              previewEndMs: effEndMs,
-                            });
-                          }}
-                          className="absolute inset-x-3 bottom-0 h-2 cursor-ns-resize flex items-center justify-center opacity-0 group-hover:opacity-100"
-                        >
-                          <span className="w-7 h-0.5 rounded-full bg-[var(--rim-bright)]" />
-                        </div>
-                      )}
+                  {done.length === 0 && active.length === 0 && (
+                    <div className="flex-1 flex items-center justify-center text-center px-2 py-8 text-[11px] text-[var(--text-muted)]">
+                      拖入待办排期
                     </div>
-                  );
-                })}
+                  )}
+                </div>
               </div>
             );
           })}
         </div>
-      </div>
+      )}
     </section>
   );
 });

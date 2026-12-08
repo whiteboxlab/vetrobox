@@ -1034,18 +1034,13 @@ export default function App() {
                   selectedId={selectedId}
                   activeFocusItemId={boot.active_focus?.item_id ?? null}
                   onSelectItem={handleToggleSelectItem}
+                  onCompleteItem={handleComplete}
+                  onUpdatePlaybook={handleUpdatePlaybook}
                   onScheduleDrop={handleScheduleDrop}
                   onResizeItem={handleResizeItem}
                   onCreateAtSlot={handleCreateAtSlot}
                   onStartFocus={handleStartFocus}
                 />
-                {/* Modest right gallery peek on wide monitors — zero excessive empty void */}
-                {!selectedItem && activeBgUrl && !settings.pure_mode && (
-                  <div
-                    aria-hidden="true"
-                    className="hidden xl:block w-[72px] 2xl:w-[104px] shrink-0 pointer-events-none select-none"
-                  />
-                )}
               </div>
             )}
 

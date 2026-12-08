@@ -275,7 +275,7 @@ export function createBrowserDemoBootstrap(): BootstrapPayload {
         summary_md: "右端点开放式时段：做到视觉 2x 截图满意为止，完成后自动记录实际结束时刻并写入统计。",
         steps: [
           { id: "u1", text: "深空黑曜 + 日光通透双主题切换", done: true },
-          { id: "u2", text: "三档玻璃质感（静磨砂 / 清透玻 / 水光晶）", done: true },
+          { id: "u2", text: "连续模糊度（0–24 px）与面板通透度调节", done: true },
           { id: "u3", text: "2x 局部特写截图目检边缘高光与对比度", done: false },
         ],
         links: [],
