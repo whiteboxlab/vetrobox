@@ -166,6 +166,7 @@ CREATE TABLE IF NOT EXISTS signals (
     status TEXT NOT NULL DEFAULT 'unread' CHECK (status IN ('unread','acked','resolved','expired')),
     snoozed_until INTEGER,
     expires_at INTEGER,
+    resolution_json TEXT,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     CONSTRAINT fk_signal_module FOREIGN KEY (module_id) REFERENCES modules(id) ON DELETE CASCADE

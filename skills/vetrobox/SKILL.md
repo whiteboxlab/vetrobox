@@ -39,6 +39,10 @@ vb done <id-prefix> --note "已完成，凭据已保存" --json
 vb widget update --module <id> --data '{"label":"状态","value":"128","delta":"+12","delta_tone":"ok","status":"ok"}' --json
 vb signal push --module <id> --kind decision --severity warn --route-hint queue --dedup "draft-1" --title "草稿待确认" --action "打开|open_url:https://example.com"
 
+# Human-in-the-loop gate: pop Desktop Pet bubble & auto-resume as soon as human clicks (async-safe, zero module.json needed!)
+vb --agent claude signal ask --title "准备推送生产变更，是否放行？" --summary "已通过全部单测" --timeout 300 --json
+vb signal wait <signal-id-prefix> --timeout 300 --json
+
 # Inspect, link, and call sub-workbenches
 vb mod list --json
 vb mod <id> help --json

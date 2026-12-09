@@ -65,6 +65,15 @@ impl Store {
 
     fn init_conn(conn: Connection, data_dir: PathBuf) -> Result<Self> {
         conn.execute_batch(SCHEMA_SQL)?;
+        // Lossless additive migration for existing v2.0 databases lacking signals.resolution_json
+        let has_res_col: bool = conn
+            .prepare("PRAGMA table_info(signals)")?
+            .query_map([], |r| r.get::<_, String>(1))?
+            .filter_map(|r| r.ok())
+            .any(|name| name == "resolution_json");
+        if !has_res_col {
+            let _ = conn.execute("ALTER TABLE signals ADD COLUMN resolution_json TEXT", []);
+        }
         let device_id: String = match conn
             .query_row("SELECT value FROM meta WHERE key = 'device_id'", [], |r| r.get(0))
             .optional()?
@@ -2559,6 +2568,7 @@ impl Store {
         let st_s: String = row.get("status")?;
         let metric_s: Option<String> = row.get("metric_json")?;
         let actions_s: String = row.get("actions_json")?;
+        let res_s: Option<String> = row.get("resolution_json").ok().flatten();
         Ok(SignalRecord {
             id: row.get("id")?,
             module_id: row.get("module_id")?,
@@ -2576,6 +2586,7 @@ impl Store {
             status: SignalStatus::parse(&st_s).unwrap_or(SignalStatus::Unread),
             snoozed_until: row.get("snoozed_until")?,
             expires_at: row.get("expires_at")?,
+            resolution: res_s.and_then(|s| serde_json::from_str(&s).ok()),
             created_at: row.get("created_at")?,
             updated_at: row.get("updated_at")?,
         })
@@ -3157,18 +3168,45 @@ impl Store {
         let mut outbox_seq: Option<i64> = None;
         let message: Option<String>;
 
+        let resolved_action_id = action_id
+            .map(ToString::to_string)
+            .or_else(|| matched.as_ref().map(|m| m.id.clone()));
+        let resolved_label = matched.as_ref().map(|m| m.label.clone());
+
         match action_type {
             SignalActionType::Dismiss => {
+                let res = SignalResolution {
+                    decision: SignalActionType::Dismiss,
+                    approved: false,
+                    action_id: resolved_action_id.clone(),
+                    label: resolved_label.clone(),
+                    linked_item_id: None,
+                    snoozed_until: None,
+                    outbox_seq: None,
+                    resolved_at: now,
+                };
+                let res_s = serde_json::to_string(&res)?;
                 self.conn.execute(
-                    "UPDATE signals SET status = 'resolved', updated_at = ?1 WHERE id = ?2",
-                    params![now, sig.id],
+                    "UPDATE signals SET status = 'resolved', resolution_json = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![res_s, now, sig.id],
                 )?;
                 message = Some(format!("已处理「{}」", sig.title));
             }
             SignalActionType::Ack => {
+                let res = SignalResolution {
+                    decision: SignalActionType::Ack,
+                    approved: true,
+                    action_id: resolved_action_id.clone(),
+                    label: resolved_label.clone(),
+                    linked_item_id: None,
+                    snoozed_until: None,
+                    outbox_seq: None,
+                    resolved_at: now,
+                };
+                let res_s = serde_json::to_string(&res)?;
                 self.conn.execute(
-                    "UPDATE signals SET status = 'acked', updated_at = ?1 WHERE id = ?2",
-                    params![now, sig.id],
+                    "UPDATE signals SET status = 'acked', resolution_json = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![res_s, now, sig.id],
                 )?;
                 message = Some(format!("已确认「{}」", sig.title));
             }
@@ -3181,9 +3219,20 @@ impl Store {
                     .unwrap_or(30)
                     .clamp(1, 1440);
                 let until = now + mins * 60_000;
+                let res = SignalResolution {
+                    decision: SignalActionType::Snooze,
+                    approved: false,
+                    action_id: resolved_action_id.clone(),
+                    label: resolved_label.clone(),
+                    linked_item_id: None,
+                    snoozed_until: Some(until),
+                    outbox_seq: None,
+                    resolved_at: now,
+                };
+                let res_s = serde_json::to_string(&res)?;
                 self.conn.execute(
-                    "UPDATE signals SET status = 'acked', snoozed_until = ?1, updated_at = ?2 WHERE id = ?3",
-                    params![until, now, sig.id],
+                    "UPDATE signals SET status = 'acked', snoozed_until = ?1, resolution_json = ?2, updated_at = ?3 WHERE id = ?4",
+                    params![until, res_s, now, sig.id],
                 )?;
                 message = Some(format!("已延后 {mins} 分钟提醒"));
             }
@@ -3251,9 +3300,20 @@ impl Store {
                     },
                     &actor,
                 )?;
+                let res = SignalResolution {
+                    decision: SignalActionType::PromoteToItem,
+                    approved: true,
+                    action_id: resolved_action_id.clone(),
+                    label: resolved_label.clone(),
+                    linked_item_id: Some(created.id.clone()),
+                    snoozed_until: None,
+                    outbox_seq: None,
+                    resolved_at: now,
+                };
+                let res_s = serde_json::to_string(&res)?;
                 self.conn.execute(
-                    "UPDATE signals SET status = 'resolved', linked_item_id = ?1, updated_at = ?2 WHERE id = ?3",
-                    params![created.id, now, sig.id],
+                    "UPDATE signals SET status = 'resolved', linked_item_id = ?1, resolution_json = ?2, updated_at = ?3 WHERE id = ?4",
+                    params![created.id, res_s, now, sig.id],
                 )?;
                 message = Some(format!("已加入今天任务「{}」", sig.title));
                 promoted_item = Some(created);
@@ -3276,9 +3336,20 @@ impl Store {
                 } else {
                     "acked"
                 };
+                let res = SignalResolution {
+                    decision: action_type,
+                    approved: true,
+                    action_id: Some(eff_action_id.to_string()),
+                    label: resolved_label.clone(),
+                    linked_item_id: None,
+                    snoozed_until: None,
+                    outbox_seq: Some(seq),
+                    resolved_at: now,
+                };
+                let res_s = serde_json::to_string(&res)?;
                 self.conn.execute(
-                    "UPDATE signals SET status = ?1, updated_at = ?2 WHERE id = ?3",
-                    params![next_status, now, sig.id],
+                    "UPDATE signals SET status = ?1, resolution_json = ?2, updated_at = ?3 WHERE id = ?4",
+                    params![next_status, res_s, now, sig.id],
                 )?;
                 let label = sig.module_label.as_deref().unwrap_or(&sig.module_id);
                 message = Some(format!("已写入「{label}」待执行动作队列"));
@@ -3301,9 +3372,20 @@ impl Store {
                     }
                     opened_url = Some(url.to_string());
                 }
+                let res = SignalResolution {
+                    decision: SignalActionType::OpenUrl,
+                    approved: true,
+                    action_id: resolved_action_id.clone(),
+                    label: resolved_label.clone(),
+                    linked_item_id: None,
+                    snoozed_until: None,
+                    outbox_seq: None,
+                    resolved_at: now,
+                };
+                let res_s = serde_json::to_string(&res)?;
                 self.conn.execute(
-                    "UPDATE signals SET status = 'acked', updated_at = ?1 WHERE id = ?2",
-                    params![now, sig.id],
+                    "UPDATE signals SET status = 'acked', resolution_json = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![res_s, now, sig.id],
                 )?;
                 message = None;
             }
@@ -3317,9 +3399,20 @@ impl Store {
                     .to_string();
                 navigate_module_id = Some(sig.module_id.clone());
                 navigate_route = Some(route);
+                let res = SignalResolution {
+                    decision: SignalActionType::NavigateModule,
+                    approved: true,
+                    action_id: resolved_action_id.clone(),
+                    label: resolved_label.clone(),
+                    linked_item_id: None,
+                    snoozed_until: None,
+                    outbox_seq: None,
+                    resolved_at: now,
+                };
+                let res_s = serde_json::to_string(&res)?;
                 self.conn.execute(
-                    "UPDATE signals SET status = 'acked', updated_at = ?1 WHERE id = ?2",
-                    params![now, sig.id],
+                    "UPDATE signals SET status = 'acked', resolution_json = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![res_s, now, sig.id],
                 )?;
                 message = None;
             }
@@ -3336,6 +3429,182 @@ impl Store {
             outbox_seq,
             message,
         })
+    }
+
+    /// Ensures a lightweight built-in headless channel (`agent-gate`) exists so any connected
+    /// AI agent can call `vb signal ask` immediately without creating a custom `module.json`.
+    pub fn ensure_agent_gate_module(&mut self) -> Result<ModuleRecord> {
+        if let Ok(existing) = self.get_module("agent-gate") {
+            return Ok(existing);
+        }
+        let manifest = ModuleManifest {
+            schema_version: 1,
+            id: "agent-gate".to_string(),
+            name: "AI 确认".to_string(),
+            short_label: Some("AI".to_string()),
+            version: "1.0.0".to_string(),
+            description: "内置 AI 人工拍板通道，用于桌宠一键放行与后台 Agent 续跑".to_string(),
+            category: Some("ai".to_string()),
+            icon: Some("sparkles".to_string()),
+            kind: ModuleKind::Headless,
+            nav: Some(ModuleNavConfig {
+                enabled: false,
+                label: "AI 确认".to_string(),
+                order: 999,
+            }),
+            pulse: None,
+            surface: None,
+            webhook: None,
+            permissions: ModulePermissions {
+                signals: true,
+                pulse: false,
+                items_write: true,
+                pet_bubble: true,
+                kv_store: false,
+                network: Vec::new(),
+            },
+            ai_commands: Vec::new(),
+        };
+        self.link_module(None, ModuleSource::LocalLink, manifest)
+    }
+
+    /// Resolve a signal by exact ID or unambiguous prefix (min 4 chars).
+    pub fn resolve_signal_id(&self, id_or_prefix: &str) -> Result<String> {
+        let trimmed = id_or_prefix.trim();
+        if trimmed.is_empty() {
+            return Err(VetroError::Validation("signal id cannot be empty".to_string()));
+        }
+        if self.get_signal(trimmed).is_ok() {
+            return Ok(trimmed.to_string());
+        }
+        if trimmed.len() < 4 {
+            return Err(VetroError::NotFound(format!("signal '{trimmed}'")));
+        }
+        let escaped = trimmed
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        let pattern = format!("{escaped}%");
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM signals WHERE id LIKE ?1 ESCAPE '\\' LIMIT 2")?;
+        let matches: Vec<String> = stmt
+            .query_map(params![pattern], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        match matches.len() {
+            0 => Err(VetroError::NotFound(format!("signal '{trimmed}'"))),
+            1 => Ok(matches.into_iter().next().unwrap()),
+            _ => Err(VetroError::Validation(format!(
+                "ambiguous signal prefix '{trimmed}'"
+            ))),
+        }
+    }
+
+    /// Zero-race human decision waiter backed by SQLite WAL.
+    /// Checks persisted resolution FIRST (catches clicks that happened before `wait` started),
+    /// then polls cleanly until `resolved` / `snoozed` / `expired` or `timeout_ms` elapses.
+    pub fn wait_for_signal_decision(
+        &self,
+        signal_id: &str,
+        timeout_ms: u64,
+        poll_ms: u64,
+    ) -> Result<SignalWaitResult> {
+        let exact_id = self.resolve_signal_id(signal_id)?;
+        let started = std::time::Instant::now();
+        let interval = std::time::Duration::from_millis(poll_ms.clamp(20, 2000));
+
+        loop {
+            let sig = self.get_signal(&exact_id)?;
+            let now = now_ms();
+            let waited_ms = started.elapsed().as_millis() as u64;
+
+            if let Some(ref res) = sig.resolution {
+                let state = if res.decision == SignalActionType::Snooze {
+                    "snoozed"
+                } else {
+                    "resolved"
+                };
+                return Ok(SignalWaitResult {
+                    state: state.to_string(),
+                    approved: res.approved,
+                    signal_id: sig.id.clone(),
+                    decision: Some(res.decision),
+                    action_id: res.action_id.clone(),
+                    label: res.label.clone(),
+                    linked_item_id: res.linked_item_id.clone().or_else(|| sig.linked_item_id.clone()),
+                    snoozed_until: res.snoozed_until.or(sig.snoozed_until),
+                    waited_ms,
+                    signal: sig,
+                });
+            }
+
+            if sig.status == SignalStatus::Resolved {
+                return Ok(SignalWaitResult {
+                    state: "resolved".to_string(),
+                    approved: sig.linked_item_id.is_some(),
+                    signal_id: sig.id.clone(),
+                    decision: None,
+                    action_id: None,
+                    label: None,
+                    linked_item_id: sig.linked_item_id.clone(),
+                    snoozed_until: sig.snoozed_until,
+                    waited_ms,
+                    signal: sig,
+                });
+            }
+
+            if let Some(until) = sig.snoozed_until {
+                if until > now {
+                    return Ok(SignalWaitResult {
+                        state: "snoozed".to_string(),
+                        approved: false,
+                        signal_id: sig.id.clone(),
+                        decision: Some(SignalActionType::Snooze),
+                        action_id: None,
+                        label: None,
+                        linked_item_id: None,
+                        snoozed_until: Some(until),
+                        waited_ms,
+                        signal: sig,
+                    });
+                }
+            }
+
+            if sig.status == SignalStatus::Expired
+                || sig.expires_at.is_some_and(|exp| exp <= now)
+            {
+                return Ok(SignalWaitResult {
+                    state: "expired".to_string(),
+                    approved: false,
+                    signal_id: sig.id.clone(),
+                    decision: None,
+                    action_id: None,
+                    label: None,
+                    linked_item_id: None,
+                    snoozed_until: None,
+                    waited_ms,
+                    signal: sig,
+                });
+            }
+
+            if waited_ms >= timeout_ms {
+                return Ok(SignalWaitResult {
+                    state: "timeout".to_string(),
+                    approved: false,
+                    signal_id: sig.id.clone(),
+                    decision: None,
+                    action_id: None,
+                    label: None,
+                    linked_item_id: None,
+                    snoozed_until: None,
+                    waited_ms,
+                    signal: sig,
+                });
+            }
+
+            let remaining = timeout_ms.saturating_sub(waited_ms);
+            std::thread::sleep(interval.min(std::time::Duration::from_millis(remaining)));
+        }
     }
 
     pub fn enqueue_module_action(

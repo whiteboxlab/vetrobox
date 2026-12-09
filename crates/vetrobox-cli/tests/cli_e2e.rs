@@ -436,3 +436,117 @@ fn cli_e2e_task_add_show_done_undo_with_completion_note_roundtrip() {
     let reopened = env.run_json_ok(&["show", &id[..8], "--json"]);
     assert_eq!(reopened["status"], "pending");
 }
+
+#[test]
+fn cli_e2e_signal_ask_wakes_immediately_on_approve_and_reject_across_processes() {
+    let env = IsolatedEnv::new("ask-resume");
+    let data_dir_for_thread = env.data_dir.clone();
+    let home_dir_for_thread = env.home_dir.clone();
+
+    // Thread A: Real `vetrobox.exe signal ask` waiting for human click (zero pre-linked module!)
+    let waiter = std::thread::spawn(move || {
+        let started = std::time::Instant::now();
+        let out = Command::new(IsolatedEnv::bin_path())
+            .args([
+                "--agent",
+                "claude-code",
+                "signal",
+                "ask",
+                "--title",
+                "是否推送 3 个提交到远端？",
+                "--summary",
+                "全部测试已通过",
+                "--timeout",
+                "6",
+                "--poll-ms",
+                "30",
+                "--json",
+            ])
+            .env("VETROBOX_DATA_DIR", &data_dir_for_thread)
+            .env("USERPROFILE", &home_dir_for_thread)
+            .env("HOME", &home_dir_for_thread)
+            .output()
+            .expect("failed to run signal ask");
+        (out, started.elapsed())
+    });
+
+    // Main thread simulates Desktop Pet user clicking「确认放行」once the signal lands in SQLite WAL
+    let mut target_sig_id = None;
+    for _ in 0..80 {
+        if let Ok(st) = vetrobox_core::Store::open_dir(&env.data_dir) {
+            if let Ok(list) = st.list_signals(vetrobox_core::time_util::now_ms(), false) {
+                if let Some(found) = list.into_iter().find(|s| s.module_id == "agent-gate") {
+                    target_sig_id = Some(found.id);
+                    break;
+                }
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    let sig_id = target_sig_id.expect("expected signal ask to create agent-gate signal in SQLite");
+
+    // Simulate user clicking approve via second compiled CLI process (`vb signal act`)
+    let acted = env.run_json_ok(&[
+        "signal",
+        "act",
+        &sig_id[..8],
+        "--type",
+        "enqueue",
+        "--action-id",
+        "approve",
+        "--json",
+    ]);
+    assert_eq!(acted["signal"]["status"], "resolved");
+
+    let (ask_out, elapsed) = waiter.join().unwrap();
+    assert!(
+        ask_out.status.success(),
+        "signal ask failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&ask_out.stdout),
+        String::from_utf8_lossy(&ask_out.stderr)
+    );
+    let parsed: Value = serde_json::from_slice(&ask_out.stdout).unwrap();
+    assert_eq!(parsed["ok"], true);
+    assert_eq!(parsed["data"]["state"], "resolved");
+    assert_eq!(parsed["data"]["approved"], true);
+    assert_eq!(parsed["data"]["action_id"], "approve");
+    assert_eq!(parsed["data"]["label"], "确认放行");
+    assert!(
+        elapsed < std::time::Duration::from_secs(3),
+        "expected fast wakeup, took {:?}",
+        elapsed
+    );
+
+    // Timeout with `--fail-on-timeout` exits 124 cleanly AND preserves unread signal in DB
+    let to_out = env.run(&[
+        "signal",
+        "ask",
+        "--title",
+        "超时保留信号测试",
+        "--timeout",
+        "0",
+        "--fail-on-timeout",
+        "--json",
+    ]);
+    assert_eq!(to_out.status.code(), Some(124));
+    let to_json: Value = serde_json::from_slice(&to_out.stdout).unwrap();
+    assert_eq!(to_json["data"]["state"], "timeout");
+    assert_eq!(to_json["data"]["approved"], false);
+    let kept_id = to_json["data"]["signal_id"].as_str().unwrap();
+
+    // Later async rejection via `vb signal act` + instant `vb signal wait` returns approved=false
+    env.run_json_ok(&[
+        "signal",
+        "act",
+        kept_id,
+        "--type",
+        "dismiss",
+        "--action-id",
+        "reject",
+        "--json",
+    ]);
+    let waited = env.run_json_ok(&["signal", "wait", kept_id, "--timeout", "1", "--json"]);
+    assert_eq!(waited["state"], "resolved");
+    assert_eq!(waited["approved"], false);
+    assert_eq!(waited["label"], "暂不执行");
+}

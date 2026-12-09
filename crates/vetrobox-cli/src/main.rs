@@ -271,6 +271,63 @@ enum SignalCmd {
         #[arg(long)]
         json_stdin: bool,
     },
+    /// Ask the human for a quick confirmation on the Desktop Pet and wait for instant resume
+    Ask {
+        /// Optional module ID (defaults to built-in `agent-gate`, zero module.json required)
+        #[arg(long)]
+        module: Option<String>,
+        #[arg(long)]
+        title: String,
+        #[arg(long)]
+        summary: Option<String>,
+        /// info | warn | critical
+        #[arg(long, default_value = "warn")]
+        severity: String,
+        #[arg(long)]
+        dedup: Option<String>,
+        /// Optional TTL in seconds before auto-expiring
+        #[arg(long)]
+        ttl: Option<i64>,
+        /// Action button in "Label|type" form (defaults to "确认放行|enqueue" + "暂不执行|dismiss")
+        #[arg(long = "action")]
+        actions: Vec<String>,
+        /// Maximum seconds to wait for a human click (0 = instant check, default 300)
+        #[arg(long, default_value_t = 300)]
+        timeout: u64,
+        /// SQLite WAL poll interval in ms (default 150)
+        #[arg(long, default_value_t = 150)]
+        poll_ms: u64,
+        /// Exit with code 124 on timeout (default: exit 0 with state="timeout")
+        #[arg(long)]
+        fail_on_timeout: bool,
+    },
+    /// Wait for the human's decision on an existing signal (zero-race via SQLite WAL)
+    Wait {
+        /// Signal ID or unambiguous prefix
+        id: String,
+        /// Maximum seconds to wait (0 = non-blocking status check, default 300)
+        #[arg(long, default_value_t = 300)]
+        timeout: u64,
+        /// SQLite WAL poll interval in ms (default 150)
+        #[arg(long, default_value_t = 150)]
+        poll_ms: u64,
+        /// Exit with code 124 on timeout (default: exit 0 with state="timeout")
+        #[arg(long)]
+        fail_on_timeout: bool,
+    },
+    /// Record a decision action on a signal (e.g. approve/dismiss/snooze)
+    Act {
+        /// Signal ID or unambiguous prefix
+        id: String,
+        /// dismiss | ack | snooze | promote_to_item | enqueue | webhook | open_url | navigate_module
+        #[arg(long = "type")]
+        action_type: String,
+        #[arg(long)]
+        action_id: Option<String>,
+        /// Optional snooze duration in minutes
+        #[arg(long)]
+        minutes: Option<i64>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1070,6 +1127,157 @@ fn run(cli: Cli) -> Result<()> {
                         sig.severity.as_str(),
                         sig.hit_count,
                         sig.title
+                    );
+                }
+            }
+            SignalCmd::Ask {
+                module,
+                title,
+                summary,
+                severity,
+                dedup,
+                ttl,
+                actions,
+                timeout,
+                poll_ms,
+                fail_on_timeout,
+            } => {
+                let eff_module = match module {
+                    Some(m) if !m.trim().is_empty() => m.trim().to_string(),
+                    _ => {
+                        let rec = store.ensure_agent_gate_module()?;
+                        rec.id
+                    }
+                };
+                let parsed_actions = if actions.is_empty() {
+                    vec![
+                        SignalAction {
+                            id: "approve".to_string(),
+                            label: "确认放行".to_string(),
+                            style: "primary".to_string(),
+                            action_type: SignalActionType::Enqueue,
+                            target: None,
+                            minutes: None,
+                            payload: None,
+                        },
+                        SignalAction {
+                            id: "reject".to_string(),
+                            label: "暂不执行".to_string(),
+                            style: "subtle".to_string(),
+                            action_type: SignalActionType::Dismiss,
+                            target: None,
+                            minutes: None,
+                            payload: None,
+                        },
+                    ]
+                } else {
+                    parse_cli_signal_actions(&actions)?
+                };
+                let label_hint = if eff_module == "agent-gate" && cli.agent != "manual" {
+                    Some(format!("AI · {}", cli.agent))
+                } else {
+                    None
+                };
+                let sig = store.push_signal(PushSignalInput {
+                    module_id: eff_module,
+                    module_label: label_hint,
+                    dedup_key: dedup,
+                    kind: Some(SignalKind::Decision),
+                    severity: Some(SignalSeverity::parse(&severity)?),
+                    route_hint: Some(SignalRouteHint::Pet),
+                    title,
+                    summary,
+                    metric: None,
+                    actions: Some(parsed_actions),
+                    expires_at: None,
+                    ttl_sec: ttl,
+                })?;
+                ipc::try_notify_gui_with_payload(
+                    &data_dir,
+                    "signal_arrived",
+                    &format!("mod:{}", sig.module_id),
+                    None,
+                    None,
+                    serde_json::to_value(&sig).ok(),
+                );
+                let waited =
+                    store.wait_for_signal_decision(&sig.id, timeout.saturating_mul(1000), poll_ms)?;
+                let timed_out = waited.state == "timeout";
+                if cli.json {
+                    println!(
+                        "{}",
+                        serde_json::to_string(&Envelope {
+                            ok: true,
+                            data: waited
+                        })?
+                    );
+                } else {
+                    println!(
+                        "决策结果 [{}] approved={} label={} ({}ms)",
+                        waited.state,
+                        waited.approved,
+                        waited.label.as_deref().unwrap_or("-"),
+                        waited.waited_ms
+                    );
+                }
+                if timed_out && fail_on_timeout {
+                    std::process::exit(124);
+                }
+            }
+            SignalCmd::Wait {
+                id,
+                timeout,
+                poll_ms,
+                fail_on_timeout,
+            } => {
+                let waited =
+                    store.wait_for_signal_decision(&id, timeout.saturating_mul(1000), poll_ms)?;
+                let timed_out = waited.state == "timeout";
+                if cli.json {
+                    println!(
+                        "{}",
+                        serde_json::to_string(&Envelope {
+                            ok: true,
+                            data: waited
+                        })?
+                    );
+                } else {
+                    println!(
+                        "决策结果 [{}] approved={} label={} ({}ms)",
+                        waited.state,
+                        waited.approved,
+                        waited.label.as_deref().unwrap_or("-"),
+                        waited.waited_ms
+                    );
+                }
+                if timed_out && fail_on_timeout {
+                    std::process::exit(124);
+                }
+            }
+            SignalCmd::Act {
+                id,
+                action_type,
+                action_id,
+                minutes,
+            } => {
+                let exact_id = store.resolve_signal_id(&id)?;
+                let parsed_type = SignalActionType::parse(&action_type)?;
+                let payload = minutes.map(|m| serde_json::json!({ "minutes": m }));
+                let res = store.act_signal(&exact_id, parsed_type, action_id.as_deref(), payload)?;
+                ipc::try_notify_gui(&data_dir, "db_changed", &cli.agent, None, None);
+                if cli.json {
+                    println!(
+                        "{}",
+                        serde_json::to_string(&Envelope {
+                            ok: true,
+                            data: res
+                        })?
+                    );
+                } else {
+                    println!(
+                        "{}",
+                        res.message
+                            .unwrap_or_else(|| format!("已更新信号 {}", &exact_id[..8.min(exact_id.len())]))
                     );
                 }
             }

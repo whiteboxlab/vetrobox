@@ -1640,4 +1640,139 @@ mod adversarial_tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn ensure_agent_gate_module_idempotent_and_grants_pet_bubble() {
+        let mut s = Store::open_in_memory().unwrap();
+        let m1 = s.ensure_agent_gate_module().unwrap();
+        let m2 = s.ensure_agent_gate_module().unwrap();
+        assert_eq!(m1.id, "agent-gate");
+        assert_eq!(m1.id, m2.id);
+        assert!(m1.granted_perms.pet_bubble);
+        assert!(m1.granted_perms.signals);
+        assert!(m1.enabled);
+    }
+
+    #[test]
+    fn signal_wait_zero_race_when_human_clicks_before_wait_starts() {
+        let mut s = Store::open_in_memory().unwrap();
+        s.ensure_agent_gate_module().unwrap();
+        let sig = s
+            .push_signal(PushSignalInput {
+                module_id: "agent-gate".into(),
+                kind: Some(SignalKind::Decision),
+                severity: Some(SignalSeverity::Warn),
+                route_hint: Some(SignalRouteHint::Pet),
+                title: "是否推送生产构建？".into(),
+                actions: Some(vec![
+                    SignalAction {
+                        id: "approve".into(),
+                        label: "确认放行".into(),
+                        style: "primary".into(),
+                        action_type: SignalActionType::Enqueue,
+                        target: None,
+                        minutes: None,
+                        payload: None,
+                    },
+                    SignalAction {
+                        id: "reject".into(),
+                        label: "暂不执行".into(),
+                        style: "subtle".into(),
+                        action_type: SignalActionType::Dismiss,
+                        target: None,
+                        minutes: None,
+                        payload: None,
+                    },
+                ]),
+                ..Default::default()
+            })
+            .unwrap();
+
+        // Human clicks BEFORE wait starts -> must resolve instantaneously with zero lost wakeup!
+        s.act_signal(&sig.id, SignalActionType::Enqueue, Some("approve"), None)
+            .unwrap();
+        let res = s.wait_for_signal_decision(&sig.id[..8], 5_000, 50).unwrap();
+        assert_eq!(res.state, "resolved");
+        assert!(res.approved);
+        assert_eq!(res.decision, Some(SignalActionType::Enqueue));
+        assert_eq!(res.action_id.as_deref(), Some("approve"));
+        assert_eq!(res.label.as_deref(), Some("确认放行"));
+        assert!(res.waited_ms < 200);
+    }
+
+    #[test]
+    fn signal_wait_covers_reject_snooze_expire_and_timeout_preserves_async_signal() {
+        let mut s = Store::open_in_memory().unwrap();
+        s.ensure_agent_gate_module().unwrap();
+
+        // 1. Reject (dismiss) -> resolved + approved=false
+        let s_rej = s
+            .push_signal(PushSignalInput {
+                module_id: "agent-gate".into(),
+                title: "删库确认".into(),
+                actions: Some(vec![SignalAction {
+                    id: "reject".into(),
+                    label: "暂不执行".into(),
+                    style: "subtle".into(),
+                    action_type: SignalActionType::Dismiss,
+                    target: None,
+                    minutes: None,
+                    payload: None,
+                }]),
+                ..Default::default()
+            })
+            .unwrap();
+        s.act_signal(&s_rej.id, SignalActionType::Dismiss, Some("reject"), None)
+            .unwrap();
+        let w_rej = s.wait_for_signal_decision(&s_rej.id, 1_000, 25).unwrap();
+        assert_eq!(w_rej.state, "resolved");
+        assert!(!w_rej.approved);
+        assert_eq!(w_rej.label.as_deref(), Some("暂不执行"));
+
+        // 2. Snooze -> state="snoozed" + approved=false + snoozed_until set
+        let s_snz = s
+            .push_signal(PushSignalInput {
+                module_id: "agent-gate".into(),
+                title: "稍后处理确认".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        s.act_signal(
+            &s_snz.id,
+            SignalActionType::Snooze,
+            None,
+            Some(serde_json::json!({ "minutes": 30 })),
+        )
+        .unwrap();
+        let w_snz = s.wait_for_signal_decision(&s_snz.id, 1_000, 25).unwrap();
+        assert_eq!(w_snz.state, "snoozed");
+        assert!(!w_snz.approved);
+        assert!(w_snz.snoozed_until.is_some());
+
+        // 3. Timeout leaves unread signal alive in DB for async follow-up
+        let s_to = s
+            .push_signal(PushSignalInput {
+                module_id: "agent-gate".into(),
+                title: "超时保活信号".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let w_to = s.wait_for_signal_decision(&s_to.id, 60, 25).unwrap();
+        assert_eq!(w_to.state, "timeout");
+        assert!(!w_to.approved);
+        assert_eq!(s.get_signal(&s_to.id).unwrap().status, SignalStatus::Unread);
+
+        // 4. Expired signal returns state="expired"
+        let s_exp = s
+            .push_signal(PushSignalInput {
+                module_id: "agent-gate".into(),
+                title: "过期信号".into(),
+                expires_at: Some(crate::time_util::now_ms() - 10),
+                ..Default::default()
+            })
+            .unwrap();
+        let w_exp = s.wait_for_signal_decision(&s_exp.id, 1_000, 25).unwrap();
+        assert_eq!(w_exp.state, "expired");
+        assert!(!w_exp.approved);
+    }
 }

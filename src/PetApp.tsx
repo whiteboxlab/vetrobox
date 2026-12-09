@@ -974,39 +974,92 @@ export default function PetApp() {
               signalId: b.signalId,
             };
           }
+          // Quiet Pet-only resume: enqueue / ack / dismiss / webhook decisions NEVER hijack focus by expanding the main window!
+          if (
+            act.type === "enqueue" ||
+            act.type === "dismiss" ||
+            act.type === "webhook"
+          ) {
+            arbiterRef.current.clearBackoff(b.dedupKey || b.signalId);
+            triggerBounce();
+            submitArbiterBubble(
+              0,
+              {
+                kind: "chat",
+                message:
+                  act.type === "dismiss"
+                    ? `已反馈「${act.label || "暂不执行"}」`
+                    : `已确认「${act.label || "放行"}」，后台将继续执行~`,
+                autoHideMs: 2800,
+              },
+              { moodOverride: "idle" },
+            );
+            void syncPack(false);
+            return;
+          }
         }
       } catch {
         // fallback to opening main window
       }
-      dismissBubble();
+      dismissBubble(false);
       await handleExpand(targetItemId, moduleNav);
     },
-    [dismissBubble, handleExpand],
+    [dismissBubble, handleExpand, submitArbiterBubble, syncPack, triggerBounce],
   );
 
   const handleSignalMute = useCallback(
     async (b: PetBubbleState, minutes: number) => {
+      const sig = b.signalId
+        ? recentSignalsRef.current.get(b.signalId) ??
+          bootRef.current?.signals?.find((s) => s.id === b.signalId)
+        : undefined;
+      const act2 = sig?.actions?.[1];
+
+      // If the signal declares an explicit 2nd action (e.g. "暂不执行|dismiss"), execute it faithfully so waiting Agents wake immediately!
+      if (b.signalId && act2 && act2.type !== "snooze") {
+        try {
+          await api.actSignal(b.signalId, act2.type, act2.id, act2.payload ?? null);
+        } catch {
+          // still provide local confirmation
+        }
+        arbiterRef.current.clearBackoff(b.dedupKey || b.signalId);
+        triggerBounce();
+        submitArbiterBubble(
+          0,
+          {
+            kind: "chat",
+            message: `已反馈「${act2.label || "已处理"}」`,
+            autoHideMs: 2600,
+          },
+          { moodOverride: "idle" },
+        );
+        void syncPack(false);
+        return;
+      }
+
+      const effMin = act2?.minutes ?? minutes;
       const key =
         b.dedupKey || `${b.moduleId || "global"}:${b.signalId || b.title || "alert"}`;
-      signalRouterRef.current.muteKey(key, minutes, Date.now());
+      signalRouterRef.current.muteKey(key, effMin, Date.now());
       if (b.signalId) {
         try {
-          await api.actSignal(b.signalId, "snooze", null, { minutes });
+          await api.actSignal(b.signalId, "snooze", act2?.id ?? null, { minutes: effMin });
         } catch {
           // still mute locally even if preview/store lacks signal id
         }
       }
       triggerBounce();
-      presentBubble(
+      submitArbiterBubble(
+        0,
         {
           kind: "chat",
-          message: `已静音 ${minutes} 分钟，期间不会再打扰你。`,
-          autoHideMs: 3600,
+          message: `已静音 ${effMin} 分钟，期间不会再打扰你。`,
+          autoHideMs: 3200,
         },
-        "idle",
+        { moodOverride: "idle" },
       );
     },
-    [presentBubble, triggerBounce],
+    [submitArbiterBubble, syncPack, triggerBounce],
   );
 
   const handleBubbleComplete = useCallback(

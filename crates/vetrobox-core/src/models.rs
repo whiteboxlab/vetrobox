@@ -1085,6 +1085,37 @@ pub struct SignalAction {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SignalResolution {
+    pub decision: SignalActionType,
+    pub approved: bool,
+    #[serde(default)]
+    pub action_id: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub linked_item_id: Option<String>,
+    #[serde(default)]
+    pub snoozed_until: Option<i64>,
+    #[serde(default)]
+    pub outbox_seq: Option<i64>,
+    pub resolved_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SignalWaitResult {
+    pub state: String, // "resolved" | "snoozed" | "expired" | "timeout"
+    pub approved: bool,
+    pub signal_id: String,
+    pub decision: Option<SignalActionType>,
+    pub action_id: Option<String>,
+    pub label: Option<String>,
+    pub linked_item_id: Option<String>,
+    pub snoozed_until: Option<i64>,
+    pub waited_ms: u64,
+    pub signal: SignalRecord,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SignalRecord {
     pub id: String,
     pub module_id: String,
@@ -1102,6 +1133,8 @@ pub struct SignalRecord {
     pub status: SignalStatus,
     pub snoozed_until: Option<i64>,
     pub expires_at: Option<i64>,
+    #[serde(default)]
+    pub resolution: Option<SignalResolution>,
     pub created_at: i64,
     pub updated_at: i64,
 }
