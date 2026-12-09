@@ -28,6 +28,7 @@ const SKIP_TAGS = ["临时加班", "生病休息", "外出安排", "优先级调
 export interface TopBarProps {
   onCollapseToPet: () => void;
   onEnterShowcase: () => void;
+  onRequestClose?: () => void;
   leftExtra?: ReactNode;
   /** Hide top pending pill on Home ("今天") to avoid duplicate counts */
   isHome?: boolean;
@@ -63,6 +64,7 @@ export interface TopBarProps {
 export function TopBar({
   onCollapseToPet,
   onEnterShowcase,
+  onRequestClose,
   leftExtra,
   isHome = true,
   activeModule = null,
@@ -137,6 +139,10 @@ export function TopBar({
   }, [pendingOpen]);
 
   const handleClose = async () => {
+    if (onRequestClose) {
+      onRequestClose();
+      return;
+    }
     if (isTauri()) {
       const { getCurrentWindow } = await import("@tauri-apps/api/window");
       await getCurrentWindow().close();

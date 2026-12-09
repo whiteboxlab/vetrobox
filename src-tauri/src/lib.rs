@@ -1162,6 +1162,36 @@ fn save_pet_position(app: AppHandle, state: State<'_, AppState>) -> std::result:
     Ok(())
 }
 
+/// Quietly hide main & pet windows to the system tray (zero native OS notifications).
+#[tauri::command]
+fn hide_to_tray(app: AppHandle, state: State<'_, AppState>) -> std::result::Result<(), String> {
+    if let Some(pet_win) = app.get_webview_window("pet") {
+        if pet_win.is_visible().unwrap_or(false) {
+            persist_pet_outer_position(&pet_win, &state.store);
+        }
+        let _ = pet_win.hide();
+        let _ = pet_win.emit("vetrobox://pet-visible", false);
+    }
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.emit("vetrobox://main-visible", false);
+        let _ = main_win.hide();
+    }
+    Ok(())
+}
+
+/// Cleanly exit VetroBox and remove ipc.json so CLI `vb signal ask` immediately detects host_offline.
+#[tauri::command]
+fn quit_app(app: AppHandle, state: State<'_, AppState>) -> std::result::Result<(), String> {
+    if let Some(pet_win) = app.get_webview_window("pet") {
+        if pet_win.is_visible().unwrap_or(false) {
+            persist_pet_outer_position(&pet_win, &state.store);
+        }
+    }
+    remove_ipc_endpoint(&state.data_dir);
+    app.exit(0);
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct PetCursorLocal {
     pub inside: bool,
@@ -1516,6 +1546,8 @@ pub fn run() {
             open_external_safe,
             expand_from_pet,
             collapse_to_pet,
+            hide_to_tray,
+            quit_app,
             save_pet_position,
             set_pet_passthrough,
             get_pet_cursor_local,

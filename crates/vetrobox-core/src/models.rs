@@ -337,6 +337,10 @@ fn default_glass_blur() -> f64 {
     9.0
 }
 
+fn default_close_action() -> String {
+    "ask".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     /// Hour of day when daily routines roll over (0..=12). Default: 3 (03:00).
@@ -361,6 +365,9 @@ pub struct AppSettings {
     pub evening_checkin_hhmm: String,
     #[serde(default)]
     pub custom_skill_dirs: Vec<String>,
+    /// Behavior when clicking main window `×`: "ask" | "pet" | "tray" | "quit"
+    #[serde(default = "default_close_action")]
+    pub close_action: String,
 }
 
 impl Default for AppSettings {
@@ -385,6 +392,7 @@ impl Default for AppSettings {
             pet_scale: 1.0,
             evening_checkin_hhmm: "22:00".to_string(),
             custom_skill_dirs: Vec::new(),
+            close_action: default_close_action(),
         }
     }
 }

@@ -460,6 +460,7 @@ fn cli_e2e_signal_ask_wakes_immediately_on_approve_and_reject_across_processes()
                 "6",
                 "--poll-ms",
                 "30",
+                "--wait-offline",
                 "--json",
             ])
             .env("VETROBOX_DATA_DIR", &data_dir_for_thread)
@@ -549,4 +550,37 @@ fn cli_e2e_signal_ask_wakes_immediately_on_approve_and_reject_across_processes()
     assert_eq!(waited["state"], "resolved");
     assert_eq!(waited["approved"], false);
     assert_eq!(waited["label"], "暂不执行");
+}
+
+#[test]
+fn cli_e2e_signal_ask_returns_host_offline_immediately_when_desktop_not_running() {
+    let env = IsolatedEnv::new("ask-offline");
+    let started = std::time::Instant::now();
+    // Even with --timeout 300, when VetroBox desktop isn't running it must return host_offline immediately!
+    let data = env.run_json_ok(&[
+        "--agent",
+        "grok-build",
+        "signal",
+        "ask",
+        "--title",
+        "桌面端离线快返测试",
+        "--timeout",
+        "300",
+        "--json",
+    ]);
+    let elapsed = started.elapsed();
+    assert_eq!(data["state"], "host_offline");
+    assert_eq!(data["approved"], false);
+    assert!(
+        elapsed < std::time::Duration::from_secs(2),
+        "expected instant host_offline return, took {:?}",
+        elapsed
+    );
+
+    // Signal MUST stay safely persisted as unread in SQLite so the user sees it upon next launch
+    let sig_id = data["signal_id"].as_str().unwrap();
+    let st = vetrobox_core::Store::open_dir(&env.data_dir).unwrap();
+    let stored = st.get_signal(sig_id).unwrap();
+    assert_eq!(stored.status, vetrobox_core::models::SignalStatus::Unread);
+    assert_eq!(stored.title, "桌面端离线快返测试");
 }

@@ -2025,7 +2025,67 @@ mod tests {
                 assert_eq!(sig.hit_count, expected_hits);
             }
 
-            // 4. Confirm live host Store sees the exact persisted cross-process writes
+            // 4. Real CLI `signal ask` (WITHOUT --wait-offline!) against LIVE dual IPC server ->
+            //    delivers SignalArrived to host, blocks until host calls act_signal, then wakes <300ms with approved=true!
+            let ask_cli_bin = cli_bin.clone();
+            let ask_data_dir = data_dir.clone();
+            let ask_home = fake_home.clone();
+            let ask_handle = std::thread::spawn(move || {
+                std::process::Command::new(&ask_cli_bin)
+                    .args([
+                        "--agent",
+                        "claude-code",
+                        "signal",
+                        "ask",
+                        "--title",
+                        "真桌面在线拍板续跑测试",
+                        "--timeout",
+                        "6",
+                        "--poll-ms",
+                        "30",
+                        "--json",
+                    ])
+                    .env("VETROBOX_DATA_DIR", &ask_data_dir)
+                    .env("USERPROFILE", &ask_home)
+                    .env("HOME", &ask_home)
+                    .output()
+                    .expect("failed to spawn vetrobox signal ask")
+            });
+
+            let mut ask_sig_id = None;
+            for _ in 0..8 {
+                let ev = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                    .await
+                    .expect("timed out waiting for live ask SignalArrived")
+                    .unwrap();
+                if let HostNotify::SignalArrived(sig) = ev {
+                    if sig.module_id == "agent-gate" {
+                        ask_sig_id = Some(sig.id);
+                        break;
+                    }
+                }
+            }
+            let live_ask_id = ask_sig_id.expect("host did not receive SignalArrived from signal ask");
+            // Simulate user clicking「确认放行」on Desktop Pet / Main Window
+            {
+                let mut st = store.lock().unwrap();
+                st.act_signal(
+                    &live_ask_id,
+                    SignalActionType::Enqueue,
+                    Some("approve"),
+                    None,
+                )
+                .unwrap();
+            }
+            let ask_out = ask_handle.join().unwrap();
+            assert!(ask_out.status.success());
+            let ask_json: serde_json::Value = serde_json::from_slice(&ask_out.stdout).unwrap();
+            assert_eq!(ask_json["ok"], true);
+            assert_eq!(ask_json["data"]["state"], "resolved");
+            assert_eq!(ask_json["data"]["approved"], true);
+            assert_eq!(ask_json["data"]["label"], "确认放行");
+
+            // 5. Confirm live host Store sees the exact persisted cross-process writes
             {
                 let st = store.lock().unwrap();
                 let now = chrono::Utc::now().timestamp_millis();

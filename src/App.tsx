@@ -29,9 +29,10 @@ import { SubWorkbenchStage } from "./components/SubWorkbenchStage";
 import { AnchorDrawer } from "./components/AnchorDrawer";
 import { ExtensionsView, type ExtensionsSubTab } from "./components/ExtensionsView";
 import { CreateModal } from "./components/CreateModal";
+import { CloseChoiceModal, type CloseChoice } from "./components/CloseChoiceModal";
 import { FocusWidget } from "./components/FocusWidget";
 import { ReminderCard } from "./components/ReminderCard";
-import { ToastStack, type ToastItem } from "./components/ToastStack";
+import { ToastStack, type ToastAction, type ToastItem } from "./components/ToastStack";
 import { WallpaperStage } from "./components/WallpaperStage";
 import { PetMedia } from "./components/PetMedia";
 import { ChevronRight, Database, EyeOff, Plus, Radio, Sparkles } from "lucide-react";
@@ -159,9 +160,17 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [revealMainWindow]);
 
-  const [selectedId, setSelectedId] = useState<string | null>(
-    () => new URLSearchParams(window.location.search).get("open"),
+  const [selectedId, setSelectedId] = useState<string | null>(() => {
+    const o = new URLSearchParams(window.location.search).get("open");
+    return o && o !== "close" ? o : null;
+  });
+  const [closeModalOpen, setCloseModalOpen] = useState<boolean>(
+    () => new URLSearchParams(window.location.search).get("open") === "close",
   );
+  const activeTabRef = useRef<ActiveTab>(activeTab);
+  activeTabRef.current = activeTab;
+  const activeModuleIdRef = useRef<string | null>(activeModuleId);
+  activeModuleIdRef.current = activeModuleId;
   const [createOpen, setCreateOpen] = useState(false);
   const [createSlot, setCreateSlot] = useState<{
     start?: number;
@@ -200,13 +209,21 @@ export default function App() {
   const bootModulesRef = useRef<BootstrapPayload["modules"]>([]);
 
   const pushToast = useCallback(
-    (kind: ToastItem["kind"], message: string, onUndo?: () => void) => {
+    (
+      kind: ToastItem["kind"],
+      message: string,
+      onUndo?: () => void,
+      extra?: { title?: string; actions?: ToastAction[]; durationMs?: number },
+    ) => {
       const id = `t-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`;
-      setToasts((prev) => [...prev.slice(-3), { id, kind, message, onUndo }]);
+      setToasts((prev) => [
+        ...prev.slice(-3),
+        { id, kind, title: extra?.title, message, onUndo, actions: extra?.actions },
+      ]);
       if (kind !== "error") {
         window.setTimeout(() => {
           setToasts((prev) => prev.filter((x) => x.id !== id));
-        }, 4200);
+        }, extra?.durationMs ?? 4200);
       }
     },
     [],
@@ -369,15 +386,31 @@ export default function App() {
           }
         }),
       );
-      // External module signals NEVER trigger full-screen ReminderCard
+      // External module & AI confirmation signals NEVER trigger full-screen ReminderCard or OS notifications.
+      // When user is viewing another tab inside VetroBox, surface our own sleek interactive glass Toast!
       unsubs.push(
         await listen<SignalRecord>("vetrobox://signal-arrived", (ev) => {
           scheduleRemoteRefresh();
-          if (ev.payload?.severity === "critical") {
-            pushToast(
-              "info",
-              `${ev.payload.module_label || ev.payload.module_id}：${ev.payload.title}`,
-            );
+          const sig = ev.payload;
+          if (!sig) return;
+          const offHome =
+            activeTabRef.current !== "timetable" || activeModuleIdRef.current !== null;
+          if (sig.severity === "critical" || (offHome && sig.actions.length > 0)) {
+            const toastActions: ToastAction[] = sig.actions.slice(0, 2).map((act, idx) => ({
+              label: act.label || (idx === 0 ? "确认" : "取消"),
+              primary: idx === 0 && act.type !== "dismiss",
+              onClick: () => {
+                void api
+                  .actSignal(sig.id, act.type, act.id, act.payload ?? null)
+                  .then(() => refresh())
+                  .catch(() => {});
+              },
+            }));
+            pushToast("info", sig.summary || sig.title, undefined, {
+              title: `${sig.module_label || sig.module_id} · ${sig.title}`,
+              actions: toastActions.length > 0 ? toastActions : undefined,
+              durationMs: 10_000,
+            });
           }
         }),
       );
@@ -1023,6 +1056,39 @@ export default function App() {
     }
   }, []);
 
+  const executeCloseAction = useCallback(
+    async (choice: CloseChoice) => {
+      if (choice === "pet") {
+        await handleCollapseToPet();
+      } else if (choice === "tray") {
+        await api.hideToTray();
+      } else {
+        await api.quitApp();
+      }
+    },
+    [handleCollapseToPet],
+  );
+
+  const handleRequestClose = useCallback(() => {
+    const pref = settingsRef.current.close_action ?? "ask";
+    if (pref === "pet" || pref === "tray" || pref === "quit") {
+      void executeCloseAction(pref);
+      return;
+    }
+    setCloseModalOpen(true);
+  }, [executeCloseAction]);
+
+  const handleCloseChoice = useCallback(
+    (choice: CloseChoice, remember: boolean) => {
+      setCloseModalOpen(false);
+      if (remember) {
+        patchSettings({ close_action: choice }, true);
+      }
+      void executeCloseAction(choice);
+    },
+    [executeCloseAction, patchSettings],
+  );
+
   const handleExpandPreview = useCallback(() => {
     setPreviewPetMode(false);
   }, []);
@@ -1372,6 +1438,7 @@ export default function App() {
           <TopBar
             onCollapseToPet={handleCollapseToPet}
             onEnterShowcase={handleEnterShowcase}
+            onRequestClose={handleRequestClose}
             isHome={isHome}
             activeModule={activeModule}
             onGoHome={() => selectTab("timetable")}
@@ -1740,6 +1807,12 @@ export default function App() {
               selectTab("timetable");
               setSelectedId(id);
             }}
+          />
+
+          <CloseChoiceModal
+            open={closeModalOpen}
+            onCancel={() => setCloseModalOpen(false)}
+            onChoose={handleCloseChoice}
           />
 
           <ToastStack

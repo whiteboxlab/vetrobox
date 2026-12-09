@@ -1098,6 +1098,14 @@ export const api = {
     if (isTauri()) await tauriInvoke("collapse_to_pet");
   },
 
+  async hideToTray(): Promise<void> {
+    if (isTauri()) await tauriInvoke("hide_to_tray");
+  },
+
+  async quitApp(): Promise<void> {
+    if (isTauri()) await tauriInvoke("quit_app");
+  },
+
   async expandFromPet(itemId?: string): Promise<void> {
     if (isTauri()) await tauriInvoke("expand_from_pet", { itemId: itemId ?? null });
   },

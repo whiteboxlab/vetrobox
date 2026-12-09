@@ -300,6 +300,9 @@ enum SignalCmd {
         /// Exit with code 124 on timeout (default: exit 0 with state="timeout")
         #[arg(long)]
         fail_on_timeout: bool,
+        /// Keep waiting even if VetroBox desktop app is not running (default: return state="host_offline" immediately)
+        #[arg(long)]
+        wait_offline: bool,
     },
     /// Wait for the human's decision on an existing signal (zero-race via SQLite WAL)
     Wait {
@@ -1141,6 +1144,7 @@ fn run(cli: Cli) -> Result<()> {
                 timeout,
                 poll_ms,
                 fail_on_timeout,
+                wait_offline,
             } => {
                 let eff_module = match module {
                     Some(m) if !m.trim().is_empty() => m.trim().to_string(),
@@ -1192,7 +1196,7 @@ fn run(cli: Cli) -> Result<()> {
                     expires_at: None,
                     ttl_sec: ttl,
                 })?;
-                ipc::try_notify_gui_with_payload(
+                let delivered = ipc::try_notify_gui_with_payload(
                     &data_dir,
                     "signal_arrived",
                     &format!("mod:{}", sig.module_id),
@@ -1200,6 +1204,35 @@ fn run(cli: Cli) -> Result<()> {
                     None,
                     serde_json::to_value(&sig).ok(),
                 );
+                if !delivered && !wait_offline && timeout > 0 {
+                    let offline = SignalWaitResult {
+                        state: "host_offline".to_string(),
+                        approved: false,
+                        signal_id: sig.id.clone(),
+                        decision: None,
+                        action_id: None,
+                        label: None,
+                        linked_item_id: None,
+                        snoozed_until: None,
+                        waited_ms: 0,
+                        signal: sig,
+                    };
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::to_string(&Envelope {
+                                ok: true,
+                                data: offline
+                            })?
+                        );
+                    } else {
+                        println!(
+                            "VetroBox 桌面端未运行（state=host_offline），信号 {} 已保留在库中等待下次打开处理",
+                            &offline.signal_id[..8.min(offline.signal_id.len())]
+                        );
+                    }
+                    return Ok(());
+                }
                 let waited =
                     store.wait_for_signal_decision(&sig.id, timeout.saturating_mul(1000), poll_ms)?;
                 let timed_out = waited.state == "timeout";

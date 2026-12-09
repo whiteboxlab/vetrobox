@@ -185,6 +185,8 @@ export interface AnalyticsReport {
   skip_reasons: CountBucket[];
 }
 
+export type CloseAction = "ask" | "pet" | "tray" | "quit";
+
 export interface AppSettings {
   rollover_hour: number;
   rollover_minute: number;
@@ -205,6 +207,7 @@ export interface AppSettings {
   pet_scale: number;
   evening_checkin_hhmm: string;
   custom_skill_dirs?: string[];
+  close_action?: CloseAction;
 }
 
 export interface PackBackground {
