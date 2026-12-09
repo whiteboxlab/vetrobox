@@ -1,4 +1,5 @@
-export type TimeKind = "fixed" | "open_day" | "ongoing" | "inbox";
+export type TimeKind = "todo" | "untimed";
+export type TaskEffort = "short" | "long";
 export type ItemStatus =
   | "pending"
   | "in_progress"
@@ -57,6 +58,7 @@ export interface Item {
   id: string;
   title: string;
   time_kind: TimeKind;
+  effort?: TaskEffort;
   status: ItemStatus;
   priority: Priority;
   color_tag: string;
@@ -453,6 +455,39 @@ export interface PetPack {
   root_dir?: string | null;
 }
 
+export interface Idea {
+  id: string;
+  content: string;
+  tags: string[];
+  source_agent: string;
+  pinned: boolean;
+  created_at: number;
+  updated_at: number;
+  deleted_at?: number | null;
+}
+
+export interface CreateIdeaInput {
+  content: string;
+  tags?: string[];
+  pinned?: boolean;
+  source_agent?: string;
+}
+
+export interface UpdateIdeaInput {
+  content?: string;
+  tags?: string[];
+  pinned?: boolean;
+}
+
+export interface TransientNotice {
+  id: string;
+  agent: string;
+  title?: string | null;
+  message: string;
+  level: "info" | "warn" | "critical" | string;
+  created_at: number;
+}
+
 export interface BootstrapPayload {
   settings: AppSettings;
   rollover: RolloverSummary;
@@ -467,11 +502,14 @@ export interface BootstrapPayload {
   modules: ModuleRecord[];
   pulse_widgets: PulseWidget[];
   signals: SignalRecord[];
+  ideas: Idea[];
+  missed_notices?: TransientNotice[];
 }
 
 export interface CreateItemInput {
   title: string;
   time_kind?: TimeKind;
+  effort?: TaskEffort;
   priority?: Priority;
   color_tag?: string;
   tags?: string[];
@@ -490,6 +528,7 @@ export interface CreateItemInput {
 export interface UpdateItemInput {
   title?: string;
   time_kind?: TimeKind;
+  effort?: TaskEffort;
   status?: ItemStatus;
   priority?: Priority;
   color_tag?: string;

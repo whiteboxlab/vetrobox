@@ -62,7 +62,7 @@ export const InboxRail = memo(function InboxRail({
   const allInbox = items.filter(
     (i) =>
       !i.is_daily &&
-      i.time_kind === "inbox" &&
+      i.time_kind === "todo" &&
       i.status !== "completed" &&
       i.status !== "skipped" &&
       i.status !== "archived",
@@ -71,7 +71,8 @@ export const InboxRail = memo(function InboxRail({
   const ongoingItems = items.filter(
     (i) =>
       !i.is_daily &&
-      i.time_kind === "ongoing" &&
+      i.time_kind === "untimed" &&
+      i.effort === "long" &&
       i.status !== "completed" &&
       i.status !== "archived",
   );

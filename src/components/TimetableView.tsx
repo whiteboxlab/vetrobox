@@ -8,6 +8,7 @@ import {
   ChevronRight,
   FileText,
   Flame,
+  Lightbulb,
   Pause,
   Play,
   Plus,
@@ -22,6 +23,7 @@ import type {
   AiIntegrationStatus,
   DailyItemView,
   FocusSession,
+  Idea,
   Item,
   ItemStatus,
   ModuleRecord,
@@ -34,6 +36,7 @@ import {
   daysElapsed,
   formatDueRelative,
   formatHM,
+  formatSmartTime,
   getAgentStyle,
   getEventPaletteSlot,
   isAiAgent,
@@ -43,17 +46,21 @@ import {
   buildUnifiedTodayFeed,
   formatSignalActionLabel,
   getFlexibleDotTone,
-  isLiveScheduledItem,
   pickNowCandidate,
+  resolveCalendarAnchorMs,
   sameLocalDay,
   selectHomePulseTiles,
+  sortDailyViews,
 } from "../lib/workbenchLogic";
 import { Tooltip } from "./Tooltip";
 
 export interface TimetableViewProps {
   items: Item[];
   dailies: DailyItemView[];
+  ideas: Idea[];
   rollover: RolloverSummary;
+  rolloverHour: number;
+  rolloverMinute: number;
   modules: ModuleRecord[];
   pulseWidgets: PulseWidget[];
   signals: SignalRecord[];
@@ -67,6 +74,7 @@ export interface TimetableViewProps {
   focusPausedAtMs: number | null;
   onSelectItem: (id: string) => void;
   onCompleteItem: (id: string) => void;
+  onStartEarlyItem: (id: string) => void;
   onDeferTomorrow: (id: string) => void;
   onUpdatePlaybook: (id: string, pb: ActionPlaybook) => void;
   onToggleDaily: (itemId: string, done: boolean) => void;
@@ -76,14 +84,16 @@ export interface TimetableViewProps {
     status: ItemStatus,
     skipReason?: string,
   ) => void;
-  onQuickAddToday: (title: string) => void;
-  onScheduleDrop: (itemId: string, startMs: number, endMs: number | null) => void;
+  onQuickAddTodo: (title: string) => void;
+  onQuickAddUntimed: (title: string) => void;
+  onQuickAddIdea: (content: string) => void;
+  onOpenIdeasDrawer: () => void;
+  onScheduleDrop: (itemId: string, startMs: number, dueMs: number | null) => void;
   onCreateAtSlot: (startMs: number, endMs: number) => void;
   onStartFocus: (itemId: string | null) => void;
   onToggleFocusPause: () => void;
   onStopFocus: (completed: boolean) => void;
   onOpenPlanHabits: () => void;
-  onOpenPlanBacklog: () => void;
   onOpenModuleDrawer: () => void;
   onQuickInstallAi: () => void;
   onOpenModule: (moduleId: string, route?: string | null) => void;
@@ -91,6 +101,7 @@ export interface TimetableViewProps {
 }
 
 type ScheduleMode = "day" | "three_day" | "week";
+type UntimedFilter = "all" | "long" | "short";
 
 const WD_NAMES = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
 
@@ -110,30 +121,10 @@ function sameDay(a: Date, b: Date): boolean {
   return sameLocalDay(a, b);
 }
 
-function formatDurationBadge(
-  startMs: number,
-  endMs: number | null,
-  plannedMin?: number | null,
-): string {
-  const mins =
-    endMs != null
-      ? Math.max(15, Math.round((endMs - startMs) / 60_000))
-      : plannedMin && plannedMin > 0
-        ? plannedMin
-        : 60;
-  if (mins >= 60 && mins % 60 === 0) return `${mins / 60}h`;
-  if (mins > 60) {
-    const h = Math.floor(mins / 60);
-    const m = mins % 60;
-    return `${h}h${m}m`;
-  }
-  return `${mins}m`;
-}
-
 function formatFocusMinutes(totalMin: number): string {
   const m = Math.max(0, Math.round(totalMin));
-  if (m === 0) return "0 分钟";
-  if (m < 60) return `${m} 分钟`;
+  if (m === 0) return "0m";
+  if (m < 60) return `${m}m`;
   const h = Math.floor(m / 60);
   const rem = m % 60;
   return rem > 0 ? `${h}h ${rem}m` : `${h}h`;
@@ -174,7 +165,10 @@ function statusDotColor(status: PulseWidget["status"]): string {
 export const TimetableView = memo(function TimetableView({
   items,
   dailies,
+  ideas,
   rollover,
+  rolloverHour,
+  rolloverMinute,
   modules,
   pulseWidgets,
   signals,
@@ -188,17 +182,18 @@ export const TimetableView = memo(function TimetableView({
   focusPausedAtMs,
   onSelectItem,
   onCompleteItem,
-  onDeferTomorrow,
+  onStartEarlyItem,
   onToggleDaily,
-  onQuickAddToday,
+  onQuickAddTodo,
+  onQuickAddUntimed,
+  onQuickAddIdea,
+  onOpenIdeasDrawer,
   onScheduleDrop,
   onCreateAtSlot,
   onStartFocus,
   onToggleFocusPause,
   onStopFocus,
   onOpenPlanHabits,
-  onOpenPlanBacklog,
-  onOpenModuleDrawer,
   onQuickInstallAi,
   onOpenModule,
   onActSignal,
@@ -206,11 +201,15 @@ export const TimetableView = memo(function TimetableView({
   const [mode, setMode] = useState<ScheduleMode>("day");
   const [anchorDate, setAnchorDate] = useState<Date>(() => startOfDay(new Date()));
   const [nowTick, setNowTick] = useState<Date>(() => new Date());
-  const [draft, setDraft] = useState("");
+  const [todoDraft, setTodoDraft] = useState("");
+  const [untimedDraft, setUntimedDraft] = useState("");
+  const [ideaDraft, setIdeaDraft] = useState("");
+  const [untimedFilter, setUntimedFilter] = useState<UntimedFilter>("all");
   const [dragDayIdx, setDragDayIdx] = useState<number | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
   const [focusCursor, setFocusCursor] = useState(0);
   const [doneExpanded, setDoneExpanded] = useState(false);
+  const [farExpanded, setFarExpanded] = useState(false);
 
   useEffect(() => {
     const t = window.setInterval(() => setNowTick(new Date()), 60_000);
@@ -257,20 +256,6 @@ export const TimetableView = memo(function TimetableView({
     return out;
   }, [mode, anchorDate]);
 
-  const scheduledItems = useMemo(
-    () =>
-      items.filter(
-        (i) =>
-          !i.deleted_at &&
-          !i.is_daily &&
-          (i.time_kind === "fixed" || i.time_kind === "open_day") &&
-          i.start_at != null &&
-          i.status !== "archived",
-      ),
-    [items],
-  );
-
-  // Unified Today feed via single tested pure logic source (filters expired & snoozed signals)
   const todayFeed = useMemo(
     () =>
       buildUnifiedTodayFeed({
@@ -283,51 +268,52 @@ export const TimetableView = memo(function TimetableView({
     [items, modules, signals, days, nowMs],
   );
 
-  const overdueItems = todayFeed.overdueItems;
-  const actionableSignals = todayFeed.actionableSignals;
-  const todayFlexibleItems = todayFeed.flexibleItems;
-  const hiddenBacklogCount = todayFeed.hiddenBacklogCount;
-  const ongoingItems = todayFeed.ongoingItems;
+  const sortedDailies = useMemo(
+    () => sortDailyViews(dailies, rolloverHour, rolloverMinute),
+    [dailies, rolloverHour, rolloverMinute],
+  );
 
-  // Row 1 Right: Up to 3 native monochrome Pulse tiles (with critical auto-bubble)
   const activePulseTiles = useMemo(
     () => selectHomePulseTiles(modules, pulseWidgets, 3),
     [modules, pulseWidgets],
   );
 
+  // Calendar groups for 3-day / Week view (appointments anchor on start_at, deadline tasks anchor on due_at)
   const dayGroups = useMemo(() => {
+    const calTodos = items.filter(
+      (i) => !i.deleted_at && !i.is_daily && i.time_kind === "todo" && i.status !== "archived",
+    );
     return days.map((day) => {
-      const list = scheduledItems
-        .filter((i) => sameDay(new Date(i.start_at!), day))
-        .sort((a, b) => (a.start_at ?? 0) - (b.start_at ?? 0));
+      const list = calTodos
+        .filter((i) => {
+          const anchor = resolveCalendarAnchorMs(i);
+          return anchor != null && sameDay(new Date(anchor), day);
+        })
+        .sort(
+          (a, b) =>
+            (resolveCalendarAnchorMs(a) ?? 0) - (resolveCalendarAnchorMs(b) ?? 0),
+        );
       const done = list.filter((i) => i.status === "completed");
-      const active = list.filter((i) => i.status !== "completed");
+      const active = list.filter((i) => i.status !== "completed" && i.status !== "skipped");
       return { day, all: list, done, active };
     });
-  }, [days, scheduledItems]);
-
-  const isLiveItem = (it: Item, refMs: number): boolean =>
-    isLiveScheduledItem(it, refMs, activeFocus?.item_id);
+  }, [days, items]);
 
   const todayGroup = dayGroups[0];
   const todayDoneList = todayFeed.completedToday;
-  const todayOpenActionCount = todayFeed.openActionCount;
-  const todayTotalCount = todayFeed.totalActionCount;
-  const todayPct = todayFeed.completionPct;
-  const doneDailyCount = dailies.filter((d) => d.occurrence.status === "completed").length;
+  const doneDailyCount = sortedDailies.filter((d) => d.occurrence.status === "completed").length;
 
-  // Build deterministic focus candidates for "现在做" (including timed daily habits in [-15m, +30m])
   const focusCandidates = useMemo(
     () =>
       buildNowCandidates({
         activeFocus: null,
         items,
-        dailies,
+        dailies: sortedDailies,
         feed: todayFeed,
         anchorDate: todayGroup.day,
         nowMs,
       }),
-    [items, dailies, todayFeed, todayGroup.day, nowMs],
+    [items, sortedDailies, todayFeed, todayGroup.day, nowMs],
   );
 
   const currentCandidate = pickNowCandidate(focusCandidates, focusCursor);
@@ -336,13 +322,6 @@ export const TimetableView = memo(function TimetableView({
     ? items.find((i) => i.id === activeFocus.item_id) ?? null
     : null;
 
-  const heroItemId = activeFocus
-    ? activeFocusItem?.id ?? null
-    : currentCandidate?.kind === "item"
-      ? currentCandidate.item.id
-      : null;
-
-  // AI client connection status for conditional 1-line bar on 0-plugin home
   const connectedAiClients = useMemo(
     () => (aiStatus?.clients ?? []).filter((c) => c.installed),
     [aiStatus],
@@ -353,6 +332,20 @@ export const TimetableView = memo(function TimetableView({
   );
   const showConditionalAiBar =
     connectedAiClients.length === 0 && detectedAiClients.length > 0;
+
+  const visibleUntimed = useMemo(() => {
+    if (untimedFilter === "long") return todayFeed.untimedLong;
+    if (untimedFilter === "short") return todayFeed.untimedShort;
+    return todayFeed.untimedItems;
+  }, [untimedFilter, todayFeed.untimedItems, todayFeed.untimedLong, todayFeed.untimedShort]);
+
+  const sortedIdeas = useMemo(
+    () =>
+      [...ideas].sort(
+        (a, b) => Number(b.pinned) - Number(a.pinned) || b.created_at - a.created_at,
+      ),
+    [ideas],
+  );
 
   const shiftAnchor = (delta: number) => {
     const next = new Date(anchorDate);
@@ -374,7 +367,7 @@ export const TimetableView = memo(function TimetableView({
         clamped % 60,
       ).getTime();
     }
-    return new Date(day.getFullYear(), day.getMonth(), day.getDate(), 9, 30).getTime();
+    return new Date(day.getFullYear(), day.getMonth(), day.getDate(), 18, 0).getTime();
   };
 
   const handleDropOnDay = (day: Date, e: React.DragEvent) => {
@@ -385,11 +378,10 @@ export const TimetableView = memo(function TimetableView({
     const dragged = items.find((x) => x.id === id);
     const targetStart = nextDropTimestamp(day, nowTick);
     const durMs =
-      dragged?.start_at != null && dragged?.end_at != null
-        ? Math.max(30 * 60_000, dragged.end_at - dragged.start_at)
-        : (dragged?.planned_min ?? 60) * 60_000;
-    const nextEnd = dragged?.time_kind === "open_day" ? null : targetStart + durMs;
-    onScheduleDrop(id, targetStart, nextEnd);
+      dragged?.start_at != null && dragged?.due_at != null && dragged.due_at > dragged.start_at
+        ? Math.min(4 * 3_600_000, Math.max(30 * 60_000, dragged.due_at - dragged.start_at))
+        : 60 * 60_000;
+    onScheduleDrop(id, targetStart, targetStart + durMs);
   };
 
   const handleQuickCreateForDay = (day: Date) => {
@@ -397,43 +389,269 @@ export const TimetableView = memo(function TimetableView({
     onCreateAtSlot(st, st + 60 * 60_000);
   };
 
-  const submitDraft = () => {
-    const t = draft.trim();
+  const submitTodoDraft = () => {
+    const t = todoDraft.trim();
     if (!t) return;
-    onQuickAddToday(t);
-    setDraft("");
+    onQuickAddTodo(t);
+    setTodoDraft("");
+  };
+
+  const submitUntimedDraft = () => {
+    const t = untimedDraft.trim();
+    if (!t) return;
+    onQuickAddUntimed(t);
+    setUntimedDraft("");
+  };
+
+  const submitIdeaDraft = () => {
+    const t = ideaDraft.trim();
+    if (!t) return;
+    onQuickAddIdea(t);
+    setIdeaDraft("");
   };
 
   const firstDay = days[0];
   const lastDay = days[days.length - 1];
   const wdFirst = WD_NAMES[(firstDay.getDay() + 6) % 7];
   const hasPlugins = activePulseTiles.length > 0;
-  const firstUnsettled = rollover.unsettled_occurrences[0] ?? null;
+  const unsettledCount = rollover.unsettled_occurrences.length;
+
+  const renderStartedTodoCard = (it: Item) => {
+    const ag = getAgentStyle(it.source.agent);
+    const showAg = isAiAgent(it.source.agent);
+    const due = it.due_at ? formatDueRelative(it.due_at, nowMs) : null;
+    const isOverdue = it.status === "overdue" || due?.state === "overdue";
+    const steps = it.playbook?.steps ?? [];
+    const doneSteps = steps.filter((s) => s.done).length;
+    const isSel = selectedId === it.id;
+    const dotTone = getFlexibleDotTone(it, due?.state);
+    const startText = it.start_at ? formatSmartTime(it.start_at, nowMs, false) : null;
+    const dueText = it.due_at ? formatSmartTime(it.due_at, nowMs, true) : null;
+
+    return (
+      <div
+        key={it.id}
+        draggable
+        onDragStart={(e) => {
+          e.dataTransfer.setData("text/vetrobox-item", it.id);
+          e.dataTransfer.effectAllowed = "move";
+        }}
+        onClick={() => onSelectItem(it.id)}
+        className={`group rounded-2xl px-3.5 py-[8px] border transition-colors cursor-pointer select-none flex items-center justify-between gap-2.5 min-w-0 ${
+          isSel
+            ? "bg-[var(--glass-active-pill)] border-[var(--text-primary)]"
+            : isOverdue
+              ? "bg-[var(--danger-soft)] border-[var(--danger)]/35 hover:brightness-110"
+              : "lg-sub hover:bg-[var(--glass-surface-hover)]"
+        }`}
+      >
+        <div className="flex items-start gap-2.5 min-w-0 flex-1">
+          <Tooltip label="标记完成" side="top">
+            <button
+              type="button"
+              aria-label={`完成 ${it.title}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onCompleteItem(it.id);
+              }}
+              className="group/chk mt-[2px] w-4 h-4 rounded-full border border-[var(--text-muted)] hover:border-[var(--ok)] hover:bg-[var(--ok-soft)] flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+            >
+              <Check className="w-2.5 h-2.5 opacity-0 group-hover/chk:opacity-100 text-[var(--ok)] stroke-[2.5] transition-opacity" />
+            </button>
+          </Tooltip>
+
+          <div className="min-w-0 flex-1">
+            <div className="text-[13px] font-semibold leading-[1.38] text-[var(--text-primary)] truncate">
+              {it.title}
+            </div>
+            <div className="mt-1 flex items-center gap-2 flex-wrap text-[11.5px] text-[var(--text-muted)] tabular">
+              {startText && dueText && (
+                <span className="px-1.5 py-[1px] rounded-md font-mono text-[11px] bg-[var(--glass-surface-soft)] border border-[var(--hairline)] text-[var(--text-secondary)]">
+                  {startText} → {dueText}
+                </span>
+              )}
+              {steps.length > 0 && (
+                <span className="font-mono">
+                  {doneSteps}/{steps.length} 步
+                </span>
+              )}
+              {showAg && <span className="font-mono">{ag.short}</span>}
+              {it.has_detail && steps.length === 0 && <FileText className="w-3 h-3 shrink-0" />}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {due && (
+            <span
+              className="text-[11.5px] tabular whitespace-nowrap"
+              style={{
+                color:
+                  dotTone === "danger"
+                    ? "var(--danger)"
+                    : dotTone === "warn"
+                      ? "var(--warn)"
+                      : "var(--text-muted)",
+                fontWeight: dotTone ? 600 : 500,
+              }}
+            >
+              {due.text}
+            </span>
+          )}
+          <Tooltip label="开始计时" side="top">
+            <button
+              type="button"
+              aria-label={`开始计时 ${it.title}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onStartFocus(it.id);
+              }}
+              className="opacity-0 group-hover:opacity-100 w-6.5 h-6.5 rounded-full bg-[var(--glass-popover)] border border-[var(--hairline-strong)] flex items-center justify-center shrink-0 transition-opacity cursor-pointer"
+            >
+              <Play className="w-3 h-3 ml-0.5 text-[var(--text-primary)]" />
+            </button>
+          </Tooltip>
+        </div>
+      </div>
+    );
+  };
+
+  const renderUpcomingTodoCard = (it: Item) => {
+    const ag = getAgentStyle(it.source.agent);
+    const showAg = isAiAgent(it.source.agent);
+    const steps = it.playbook?.steps ?? [];
+    const doneSteps = steps.filter((s) => s.done).length;
+    const isSel = selectedId === it.id;
+    const startText = it.start_at ? formatSmartTime(it.start_at, nowMs, true) : null;
+
+    return (
+      <div
+        key={it.id}
+        draggable
+        onDragStart={(e) => {
+          e.dataTransfer.setData("text/vetrobox-item", it.id);
+          e.dataTransfer.effectAllowed = "move";
+        }}
+        onClick={() => onSelectItem(it.id)}
+        className={`group rounded-2xl px-3.5 py-[8px] border transition-colors cursor-pointer select-none flex items-center justify-between gap-2.5 min-w-0 ${
+          isSel
+            ? "bg-[var(--glass-active-pill)] border-[var(--text-primary)]"
+            : "bg-[var(--glass-surface-soft)] border-[var(--hairline)] hover:bg-[var(--glass-surface-hover)]"
+        }`}
+      >
+        <div className="flex items-start gap-2.5 min-w-0 flex-1">
+          <Tooltip label="标记完成" side="top">
+            <button
+              type="button"
+              aria-label={`完成 ${it.title}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onCompleteItem(it.id);
+              }}
+              className="group/chk mt-[2px] w-4 h-4 rounded-full border border-[var(--text-muted)]/75 hover:border-[var(--ok)] hover:bg-[var(--ok-soft)] flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+            >
+              <Check className="w-2.5 h-2.5 opacity-0 group-hover/chk:opacity-100 text-[var(--ok)] stroke-[2.5] transition-opacity" />
+            </button>
+          </Tooltip>
+
+          <div className="min-w-0 flex-1">
+            <div className="text-[13px] font-medium leading-[1.38] text-[var(--text-primary)] truncate">
+              {it.title}
+            </div>
+            <div className="mt-1 flex items-center gap-2 flex-wrap text-[11.5px] text-[var(--text-muted)] tabular">
+              {startText && (
+                <span className="px-1.5 py-[1px] rounded-md font-mono text-[11px] bg-[var(--glass-surface-soft)] border border-[var(--hairline)] text-[var(--text-secondary)]">
+                  {startText} 开始
+                </span>
+              )}
+              {steps.length > 0 && (
+                <span className="font-mono">
+                  {doneSteps}/{steps.length} 步
+                </span>
+              )}
+              {showAg && <span className="font-mono">{ag.short}</span>}
+            </div>
+          </div>
+        </div>
+
+        {/* Upcoming tasks intentionally omit right-side deadline countdown; offer hover quick-start */}
+        <Tooltip label="提前开始" side="top">
+          <button
+            type="button"
+            aria-label={`提前开始 ${it.title}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onStartEarlyItem(it.id);
+            }}
+            className="hidden group-hover:inline-flex w-6.5 h-6.5 rounded-full bg-[var(--glass-popover)] border border-[var(--hairline-strong)] items-center justify-center shrink-0 cursor-pointer"
+          >
+            <Play className="w-3 h-3 ml-0.5 text-[var(--text-primary)]" />
+          </button>
+        </Tooltip>
+      </div>
+    );
+  };
+
+  const heroOverdueBadge =
+    !activeFocus &&
+    currentCandidate?.kind === "item" &&
+    currentCandidate.urgent &&
+    currentCandidate.item.due_at
+      ? formatDueRelative(currentCandidate.item.due_at, nowMs).text
+      : null;
 
   return (
     <section
       data-glass-region="timetable"
-      className="lg-panel lg-sheen flex-1 min-w-0 min-h-0 rounded-[22px] p-4 overflow-y-auto glass-scroll flex flex-col gap-3"
+      className="lg-panel lg-sheen flex-1 min-w-0 min-h-0 rounded-[22px] p-4 overflow-hidden flex flex-col gap-3"
     >
-      {/* Compact Header */}
+      {/* Compact Header with inline Today Progress */}
       <div className="relative z-10 pb-2.5 border-b border-[var(--hairline)] flex items-center justify-between gap-3 flex-wrap shrink-0">
-        <div className="flex items-baseline gap-2.5 flex-wrap">
-          <h1 className="text-[17px] font-bold tracking-tight m-0 flex items-center gap-2 text-[var(--text-primary)]">
+        <div className="flex items-baseline gap-3 flex-wrap min-w-0">
+          <h1 className="text-[17px] font-bold tracking-tight m-0 flex items-center gap-2 text-[var(--text-primary)] whitespace-nowrap">
             <CalendarDays className="w-4.5 h-4.5 text-[var(--accent)]" />
             {mode === "day"
               ? `${firstDay.getMonth() + 1}月${firstDay.getDate()}日 · ${wdFirst}`
               : `${firstDay.getFullYear()}年 ${firstDay.getMonth() + 1}月`}
           </h1>
-          <span className="text-[12px] text-[var(--text-muted)] tabular">
-            {mode === "day"
-              ? todayOpenActionCount > 0
-                ? `今天还剩 ${todayOpenActionCount} 件事`
-                : "今天的事情已经全部做完"
-              : `${firstDay.getMonth() + 1}/${firstDay.getDate()} – ${lastDay.getMonth() + 1}/${lastDay.getDate()}`}
-          </span>
+          <div className="flex items-center gap-2 text-[12px] text-[var(--text-muted)] tabular flex-wrap">
+            {mode === "day" ? (
+              <>
+                <span>
+                  已完成 {todayDoneList.length}/{todayFeed.totalTodayActionCount}
+                </span>
+                <span className="opacity-40">·</span>
+                <span>
+                  每日 {doneDailyCount}/{sortedDailies.length}
+                </span>
+                {todayFocusMin > 0 && (
+                  <>
+                    <span className="opacity-40">·</span>
+                    <span>专注 {formatFocusMinutes(todayFocusMin)}</span>
+                  </>
+                )}
+                {showConditionalAiBar && (
+                  <button
+                    type="button"
+                    disabled={aiInstalling}
+                    onClick={onQuickInstallAi}
+                    className="ml-1 h-6 px-2.5 rounded-full text-[11px] font-semibold bg-[var(--accent)] text-[var(--text-on-accent)] hover:opacity-90 disabled:opacity-50 cursor-pointer inline-flex items-center gap-1 whitespace-nowrap"
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    {aiInstalling ? "接入中…" : "一键接入 AI"}
+                  </button>
+                )}
+              </>
+            ) : (
+              <span>
+                {firstDay.getMonth() + 1}/{firstDay.getDate()} – {lastDay.getMonth() + 1}/
+                {lastDay.getDate()}
+              </span>
+            )}
+          </div>
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="flex items-center gap-2 flex-wrap shrink-0">
           {mode !== "day" && (
             <div className="inline-flex items-center rounded-full bg-[var(--glass-surface-soft)] border border-[var(--hairline)] p-0.5">
               <button
@@ -465,7 +683,7 @@ export const TimetableView = memo(function TimetableView({
           <div className="inline-flex rounded-full p-0.5 bg-[var(--glass-surface-soft)] border border-[var(--hairline)]">
             {(
               [
-                { k: "day", label: "今天" },
+                { k: "day", label: "工作台" },
                 { k: "three_day", label: "近3天" },
                 { k: "week", label: "本周" },
               ] as const
@@ -495,1240 +713,829 @@ export const TimetableView = memo(function TimetableView({
         </div>
       </div>
 
-      {/* ==================== DEFAULT MODE: CLEAN 2-ROW BENTO HOME ==================== */}
+      {/* ==================== DEFAULT MODE: 3-BUCKET WORKBENCH + IDEAS ==================== */}
       {mode === "day" ? (
-        (() => {
-          const { day } = todayGroup;
-          const active = todayFeed.scheduledActive;
-          const isToday = sameDay(day, nowTick);
-          let nowInsertIndex = -1;
-          if (isToday && active.length > 0) {
-            const firstAfterNow = active.findIndex((it) => (it.start_at ?? 0) > nowMs);
-            nowInsertIndex = firstAfterNow >= 0 ? firstAfterNow : active.length;
-          }
-
-          type ClockEntry =
-            | { kind: "now"; key: string }
-            | { kind: "scheduled"; key: string; item: Item };
-
-          const clockEntries: ClockEntry[] = [];
-          active.forEach((it, idx) => {
-            if (isToday && idx === nowInsertIndex) {
-              clockEntries.push({ kind: "now", key: "now-marker" });
-            }
-            clockEntries.push({ kind: "scheduled", key: `sch-${it.id}`, item: it });
-          });
-          if (isToday && active.length > 0 && nowInsertIndex === active.length) {
-            clockEntries.push({ kind: "now", key: "now-marker" });
-          }
-
-          const hasTopAttention = overdueItems.length > 0 || actionableSignals.length > 0;
-          const hasClockTimeline = clockEntries.length > 0;
-          const hasFlexible = todayFlexibleItems.length > 0;
-          const heroOverdueBadge =
-            !activeFocus &&
-            currentCandidate?.kind === "item" &&
-            currentCandidate.urgent &&
-            currentCandidate.item.due_at
-              ? formatDueRelative(currentCandidate.item.due_at).text
-              : null;
-
-          return (
-            <div className="relative z-10 flex-1 min-h-0 flex flex-col gap-3">
-              {/* ROW 1: "现在做" + "今日进度" (0 plugins) OR up to 3 native monochrome status tiles */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 shrink-0">
-                {/* Left: 现在做 */}
-                <div
-                  className={`${
-                    hasPlugins ? "lg:col-span-5" : "lg:col-span-7"
-                  } lg-card rounded-[18px] px-4 py-3.5 flex flex-col justify-between gap-2.5 min-w-0`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className={`w-2 h-2 rounded-full shrink-0 ${
-                          activeFocus && !focusPaused ? "open-pulse" : ""
-                        }`}
-                        style={{
-                          background: activeFocus
-                            ? "var(--ok)"
-                            : currentCandidate?.kind === "item" && currentCandidate.urgent
-                              ? "var(--danger)"
-                              : currentCandidate?.kind === "signal" &&
-                                  currentCandidate.signal.severity === "critical"
-                                ? "var(--danger)"
-                                : "var(--text-secondary)",
-                        }}
-                      />
-                      <span className="text-[12px] font-semibold text-[var(--text-secondary)]">
-                        现在做
-                      </span>
-                      {heroOverdueBadge && (
-                        <span className="text-[11.5px] font-semibold text-[var(--danger)] tabular whitespace-nowrap">
-                          {heroOverdueBadge}
-                        </span>
-                      )}
-                      {activeFocus && (
-                        <span className="text-[11.5px] text-[var(--text-muted)]">
-                          {focusPaused ? "已暂停" : "计时中"}
-                        </span>
-                      )}
-                    </div>
-
-                    {!activeFocus && focusCandidates.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => setFocusCursor((c) => c + 1)}
-                        className="h-6.5 px-2.5 rounded-full text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                      >
-                        <RefreshCw className="w-3 h-3" /> 换一件
-                      </button>
-                    )}
-                  </div>
-
-                  {/* Hero focus body */}
-                  {activeFocus ? (
-                    <div className="flex items-center justify-between gap-3 flex-wrap">
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-baseline gap-2.5 flex-wrap">
-                          <span className="tabular font-mono text-[22px] font-bold tracking-tight text-[var(--text-primary)] leading-none">
-                            {formatStopwatch(elapsedSec)}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => activeFocusItem && onSelectItem(activeFocusItem.id)}
-                            className="text-[14px] font-semibold text-[var(--text-primary)] hover:opacity-85 truncate text-left cursor-pointer"
-                          >
-                            {activeFocusItem?.title || "自由计时"}
-                          </button>
-                        </div>
-                        {activeFocusItem?.playbook?.steps.some((s) => !s.done) && (
-                          <div className="mt-1 text-[12px] text-[var(--text-muted)] truncate">
-                            下一步：{activeFocusItem.playbook.steps.find((s) => !s.done)?.text}
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={onToggleFocusPause}
-                          className="h-8 px-3 rounded-full text-[12px] font-medium bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                        >
-                          {focusPaused ? (
-                            <>
-                              <Play className="w-3 h-3" /> 继续
-                            </>
-                          ) : (
-                            <>
-                              <Pause className="w-3 h-3" /> 暂停
-                            </>
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onStopFocus(true);
-                            if (activeFocusItem) {
-                              if (activeFocusItem.is_daily) {
-                                // Safely settle today's occurrence without corrupting the daily template Item!
-                                onToggleDaily(activeFocusItem.id, true);
-                              } else if (activeFocusItem.status !== "completed") {
-                                onCompleteItem(activeFocusItem.id);
-                              }
-                            }
-                          }}
-                          className="h-8 px-3.5 rounded-full text-[12px] font-semibold bg-[var(--accent)] text-[var(--text-on-accent)] hover:opacity-90 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                        >
-                          <Check className="w-3.5 h-3.5 stroke-[2.5]" />{" "}
-                          {activeFocusItem?.is_daily ? "完成打卡" : "完成"}
-                        </button>
-                        <Tooltip label="仅结束计时，不标记完成" side="top">
-                          <button
-                            type="button"
-                            aria-label="结束计时"
-                            onClick={() => onStopFocus(true)}
-                            className="h-8 w-8 rounded-full bg-[var(--glass-surface-soft)] border border-[var(--hairline)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] inline-flex items-center justify-center cursor-pointer"
-                          >
-                            <Square className="w-3 h-3 fill-current" />
-                          </button>
-                        </Tooltip>
-                      </div>
-                    </div>
-                  ) : currentCandidate?.kind === "item" ? (
-                    <div className="flex flex-col gap-2">
-                      <div className="flex items-center justify-between gap-3 flex-wrap">
-                        <button
-                          type="button"
-                          onClick={() => onSelectItem(currentCandidate.item.id)}
-                          className="text-[15.5px] font-semibold text-[var(--text-primary)] hover:opacity-85 truncate text-left cursor-pointer min-w-0 flex-1"
-                        >
-                          {currentCandidate.item.title}
-                        </button>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => onStartFocus(currentCandidate.item.id)}
-                            className="h-8 px-3.5 rounded-full text-[12px] font-semibold bg-[var(--accent)] text-[var(--text-on-accent)] hover:opacity-90 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                          >
-                            <Play className="w-3 h-3 fill-current" /> 开始计时
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onCompleteItem(currentCandidate.item.id)}
-                            className="h-8 px-3 rounded-full text-[12px] font-medium bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                          >
-                            <Check className="w-3.5 h-3.5" /> 已完成
-                          </button>
-                        </div>
-                      </div>
-
-                      {currentCandidate.item.playbook &&
-                        currentCandidate.item.playbook.steps.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => onSelectItem(currentCandidate.item.id)}
-                            className="self-start text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer tabular transition-colors"
-                          >
-                            <span>
-                              {
-                                currentCandidate.item.playbook.steps.filter((s) => s.done).length
-                              }
-                              /{currentCandidate.item.playbook.steps.length} 步
-                            </span>
-                            <span className="opacity-45">·</span>
-                            <span>查看详情</span>
-                          </button>
-                        )}
-                    </div>
-                  ) : currentCandidate?.kind === "daily" ? (
-                    <div className="flex items-center justify-between gap-3 flex-wrap">
-                      <div className="min-w-0 flex-1">
-                        <div className="text-[15.5px] font-semibold text-[var(--text-primary)] truncate">
-                          {currentCandidate.daily.item.title}
-                        </div>
-                        <div className="mt-0.5 text-[12px] text-[var(--text-muted)] tabular">
-                          已连续 {currentCandidate.daily.current_streak} 天 · 预计{" "}
-                          {currentCandidate.daily.item.recurrence?.duration_min ?? 30} 分钟
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => onToggleDaily(currentCandidate.daily.item.id, true)}
-                          className="h-8 px-3.5 rounded-full text-[12px] font-semibold bg-[var(--accent)] text-[var(--text-on-accent)] hover:opacity-90 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                        >
-                          <Check className="w-3.5 h-3.5 stroke-[2.5]" /> 完成打卡
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onStartFocus(currentCandidate.daily.item.id)}
-                          className="h-8 px-3 rounded-full text-[12px] font-medium bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                        >
-                          <Play className="w-3 h-3" /> 计时
-                        </button>
-                      </div>
-                    </div>
-                  ) : currentCandidate?.kind === "signal" ? (
-                    <div className="flex items-center justify-between gap-3 flex-wrap">
-                      <div className="min-w-0 flex-1">
-                        <div className="text-[15px] font-semibold text-[var(--text-primary)] truncate">
-                          {currentCandidate.signal.title}
-                        </div>
-                        {currentCandidate.signal.summary && (
-                          <div className="mt-0.5 text-[12px] text-[var(--text-muted)] truncate">
-                            {currentCandidate.signal.summary}
-                          </div>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {currentCandidate.signal.actions.slice(0, 2).map((act, idx) => (
-                          <button
-                            key={act.id}
-                            type="button"
-                            onClick={() => onActSignal(currentCandidate.signal.id, act)}
-                            className={`h-8 px-3 rounded-full text-[12px] font-semibold cursor-pointer whitespace-nowrap transition-opacity ${
-                              idx === 0 || act.style === "primary"
-                                ? "bg-[var(--accent)] text-[var(--text-on-accent)] hover:opacity-90"
-                                : "bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)]"
-                            }`}
-                          >
-                            {formatSignalActionLabel(act)}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="flex items-center justify-between gap-3 flex-wrap">
-                      <div className="min-w-0">
-                        <div className="text-[14.5px] font-semibold text-[var(--text-primary)]">
-                          手头暂时没有待办
-                        </div>
-                        <div className="mt-0.5 text-[12px] text-[var(--text-muted)]">
-                          可以休息一下，或者直接开始一段自由专注
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => onStartFocus(null)}
-                        className="h-8 px-3.5 rounded-full text-[12px] font-semibold bg-[var(--accent)] text-[var(--text-on-accent)] hover:opacity-90 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                      >
-                        <Timer className="w-3.5 h-3.5" /> 自由计时
-                      </button>
-                    </div>
+        <div className="relative z-10 flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
+          {/* ROW 1: Left "现在做" + Right "灵感" (0 plugins) OR up to 3 sub-workbench status tiles */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 shrink-0">
+            {/* Left: 现在做 */}
+            <div
+              className={`${
+                hasPlugins ? "lg:col-span-5" : "lg:col-span-7"
+              } lg-card rounded-[18px] px-4 py-3 flex flex-col justify-between gap-2 min-w-0`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      activeFocus && !focusPaused ? "open-pulse" : ""
+                    }`}
+                    style={{
+                      background: activeFocus
+                        ? "var(--ok)"
+                        : currentCandidate?.kind === "item" && currentCandidate.urgent
+                          ? "var(--danger)"
+                          : currentCandidate?.kind === "signal" &&
+                              currentCandidate.signal.severity === "critical"
+                            ? "var(--danger)"
+                            : "var(--text-secondary)",
+                    }}
+                  />
+                  <span className="text-[12px] font-semibold text-[var(--text-secondary)]">
+                    现在做
+                  </span>
+                  {heroOverdueBadge && (
+                    <span className="text-[11.5px] font-semibold text-[var(--danger)] tabular whitespace-nowrap">
+                      {heroOverdueBadge}
+                    </span>
+                  )}
+                  {activeFocus && (
+                    <span className="text-[11.5px] text-[var(--text-muted)]">
+                      {focusPaused ? "已暂停" : "计时中"}
+                    </span>
                   )}
                 </div>
 
-                {/* Right: 0 plugins -> 今日进度 (5 col); 1+ plugins -> up to 3 native monochrome status tiles (7 col) */}
-                {!hasPlugins ? (
-                  <div className="lg:col-span-5 lg-card rounded-[18px] px-4 py-3.5 flex flex-col justify-between gap-2 min-w-0">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[12px] font-semibold text-[var(--text-secondary)]">
-                        今日进度
+                {!activeFocus && focusCandidates.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => setFocusCursor((c) => c + 1)}
+                    className="h-6.5 px-2.5 rounded-full text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  >
+                    <RefreshCw className="w-3 h-3" /> 换一件
+                  </button>
+                )}
+              </div>
+
+              {activeFocus ? (
+                <div className="flex items-center justify-between gap-3 flex-wrap">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-baseline gap-2.5 flex-wrap">
+                      <span className="tabular font-mono text-[22px] font-bold tracking-tight text-[var(--text-primary)] leading-none">
+                        {formatStopwatch(elapsedSec)}
                       </span>
+                      <button
+                        type="button"
+                        onClick={() => activeFocusItem && onSelectItem(activeFocusItem.id)}
+                        className="text-[14px] font-semibold text-[var(--text-primary)] hover:opacity-85 truncate text-left cursor-pointer"
+                      >
+                        {activeFocusItem?.title || "自由计时"}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={onToggleFocusPause}
+                      className="h-8 px-3 rounded-full text-[12px] font-medium bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      {focusPaused ? (
+                        <>
+                          <Play className="w-3 h-3" /> 继续
+                        </>
+                      ) : (
+                        <>
+                          <Pause className="w-3 h-3" /> 暂停
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onStopFocus(true);
+                        if (activeFocusItem) {
+                          if (activeFocusItem.is_daily) {
+                            onToggleDaily(activeFocusItem.id, true);
+                          } else if (activeFocusItem.status !== "completed") {
+                            onCompleteItem(activeFocusItem.id);
+                          }
+                        }
+                      }}
+                      className="h-8 px-3.5 rounded-full text-[12px] font-semibold bg-[var(--accent)] text-[var(--text-on-accent)] hover:opacity-90 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                      {activeFocusItem?.is_daily ? "完成打卡" : "完成"}
+                    </button>
+                    <Tooltip label="仅结束计时" side="top">
+                      <button
+                        type="button"
+                        aria-label="结束计时"
+                        onClick={() => onStopFocus(true)}
+                        className="h-8 w-8 rounded-full bg-[var(--glass-surface-soft)] border border-[var(--hairline)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] inline-flex items-center justify-center cursor-pointer"
+                      >
+                        <Square className="w-3 h-3 fill-current" />
+                      </button>
+                    </Tooltip>
+                  </div>
+                </div>
+              ) : currentCandidate?.kind === "item" ? (
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between gap-3 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => onSelectItem(currentCandidate.item.id)}
+                      className="text-[15.5px] font-semibold text-[var(--text-primary)] hover:opacity-85 truncate text-left cursor-pointer min-w-0 flex-1"
+                    >
+                      {currentCandidate.item.title}
+                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => onStartFocus(currentCandidate.item.id)}
+                        className="h-8 px-3.5 rounded-full text-[12px] font-semibold bg-[var(--accent)] text-[var(--text-on-accent)] hover:opacity-90 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      >
+                        <Play className="w-3 h-3 fill-current" /> 开始计时
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onCompleteItem(currentCandidate.item.id)}
+                        className="h-8 px-3 rounded-full text-[12px] font-medium bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      >
+                        <Check className="w-3.5 h-3.5" /> 已完成
+                      </button>
+                    </div>
+                  </div>
+
+                  {currentCandidate.item.playbook &&
+                    currentCandidate.item.playbook.steps.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => onSelectItem(currentCandidate.item.id)}
+                        className="self-start text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer tabular transition-colors"
+                      >
+                        <span>
+                          {currentCandidate.item.playbook.steps.filter((s) => s.done).length}/
+                          {currentCandidate.item.playbook.steps.length} 步
+                        </span>
+                        <span className="opacity-45">·</span>
+                        <span>查看详情</span>
+                      </button>
+                    )}
+                </div>
+              ) : currentCandidate?.kind === "daily" ? (
+                <div className="flex items-center justify-between gap-3 flex-wrap">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[15.5px] font-semibold text-[var(--text-primary)] truncate">
+                      {currentCandidate.daily.item.title}
+                    </div>
+                    <div className="mt-0.5 text-[12px] text-[var(--text-muted)] tabular">
+                      连续 {currentCandidate.daily.current_streak} 天
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onToggleDaily(currentCandidate.daily.item.id, true)}
+                      className="h-8 px-3.5 rounded-full text-[12px] font-semibold bg-[var(--accent)] text-[var(--text-on-accent)] hover:opacity-90 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <Check className="w-3.5 h-3.5 stroke-[2.5]" /> 完成打卡
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onStartFocus(currentCandidate.daily.item.id)}
+                      className="h-8 px-3 rounded-full text-[12px] font-medium bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                    >
+                      <Play className="w-3 h-3" /> 计时
+                    </button>
+                  </div>
+                </div>
+              ) : currentCandidate?.kind === "signal" ? (
+                <div className="flex items-center justify-between gap-3 flex-wrap">
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[15px] font-semibold text-[var(--text-primary)] truncate">
+                      {currentCandidate.signal.title}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {currentCandidate.signal.actions.slice(0, 2).map((act, idx) => (
+                      <button
+                        key={act.id}
+                        type="button"
+                        onClick={() => onActSignal(currentCandidate.signal.id, act)}
+                        className={`h-8 px-3 rounded-full text-[12px] font-semibold cursor-pointer whitespace-nowrap transition-opacity ${
+                          idx === 0 || act.style === "primary"
+                            ? "bg-[var(--accent)] text-[var(--text-on-accent)] hover:opacity-90"
+                            : "bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)]"
+                        }`}
+                      >
+                        {formatSignalActionLabel(act)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="flex items-center justify-between gap-3 flex-wrap">
+                  <div className="text-[14.5px] font-semibold text-[var(--text-primary)]">
+                    暂无待办
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onStartFocus(null)}
+                    className="h-8 px-3.5 rounded-full text-[12px] font-semibold bg-[var(--accent)] text-[var(--text-on-accent)] hover:opacity-90 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <Timer className="w-3.5 h-3.5" /> 自由计时
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Right: 0 plugins -> 灵感速记卡 (5 col, fixed max height + internal scroll); 1+ plugins -> status tiles (7 col) */}
+            {!hasPlugins ? (
+              <div className="lg:col-span-5 lg-card rounded-[18px] px-4 py-3 flex flex-col gap-2 min-w-0 max-h-[144px] overflow-hidden">
+                <div className="flex items-center justify-between gap-2 shrink-0">
+                  <div className="flex items-center gap-1.5">
+                    <Lightbulb className="w-3.5 h-3.5 text-[var(--warn)] shrink-0" />
+                    <span className="text-[12px] font-semibold text-[var(--text-secondary)]">
+                      灵感
+                    </span>
+                    {sortedIdeas.length > 0 && (
                       <span className="text-[11.5px] text-[var(--text-muted)] tabular">
-                        已专注 {formatFocusMinutes(todayFocusMin)}
+                        {sortedIdeas.length}
                       </span>
-                    </div>
-
-                    <div className="flex items-baseline justify-between gap-2">
-                      <div className="flex items-baseline gap-2">
-                        <span className="tabular font-mono text-[24px] font-bold tracking-tight text-[var(--text-primary)] leading-none">
-                          {todayDoneList.length} / {todayTotalCount}
-                        </span>
-                        <span className="text-[12px] text-[var(--text-muted)]">项已完成</span>
-                      </div>
-                      <span className="tabular font-mono text-[13px] font-semibold text-[var(--text-secondary)]">
-                        {todayPct}%
-                      </span>
-                    </div>
-
-                    <div className="h-1.5 rounded-full bg-[var(--glass-surface-soft)] overflow-hidden">
-                      <div
-                        className="h-full rounded-full transition-all duration-300 bg-[var(--text-primary)]"
-                        style={{
-                          width: `${Math.max(todayPct, todayDoneList.length > 0 ? 6 : 0)}%`,
-                          opacity: 0.82,
-                        }}
-                      />
-                    </div>
-
-                    {/* Conditional 1-line AI integration bar (only when 0 AI clients connected) */}
-                    {showConditionalAiBar ? (
-                      <div className="pt-1.5 border-t border-[var(--hairline)] flex items-center justify-between gap-2">
-                        <span className="text-[11.5px] text-[var(--text-secondary)] truncate inline-flex items-center gap-1.5">
-                          <Sparkles className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-                          检测到本机{" "}
-                          {detectedAiClients
-                            .slice(0, 2)
-                            .map((c) =>
-                              c.id === "antigravity"
-                                ? "Antigravity"
-                                : c.name.split(" (")[0].split(" /")[0],
-                            )
-                            .join("、")}
-                          {detectedAiClients.length > 2
-                            ? ` 等 ${detectedAiClients.length} 个 AI`
-                            : ""}
-                        </span>
-                        <button
-                          type="button"
-                          disabled={aiInstalling}
-                          onClick={onQuickInstallAi}
-                          className="h-6.5 px-2.5 rounded-full text-[11.5px] font-semibold bg-[var(--accent)] text-[var(--text-on-accent)] hover:opacity-90 disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
-                        >
-                          {aiInstalling ? "接入中…" : "一键接入"}
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="pt-1 border-t border-[var(--hairline)] flex items-center justify-between gap-2 text-[11.5px] text-[var(--text-muted)]">
-                        <span className="truncate">
-                          习惯 {doneDailyCount}/{dailies.length}
-                          {connectedAiClients.length > 0
-                            ? ` · 已接入 ${connectedAiClients.length} 个 AI 助手`
-                            : ""}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={onOpenModuleDrawer}
-                          className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer whitespace-nowrap shrink-0"
-                        >
-                          接入子工作台 →
-                        </button>
-                      </div>
                     )}
                   </div>
-                ) : (
-                  <div
-                    className={`lg:col-span-7 grid gap-2.5 ${
-                      activePulseTiles.length === 1
-                        ? "grid-cols-1 sm:grid-cols-2"
-                        : "grid-cols-1 sm:grid-cols-3"
-                    }`}
+                  <button
+                    type="button"
+                    onClick={onOpenIdeasDrawer}
+                    className="text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] inline-flex items-center gap-0.5 cursor-pointer whitespace-nowrap"
                   >
-                    {activePulseTiles.map((tile) => {
-                      return (
-                        <button
-                          key={tile.module_id}
-                          type="button"
-                          onClick={() => onOpenModule(tile.module_id, tile.target_route)}
-                          className="lg-card rounded-[18px] px-3.5 py-3 text-left flex flex-col justify-between gap-1.5 hover:bg-[var(--glass-surface-hover)] transition-colors cursor-pointer min-w-0"
-                        >
-                          <div className="flex items-center justify-between gap-1.5 min-w-0">
-                            <span className="inline-flex items-center gap-1.5 min-w-0">
-                              <span
-                                className="w-1.5 h-1.5 rounded-full shrink-0"
-                                style={{ background: statusDotColor(tile.status) }}
-                              />
-                              <span className="text-[12px] font-semibold text-[var(--text-secondary)] truncate">
-                                {tile.label}
-                              </span>
-                            </span>
-                            <span className="text-[11px] text-[var(--text-muted)] tabular shrink-0">
-                              {formatRelativeAgo(tile.updated_at, nowMs)}
-                            </span>
-                          </div>
+                    全部 <ArrowRight className="w-3 h-3" />
+                  </button>
+                </div>
 
-                          <div className="flex items-baseline gap-1.5 min-w-0">
-                            <span className="tabular font-mono text-[22px] font-bold tracking-tight text-[var(--text-primary)] leading-none truncate">
-                              {tile.value}
-                            </span>
-                            {tile.delta && (
-                              <span className="tabular text-[11.5px] font-semibold text-[var(--text-secondary)] truncate">
-                                {tile.delta}
-                              </span>
+                <input
+                  type="text"
+                  value={ideaDraft}
+                  onChange={(e) => setIdeaDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      submitIdeaDraft();
+                    }
+                  }}
+                  placeholder="+ 记一条灵感…"
+                  className="h-7.5 px-2.5 rounded-xl text-[12px] bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--rim-bright)] shrink-0"
+                />
+
+                {sortedIdeas.length > 0 && (
+                  <div className="flex-1 min-h-0 overflow-y-auto glass-scroll flex flex-col gap-1 pr-0.5">
+                    {sortedIdeas.slice(0, 6).map((idea) => (
+                      <button
+                        key={idea.id}
+                        type="button"
+                        onClick={onOpenIdeasDrawer}
+                        className="w-full px-2 py-1 rounded-lg bg-[var(--glass-surface-soft)]/70 hover:bg-[var(--glass-surface-hover)] flex items-center justify-between gap-2 text-left cursor-pointer transition-colors min-w-0 shrink-0"
+                      >
+                        <span className="text-[12px] text-[var(--text-secondary)] truncate">
+                          {idea.content}
+                        </span>
+                        <span className="text-[11px] text-[var(--text-muted)] tabular shrink-0">
+                          {formatRelativeAgo(idea.created_at, nowMs)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div
+                className={`lg:col-span-7 grid gap-2.5 ${
+                  activePulseTiles.length === 1
+                    ? "grid-cols-1 sm:grid-cols-2"
+                    : "grid-cols-1 sm:grid-cols-3"
+                }`}
+              >
+                {activePulseTiles.map((tile) => (
+                  <button
+                    key={tile.module_id}
+                    type="button"
+                    onClick={() => onOpenModule(tile.module_id, tile.target_route)}
+                    className="lg-card rounded-[18px] px-3.5 py-3 text-left flex flex-col justify-between gap-1.5 hover:bg-[var(--glass-surface-hover)] transition-colors cursor-pointer min-w-0"
+                  >
+                    <div className="flex items-center justify-between gap-1.5 min-w-0">
+                      <span className="inline-flex items-center gap-1.5 min-w-0">
+                        <span
+                          className="w-1.5 h-1.5 rounded-full shrink-0"
+                          style={{ background: statusDotColor(tile.status) }}
+                        />
+                        <span className="text-[12px] font-semibold text-[var(--text-secondary)] truncate">
+                          {tile.label}
+                        </span>
+                      </span>
+                      <span className="text-[11px] text-[var(--text-muted)] tabular shrink-0">
+                        {formatRelativeAgo(tile.updated_at, nowMs)}
+                      </span>
+                    </div>
+                    <div className="flex items-baseline gap-1.5 min-w-0">
+                      <span className="tabular font-mono text-[22px] font-bold tracking-tight text-[var(--text-primary)] leading-none truncate">
+                        {tile.value}
+                      </span>
+                      {tile.delta && (
+                        <span className="tabular text-[11.5px] font-semibold text-[var(--text-secondary)] truncate">
+                          {tile.delta}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11.5px] text-[var(--text-muted)] truncate">
+                      {tile.pending_count && tile.pending_count > 0
+                        ? `${tile.pending_count} 项待处理`
+                        : tile.footer_text || "正常"}
+                    </div>
+                  </button>
+                ))}
+
+                {activePulseTiles.length < 3 && (
+                  <button
+                    type="button"
+                    onClick={onOpenIdeasDrawer}
+                    className="lg-card rounded-[18px] px-3.5 py-3 text-left flex flex-col justify-between gap-1.5 hover:bg-[var(--glass-surface-hover)] transition-colors cursor-pointer min-w-0"
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Lightbulb className="w-3.5 h-3.5 text-[var(--warn)] shrink-0" />
+                        <span className="text-[12px] font-semibold text-[var(--text-secondary)]">
+                          灵感
+                        </span>
+                      </span>
+                      <span className="text-[11px] text-[var(--text-muted)] tabular">Ctrl+I</span>
+                    </div>
+                    <div className="text-[12px] text-[var(--text-primary)] truncate">
+                      {sortedIdeas[0]?.content || "随手记一条灵感"}
+                    </div>
+                    <div className="text-[11px] text-[var(--text-muted)] tabular">
+                      {sortedIdeas.length} 条
+                    </div>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* ROW 2: Left 7 col (待办任务 · 无时间轴) + Right 5 col (上 每日任务 max-h 44% 内滚 + 下 不限时任务 flex-1 内滚) */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 flex-1 min-h-0 overflow-hidden items-stretch">
+            {/* LEFT 7 COL: 待办任务 (Time-bounded tasks: Started by due_at ASC + Upcoming by start_at ASC) */}
+            <div
+              className={`lg:col-span-7 lg-card rounded-[18px] px-4 py-3 flex flex-col gap-2 min-h-0 overflow-hidden transition-colors ${
+                dragDayIdx === 0 ? "ring-1 ring-[var(--rim-bright)]" : ""
+              }`}
+              onDragOver={(e) => {
+                if (e.dataTransfer.types.includes("text/vetrobox-item")) {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = "move";
+                  if (dragDayIdx !== 0) setDragDayIdx(0);
+                }
+              }}
+              onDragLeave={() => setDragDayIdx(null)}
+              onDrop={(e) => handleDropOnDay(todayGroup.day, e)}
+            >
+              <div className="flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2">
+                  <span className="text-[13.5px] font-semibold text-[var(--text-primary)]">
+                    待办任务
+                  </span>
+                  {todayFeed.openTodoCount > 0 && (
+                    <span className="tabular text-[11.5px] text-[var(--text-muted)]">
+                      {todayFeed.openTodoCount}
+                    </span>
+                  )}
+                </div>
+                {todayDoneList.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setDoneExpanded((v) => !v)}
+                    className="inline-flex items-center gap-1 text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer whitespace-nowrap"
+                  >
+                    <Check className="w-3 h-3 text-[var(--ok)] stroke-[2.5]" />
+                    <span className="tabular">已完成 {todayDoneList.length}</span>
+                    <ChevronDown
+                      className={`w-3 h-3 transition-transform ${doneExpanded ? "rotate-180" : ""}`}
+                    />
+                  </button>
+                )}
+              </div>
+
+              {/* Independent scrollable list inside 待办任务 */}
+              <div className="flex-1 min-h-0 overflow-y-auto glass-scroll pr-1 flex flex-col gap-2.5">
+                {todayFeed.actionableSignals.length > 0 && (
+                  <div className="flex flex-col gap-1.5 shrink-0">
+                    {todayFeed.actionableSignals.map((sig) => {
+                      const dotColor =
+                        sig.severity === "critical"
+                          ? "var(--danger)"
+                          : sig.severity === "warn"
+                            ? "var(--warn)"
+                            : "var(--ok)";
+                      const hasDismiss = sig.actions.some((a) => a.type === "dismiss");
+                      return (
+                        <div
+                          key={`sig-${sig.id}`}
+                          className="lg-sub rounded-2xl px-3.5 py-[8px] flex items-center justify-between gap-2.5 flex-wrap min-w-0"
+                        >
+                          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                            <span
+                              aria-hidden="true"
+                              className="mt-[6px] w-2 h-2 rounded-full shrink-0"
+                              style={{ background: dotColor }}
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className="text-[13px] font-semibold text-[var(--text-primary)] truncate">
+                                  {sig.title}
+                                </span>
+                                <span className="text-[11px] text-[var(--text-muted)] shrink-0">
+                                  {sig.module_label || sig.module_id}
+                                </span>
+                              </div>
+                              {sig.summary && (
+                                <div className="mt-0.5 text-[11.5px] text-[var(--text-muted)] truncate">
+                                  {sig.summary}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {sig.actions.slice(0, 2).map((act, idx) => (
+                              <button
+                                key={act.id}
+                                type="button"
+                                onClick={() => onActSignal(sig.id, act)}
+                                className={`h-7 px-2.5 rounded-xl text-[11.5px] font-semibold cursor-pointer whitespace-nowrap ${
+                                  idx === 0 && act.type !== "promote_to_item"
+                                    ? "bg-[var(--accent)] text-[var(--text-on-accent)] hover:opacity-90"
+                                    : "bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                }`}
+                              >
+                                {formatSignalActionLabel(act)}
+                              </button>
+                            ))}
+                            {!hasDismiss && (
+                              <button
+                                type="button"
+                                aria-label={`忽略 ${sig.title}`}
+                                onClick={() =>
+                                  onActSignal(sig.id, {
+                                    id: "dismiss",
+                                    label: "忽略",
+                                    type: "dismiss",
+                                  })
+                                }
+                                className="h-7 w-7 rounded-xl text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] inline-flex items-center justify-center cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
                             )}
                           </div>
-
-                          <div className="text-[11.5px] text-[var(--text-muted)] truncate">
-                            {tile.pending_count && tile.pending_count > 0
-                              ? `${tile.pending_count} 项待确认 →`
-                              : tile.footer_text || "运行正常"}
-                          </div>
-                        </button>
+                        </div>
                       );
                     })}
+                  </div>
+                )}
 
-                    {/* When fewer than 3 external tiles, fill last slot with compact built-in "今天" summary */}
-                    {activePulseTiles.length < 3 && (
-                      <div className="lg-card rounded-[18px] px-3.5 py-3 flex flex-col justify-between gap-1.5 min-w-0">
-                        <div className="flex items-center justify-between gap-1.5">
-                          <span className="inline-flex items-center gap-1.5">
-                            <span className="w-1.5 h-1.5 rounded-full bg-[var(--text-secondary)] shrink-0" />
-                            <span className="text-[12px] font-semibold text-[var(--text-secondary)]">
-                              今天
-                            </span>
+                {todayFeed.startedTodos.length === 0 && todayFeed.upcomingTodos.length === 0 ? (
+                  <div className="flex-1 flex flex-col items-center justify-center text-center py-8 gap-1">
+                    <div className="text-[13.5px] font-semibold text-[var(--text-primary)]">
+                      {todayDoneList.length > 0 ? "待办已清空" : "暂无待办"}
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    {/* Section 1: Started todos (sorted by due_at ASC) */}
+                    {todayFeed.startedTodos.length > 0 && (
+                      <div className="flex flex-col gap-1.5 shrink-0">
+                        <div className="flex items-center gap-2 px-1 select-none">
+                          <span className="text-[11px] font-medium text-[var(--text-muted)] shrink-0">
+                            已开始
                           </span>
-                          <span className="text-[11px] text-[var(--text-muted)] tabular">
-                            {todayPct}%
-                          </span>
+                          <span className="flex-1 h-px bg-[var(--hairline)]" />
                         </div>
-                        <div className="flex items-baseline gap-1.5">
-                          <span className="tabular font-mono text-[22px] font-bold tracking-tight text-[var(--text-primary)] leading-none">
-                            {todayDoneList.length}/{todayTotalCount}
-                          </span>
-                          <span className="text-[11.5px] text-[var(--text-muted)]">已完成</span>
-                        </div>
-                        <div className="text-[11.5px] text-[var(--text-muted)] truncate tabular">
-                          专注 {formatFocusMinutes(todayFocusMin)} · 习惯 {doneDailyCount}/
-                          {dailies.length}
-                        </div>
+                        {todayFeed.startedNearTodos.map(renderStartedTodoCard)}
+
+                        {todayFeed.startedFarTodos.length > 0 && (
+                          <div className="pt-0.5 flex flex-col gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setFarExpanded((v) => !v)}
+                              className="self-start inline-flex items-center gap-1 px-1.5 py-0.5 text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                            >
+                              <span>7天后截止</span>
+                              <ChevronDown
+                                className={`w-3 h-3 transition-transform ${
+                                  farExpanded ? "rotate-180" : ""
+                                }`}
+                              />
+                            </button>
+                            {farExpanded && todayFeed.startedFarTodos.map(renderStartedTodoCard)}
+                          </div>
+                        )}
                       </div>
                     )}
+
+                    {/* Section 2: Upcoming todos (sorted by start_at ASC, no right-hand deadline) */}
+                    {todayFeed.upcomingTodos.length > 0 && (
+                      <div className="flex flex-col gap-1.5 shrink-0">
+                        <div className="flex items-center gap-2 px-1 pt-0.5 select-none">
+                          <span className="text-[11px] font-medium text-[var(--text-muted)] shrink-0">
+                            未开始
+                          </span>
+                          <span className="flex-1 h-px bg-[var(--hairline)]" />
+                        </div>
+                        {todayFeed.upcomingTodos.map(renderUpcomingTodoCard)}
+                      </div>
+                    )}
+                  </>
+                )}
+
+                {doneExpanded && todayDoneList.length > 0 && (
+                  <div className="flex flex-col gap-1 pt-1 border-t border-[var(--hairline)] shrink-0">
+                    {todayDoneList.map((it) => (
+                      <button
+                        key={it.id}
+                        type="button"
+                        onClick={() => onSelectItem(it.id)}
+                        className="w-full rounded-xl px-3 py-1.5 text-left bg-[var(--event-surface-done)] border border-[var(--hairline)] hover:bg-[var(--glass-surface-hover)] flex items-center gap-2 cursor-pointer"
+                      >
+                        <Check className="w-3.5 h-3.5 text-[var(--ok)] shrink-0 stroke-[2.5]" />
+                        <span className="text-[12px] text-[var(--text-secondary)] line-through truncate flex-1">
+                          {it.title}
+                        </span>
+                      </button>
+                    ))}
                   </div>
                 )}
               </div>
 
-              {/* ROW 2: Left 7 col (Unified "今天要做") + Right 5 col (Stacked "每日习惯" + "长期事项") */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 flex-1 min-h-0 items-stretch">
-                {/* LEFT 7 COL: The ONLY "今天要做" actionable list */}
-                <div
-                  className={`lg:col-span-7 lg-card rounded-[18px] px-4 py-3 flex flex-col gap-2 min-h-0 transition-colors ${
-                    dragDayIdx === 0 ? "ring-1 ring-[var(--rim-bright)]" : ""
-                  }`}
-                  onDragOver={(e) => {
-                    if (e.dataTransfer.types.includes("text/vetrobox-item")) {
+              {/* Fixed bottom quick-add input for Todo */}
+              <div className="shrink-0 pt-0.5">
+                <input
+                  type="text"
+                  value={todoDraft}
+                  onChange={(e) => setTodoDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
                       e.preventDefault();
-                      e.dataTransfer.dropEffect = "move";
-                      if (dragDayIdx !== 0) setDragDayIdx(0);
+                      submitTodoDraft();
                     }
                   }}
-                  onDragLeave={() => setDragDayIdx(null)}
-                  onDrop={(e) => handleDropOnDay(day, e)}
-                >
-                  <div className="flex items-center justify-between gap-2 shrink-0">
-                    <div className="flex items-center gap-2">
-                      <span className="text-[13.5px] font-semibold text-[var(--text-primary)]">
-                        今天要做
-                      </span>
-                      <span className="tabular text-[11.5px] text-[var(--text-muted)]">
-                        {todayOpenActionCount} 项
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2.5">
-                      {todayDoneList.length > 0 && (
+                  placeholder="+ 记一条待办…"
+                  className="w-full h-9 px-3.5 rounded-xl text-[12.5px] bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--rim-bright)]"
+                />
+              </div>
+            </div>
+
+            {/* RIGHT 5 COL: Stacked 每日任务 (max 44% height + internal scroll) + 不限时任务 (flex-1 + internal scroll) */}
+            <div className="lg:col-span-5 flex flex-col gap-3 min-h-0 overflow-hidden">
+              {/* Top: 每日任务 (never crushes 不限时任务 below; scrolls internally when overflowing) */}
+              <div className="lg-card rounded-[18px] px-4 py-3 flex flex-col gap-2 max-h-[44%] min-h-0 shrink-0 overflow-hidden">
+                <div className="flex items-center justify-between gap-2 shrink-0">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[13.5px] font-semibold text-[var(--text-primary)]">
+                      每日任务
+                    </span>
+                    <span className="tabular text-[11.5px] text-[var(--text-muted)]">
+                      {doneDailyCount}/{sortedDailies.length}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onOpenPlanHabits}
+                    className="text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] inline-flex items-center gap-0.5 cursor-pointer whitespace-nowrap"
+                  >
+                    近 14 天 <ArrowRight className="w-3 h-3" />
+                  </button>
+                </div>
+
+                {unsettledCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={onOpenPlanHabits}
+                    className="w-full rounded-xl px-3 py-1.5 bg-[var(--warn-soft)] border border-[var(--warn)]/30 hover:brightness-110 flex items-center justify-between gap-2 text-left cursor-pointer shrink-0 transition-[filter]"
+                  >
+                    <span className="text-[11.5px] text-[var(--text-primary)] truncate">
+                      昨日有 {unsettledCount} 项待确认
+                    </span>
+                    <span className="text-[11.5px] font-semibold text-[var(--warn)] inline-flex items-center gap-0.5 shrink-0">
+                      去处理 <ArrowRight className="w-3 h-3" />
+                    </span>
+                  </button>
+                )}
+
+                {sortedDailies.length === 0 ? (
+                  <div className="py-4 text-center text-[12px] text-[var(--text-muted)]">
+                    暂无每日任务
+                  </div>
+                ) : (
+                  <div className="min-h-0 overflow-y-auto glass-scroll pr-1 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {sortedDailies.map((dv) => {
+                      const isDone = dv.occurrence.status === "completed";
+                      return (
                         <button
+                          key={dv.item.id}
                           type="button"
-                          onClick={() => setDoneExpanded((v) => !v)}
-                          className="inline-flex items-center gap-1 text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer whitespace-nowrap"
+                          onClick={() => onToggleDaily(dv.item.id, !isDone)}
+                          className={`rounded-xl px-3 py-2 border text-left transition-colors cursor-pointer flex items-start gap-2.5 min-w-0 ${
+                            isDone
+                              ? "bg-[var(--ok-soft)] border-[var(--ok)]/40"
+                              : "bg-[var(--glass-sub-bg)] border-[var(--hairline-strong)] hover:bg-[var(--glass-surface-hover)]"
+                          }`}
                         >
-                          <Check className="w-3 h-3 text-[var(--ok)] stroke-[2.5]" />
-                          <span className="tabular">已完成 {todayDoneList.length}</span>
-                          <ChevronDown
-                            className={`w-3 h-3 transition-transform ${
-                              doneExpanded ? "rotate-180" : ""
+                          <span
+                            className={`mt-[2px] w-4 h-4 rounded-md border flex items-center justify-center shrink-0 transition-colors ${
+                              isDone
+                                ? "bg-[var(--accent)] border-[var(--accent)] text-[var(--text-on-accent)]"
+                                : "border-[var(--text-muted)]"
                             }`}
-                          />
-                        </button>
-                      )}
-                      {hiddenBacklogCount > 0 && (
-                        <button
-                          type="button"
-                          onClick={onOpenPlanBacklog}
-                          className="text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                        >
-                          全部待办 ({todayFeed.allUnscheduledInboxCount})
-                          <ArrowRight className="w-3 h-3" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Cleanly layered Today list:
-                      Zone A: Overdue & Sub-Workbench attention cards (only when present, NOT mixed onto the clock axis)
-                      Zone B: Pure Clock Timeline [60px time | 18px centered rail | 1fr card] strictly for real clock times + calm Now marker
-                      Zone C: Flexible today items (undated) in clean cards with quiet right-hand due meta */}
-                  <div className="flex-1 min-h-[200px] overflow-y-auto glass-scroll pr-0.5 flex flex-col gap-2.5">
-                    {!hasTopAttention && !hasClockTimeline && !hasFlexible ? (
-                      <div className="flex-1 flex flex-col items-center justify-center text-center py-8 gap-1.5">
-                        <div className="text-[13.5px] font-semibold text-[var(--text-primary)]">
-                          {todayDoneList.length > 0
-                            ? "今天的安排已全部完成"
-                            : "今天还没有安排事项"}
-                        </div>
-                        <div className="text-[12px] text-[var(--text-muted)]">
-                          在下方直接输入回车，或点右上角「新建」安排时间
-                        </div>
-                      </div>
-                    ) : (
-                      <>
-                        {/* ZONE A: Overdue + External Actionable Signals */}
-                        {hasTopAttention && (
-                          <div className="flex flex-col gap-1.5 shrink-0">
-                            {overdueItems.map((it) => {
-                              const due = it.due_at ? formatDueRelative(it.due_at) : null;
-                              const isSel = selectedId === it.id;
-                              const isHeroNow = it.id === heroItemId;
-                              const ag = getAgentStyle(it.source.agent);
-                              const showAg = isAiAgent(it.source.agent);
-                              return (
-                                <div
-                                  key={`ov-${it.id}`}
-                                  onClick={() => onSelectItem(it.id)}
-                                  className={`rounded-2xl px-3.5 py-[8px] border transition-colors cursor-pointer flex items-center justify-between gap-2.5 flex-wrap min-w-0 ${
-                                    isSel
-                                      ? "bg-[var(--glass-active-pill)] border-[var(--text-primary)]"
-                                      : "lg-sub hover:bg-[var(--glass-surface-hover)]"
-                                  }`}
-                                >
-                                  <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                                    <span
-                                      aria-hidden="true"
-                                      className="mt-[6px] w-2 h-2 rounded-full bg-[var(--danger)] shrink-0"
-                                    />
-                                    <div className="min-w-0 flex-1">
-                                      <div className="text-[13px] font-semibold leading-[1.38] text-[var(--text-primary)] truncate">
-                                        {it.title}
-                                      </div>
-                                      <div className="mt-0.5 flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
-                                        <span className="font-semibold text-[var(--danger)] tabular">
-                                          {due ? due.text : "已逾期"}
-                                        </span>
-                                        {showAg && <span className="font-mono">{ag.short}</span>}
-                                      </div>
-                                    </div>
-                                  </div>
-                                  <div className="flex items-center gap-1.5 shrink-0">
-                                    {isHeroNow ? (
-                                      <span className="h-7 px-2.5 rounded-xl text-[11.5px] font-medium bg-[var(--glass-surface-soft)] border border-[var(--hairline)] text-[var(--text-secondary)] inline-flex items-center whitespace-nowrap">
-                                        当前焦点
-                                      </span>
-                                    ) : (
-                                      <button
-                                        type="button"
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          onCompleteItem(it.id);
-                                        }}
-                                        className="h-7 px-2.5 rounded-xl text-[11.5px] font-semibold bg-[var(--accent)] text-[var(--text-on-accent)] hover:opacity-90 cursor-pointer whitespace-nowrap"
-                                      >
-                                        已完成
-                                      </button>
-                                    )}
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        onDeferTomorrow(it.id);
-                                      }}
-                                      className="h-7 px-2.5 rounded-xl text-[11.5px] font-medium bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer whitespace-nowrap"
-                                    >
-                                      顺延明天
-                                    </button>
-                                  </div>
-                                </div>
-                              );
-                            })}
-
-                            {actionableSignals.map((sig) => {
-                              const isCrit = sig.severity === "critical";
-                              const dotColor = isCrit
-                                ? "var(--danger)"
-                                : sig.severity === "warn"
-                                  ? "var(--warn)"
-                                  : "var(--ok)";
-                              const hasDismiss = sig.actions.some((a) => a.type === "dismiss");
-                              return (
-                                <div
-                                  key={`sig-${sig.id}`}
-                                  className="lg-sub rounded-2xl px-3.5 py-[8px] flex items-center justify-between gap-2.5 flex-wrap min-w-0"
-                                >
-                                  <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                                    <span
-                                      aria-hidden="true"
-                                      className="mt-[6px] w-2 h-2 rounded-full shrink-0"
-                                      style={{ background: dotColor }}
-                                    />
-                                    <div className="min-w-0 flex-1">
-                                      <div className="flex items-center gap-1.5 min-w-0">
-                                        <span className="text-[13px] font-semibold leading-[1.38] text-[var(--text-primary)] truncate">
-                                          {sig.title}
-                                        </span>
-                                        <span className="text-[11px] text-[var(--text-muted)] shrink-0">
-                                          {sig.module_label || sig.module_id}
-                                        </span>
-                                        {sig.hit_count > 1 && (
-                                          <span className="font-mono tabular text-[11px] text-[var(--text-secondary)] shrink-0">
-                                            ×{sig.hit_count}
-                                          </span>
-                                        )}
-                                      </div>
-                                      {sig.summary && (
-                                        <div className="mt-0.5 text-[11.5px] text-[var(--text-muted)] leading-snug truncate">
-                                          {sig.summary}
-                                        </div>
-                                      )}
-                                    </div>
-                                  </div>
-                                  <div className="flex items-center gap-1.5 shrink-0">
-                                    {sig.actions.slice(0, 2).map((act, idx) => (
-                                      <button
-                                        key={act.id}
-                                        type="button"
-                                        onClick={() => onActSignal(sig.id, act)}
-                                        className={`h-7 px-2.5 rounded-xl text-[11.5px] font-semibold cursor-pointer whitespace-nowrap transition-opacity ${
-                                          idx === 0 && act.type !== "promote_to_item"
-                                            ? "bg-[var(--accent)] text-[var(--text-on-accent)] hover:opacity-90"
-                                            : "bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                                        }`}
-                                      >
-                                        {formatSignalActionLabel(act)}
-                                      </button>
-                                    ))}
-                                    {!hasDismiss && (
-                                      <Tooltip label="先放一边" side="top">
-                                        <button
-                                          type="button"
-                                          aria-label={`忽略 ${sig.title}`}
-                                          onClick={() =>
-                                            onActSignal(sig.id, {
-                                              id: "dismiss",
-                                              label: "忽略",
-                                              type: "dismiss",
-                                            })
-                                          }
-                                          className="h-7 w-7 rounded-xl text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] inline-flex items-center justify-center cursor-pointer"
-                                        >
-                                          <X className="w-3.5 h-3.5" />
-                                        </button>
-                                      </Tooltip>
-                                    )}
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
-
-                        {/* ZONE B: Pure Clock Timeline (strictly real clock times + calm neutral Now marker) */}
-                        {hasClockTimeline && (
-                          <div className="flex flex-col shrink-0">
-                            {clockEntries.map((entry, rowIdx) => {
-                              const isFirst = rowIdx === 0;
-                              const isLast = rowIdx === clockEntries.length - 1;
-                              const topRailClass = isFirst
-                                ? "bg-transparent"
-                                : "bg-[var(--hairline-strong)]";
-                              const bottomRailClass = isLast
-                                ? "bg-transparent"
-                                : "bg-[var(--hairline-strong)]";
-
-                              if (entry.kind === "now") {
-                                return (
-                                  <div
-                                    key={entry.key}
-                                    className="shrink-0 grid grid-cols-[58px_18px_1fr] gap-x-1.5 items-stretch select-none"
-                                  >
-                                    <div className="text-right pr-0.5 pt-[2px]">
-                                      <span className="tabular font-mono text-[12px] font-semibold text-[var(--now-line)] leading-tight">
-                                        {formatHM(nowMs)}
-                                      </span>
-                                    </div>
-                                    <div className="flex flex-col items-center">
-                                      <span
-                                        aria-hidden="true"
-                                        className={`w-px h-[5px] shrink-0 ${topRailClass}`}
-                                      />
-                                      <span
-                                        aria-hidden="true"
-                                        className="my-[3px] w-2 h-2 rounded-full shrink-0"
-                                        style={{
-                                          background: "var(--now-line)",
-                                          boxShadow:
-                                            "0 0 0 3px color-mix(in srgb, var(--now-line) 16%, transparent)",
-                                        }}
-                                      />
-                                      <span
-                                        aria-hidden="true"
-                                        className={`w-px flex-1 min-h-[4px] ${bottomRailClass}`}
-                                      />
-                                    </div>
-                                    <div
-                                      className={`flex items-center gap-2 pt-[2px] ${
-                                        isLast ? "" : "pb-1.5"
-                                      }`}
-                                    >
-                                      <span className="text-[11px] font-semibold text-[var(--now-line)] shrink-0">
-                                        现在
-                                      </span>
-                                      <span
-                                        className="flex-1 h-px"
-                                        style={{
-                                          background:
-                                            "linear-gradient(90deg, var(--now-line) 0%, transparent 100%)",
-                                          opacity: 0.28,
-                                        }}
-                                      />
-                                    </div>
-                                  </div>
-                                );
-                              }
-
-                              const it = entry.item;
-                              const isOpen = it.time_kind === "open_day";
-                              const slotIdx = getEventPaletteSlot(it.id);
-                              const ag = getAgentStyle(it.source.agent);
-                              const showAg = isAiAgent(it.source.agent);
-                              const isSel = selectedId === it.id;
-                              const liveNow = isLiveItem(it, nowMs);
-                              const steps = it.playbook?.steps ?? [];
-                              const doneSteps = steps.filter((s) => s.done).length;
-
-                              return (
-                                <div
-                                  key={entry.key}
-                                  className="shrink-0 grid grid-cols-[58px_18px_1fr] gap-x-1.5 items-stretch"
-                                >
-                                  <div className="text-right select-none pr-0.5 pt-[8px] min-w-0">
-                                    <div className="tabular font-mono text-[12px] font-semibold text-[var(--text-primary)] leading-tight">
-                                      {formatHM(it.start_at!)}
-                                    </div>
-                                    {!isOpen && (
-                                      <div className="mt-0.5 tabular font-mono text-[11px] text-[var(--text-muted)] whitespace-nowrap">
-                                        至{" "}
-                                        {formatHM(
-                                          it.end_at ??
-                                            it.start_at! + (it.planned_min ?? 60) * 60_000,
-                                        )}
-                                      </div>
-                                    )}
-                                  </div>
-
-                                  <div className="flex flex-col items-center">
-                                    <span
-                                      aria-hidden="true"
-                                      className={`w-px h-[9px] shrink-0 ${topRailClass}`}
-                                    />
-                                    <span
-                                      aria-hidden="true"
-                                      className={`my-[3px] w-2 h-2 rounded-full shrink-0 ${
-                                        liveNow ? "open-pulse" : ""
-                                      }`}
-                                      style={{
-                                        background: liveNow
-                                          ? "var(--ok)"
-                                          : "var(--text-secondary)",
-                                      }}
-                                    />
-                                    <span
-                                      aria-hidden="true"
-                                      className={`w-px flex-1 min-h-[6px] ${bottomRailClass}`}
-                                    />
-                                  </div>
-
-                                  <div className={`min-w-0 ${isLast ? "" : "pb-1.5"}`}>
-                                    <div
-                                      data-block="true"
-                                      draggable
-                                      onDragStart={(e) => {
-                                        e.dataTransfer.setData("text/vetrobox-item", it.id);
-                                        e.dataTransfer.effectAllowed = "move";
-                                      }}
-                                      onClick={() => onSelectItem(it.id)}
-                                      className="group rounded-2xl px-3.5 py-[8px] cursor-pointer transition-[box-shadow,background-color] duration-150 select-none min-w-0"
-                                      style={{
-                                        background: isSel
-                                          ? `var(--ev-${slotIdx}-hover)`
-                                          : `var(--ev-${slotIdx}-bg)`,
-                                        color: `var(--ev-${slotIdx}-fg)`,
-                                        border: `1px solid var(--ev-${slotIdx}-bdr)`,
-                                        boxShadow: isSel
-                                          ? "0 0 0 1.5px var(--text-primary)"
-                                          : "var(--shadow-card)",
-                                      }}
-                                    >
-                                      <div className="flex items-start justify-between gap-2 min-w-0">
-                                        <div className="flex items-start gap-2 min-w-0 flex-1">
-                                          <Tooltip label="标记完成" side="top">
-                                            <button
-                                              type="button"
-                                              aria-label={`完成 ${it.title}`}
-                                              onClick={(e) => {
-                                                e.stopPropagation();
-                                                onCompleteItem(it.id);
-                                              }}
-                                              className="group/ck mt-[2px] w-4 h-4 rounded-full border border-current/45 hover:border-[var(--ok)] hover:bg-[var(--ok-soft)] flex items-center justify-center shrink-0 transition-colors cursor-pointer"
-                                            >
-                                              <Check className="w-2.5 h-2.5 opacity-0 group-hover/ck:opacity-100 text-[var(--ok)] stroke-[2.5] transition-opacity" />
-                                            </button>
-                                          </Tooltip>
-
-                                          <div className="min-w-0 flex-1">
-                                            <div
-                                              className="text-[13px] font-semibold leading-[1.38] truncate"
-                                              style={{ color: `var(--ev-${slotIdx}-fg)` }}
-                                            >
-                                              {it.title}
-                                            </div>
-                                            <div
-                                              className="mt-0.5 flex items-center gap-2 flex-wrap text-[11.5px]"
-                                              style={{ color: `var(--ev-${slotIdx}-sub)` }}
-                                            >
-                                              {liveNow && (
-                                                <span className="inline-flex items-center gap-1.5 font-medium">
-                                                  <span
-                                                    aria-label="进行中"
-                                                    className="open-pulse w-1.5 h-1.5 rounded-full inline-block shrink-0"
-                                                    style={{ background: "var(--ok)" }}
-                                                  />
-                                                  进行中
-                                                </span>
-                                              )}
-                                              <span className="tabular font-mono">
-                                                {isOpen
-                                                  ? "不限时长"
-                                                  : formatDurationBadge(
-                                                      it.start_at!,
-                                                      it.end_at ?? null,
-                                                      it.planned_min,
-                                                    )}
-                                              </span>
-                                              {steps.length > 0 && (
-                                                <span className="tabular font-mono">
-                                                  {doneSteps}/{steps.length} 步
-                                                </span>
-                                              )}
-                                              {showAg && (
-                                                <span className="font-mono">{ag.short}</span>
-                                              )}
-                                              {it.has_detail && steps.length === 0 && (
-                                                <FileText className="w-3 h-3 shrink-0" />
-                                              )}
-                                            </div>
-                                          </div>
-                                        </div>
-
-                                        <Tooltip label="开始计时" side="top">
-                                          <button
-                                            type="button"
-                                            aria-label={`开始计时 ${it.title}`}
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              onStartFocus(it.id);
-                                            }}
-                                            className="opacity-0 group-hover:opacity-100 w-6.5 h-6.5 rounded-full bg-[var(--glass-popover)] border border-[var(--hairline-strong)] flex items-center justify-center shrink-0 transition-opacity cursor-pointer"
-                                          >
-                                            <Play className="w-3 h-3 ml-0.5 text-[var(--text-primary)]" />
-                                          </button>
-                                        </Tooltip>
-                                      </div>
-                                    </div>
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
-
-                        {/* ZONE C: Flexible Today Items (undated, clean full-width list with quiet right due meta) */}
-                        {hasFlexible && (
-                          <div className="flex flex-col gap-1.5 shrink-0">
-                            {(hasTopAttention || hasClockTimeline) && (
-                              <div className="flex items-center gap-2 px-1 pt-0.5 select-none">
-                                <span className="text-[11px] font-medium text-[var(--text-muted)] shrink-0">
-                                  今天内
-                                </span>
-                                <span className="flex-1 h-px bg-[var(--hairline)]" />
-                              </div>
-                            )}
-
-                            {todayFlexibleItems.map((it) => {
-                              const ag = getAgentStyle(it.source.agent);
-                              const showAg = isAiAgent(it.source.agent);
-                              const due = it.due_at ? formatDueRelative(it.due_at) : null;
-                              const steps = it.playbook?.steps ?? [];
-                              const doneSteps = steps.filter((s) => s.done).length;
-                              const isSel = selectedId === it.id;
-                              const dotTone = getFlexibleDotTone(it, due?.state);
-
-                              return (
-                                <div
-                                  key={`flex-${it.id}`}
-                                  draggable
-                                  onDragStart={(e) => {
-                                    e.dataTransfer.setData("text/vetrobox-item", it.id);
-                                    e.dataTransfer.effectAllowed = "move";
-                                  }}
-                                  onClick={() => onSelectItem(it.id)}
-                                  className={`group rounded-2xl px-3.5 py-[8px] border transition-colors cursor-pointer select-none flex items-center justify-between gap-2.5 min-w-0 ${
-                                    isSel
-                                      ? "bg-[var(--glass-active-pill)] border-[var(--text-primary)]"
-                                      : "lg-sub hover:bg-[var(--glass-surface-hover)]"
-                                  }`}
-                                >
-                                  <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                                    <Tooltip label="标记完成" side="top">
-                                      <button
-                                        type="button"
-                                        aria-label={`完成 ${it.title}`}
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          onCompleteItem(it.id);
-                                        }}
-                                        className="group/chk mt-[2px] w-4 h-4 rounded-full border border-[var(--text-muted)] hover:border-[var(--ok)] hover:bg-[var(--ok-soft)] flex items-center justify-center shrink-0 transition-colors cursor-pointer"
-                                      >
-                                        <Check className="w-2.5 h-2.5 opacity-0 group-hover/chk:opacity-100 text-[var(--ok)] stroke-[2.5] transition-opacity" />
-                                      </button>
-                                    </Tooltip>
-
-                                    <div className="min-w-0 flex-1">
-                                      <div className="text-[13px] font-medium leading-[1.38] text-[var(--text-primary)] truncate">
-                                        {it.title}
-                                      </div>
-                                      {(steps.length > 0 || showAg) && (
-                                        <div className="mt-0.5 flex items-center gap-2 text-[11.5px] text-[var(--text-muted)]">
-                                          {steps.length > 0 && (
-                                            <span className="tabular">
-                                              {doneSteps}/{steps.length} 步
-                                            </span>
-                                          )}
-                                          {showAg && (
-                                            <span className="font-mono">{ag.short}</span>
-                                          )}
-                                        </div>
-                                      )}
-                                    </div>
-                                  </div>
-
-                                  <div className="flex items-center gap-2 shrink-0">
-                                    {due && (
-                                      <span
-                                        className="text-[11.5px] tabular whitespace-nowrap"
-                                        style={{
-                                          color:
-                                            dotTone === "danger"
-                                              ? "var(--danger)"
-                                              : dotTone === "warn"
-                                                ? "var(--warn)"
-                                                : "var(--text-muted)",
-                                          fontWeight: dotTone ? 600 : 400,
-                                        }}
-                                      >
-                                        {due.text}截止
-                                      </span>
-                                    )}
-                                    <Tooltip label="开始计时" side="top">
-                                      <button
-                                        type="button"
-                                        aria-label={`开始计时 ${it.title}`}
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          onStartFocus(it.id);
-                                        }}
-                                        className="opacity-0 group-hover:opacity-100 w-6.5 h-6.5 rounded-full bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] flex items-center justify-center shrink-0 transition-opacity cursor-pointer"
-                                      >
-                                        <Play className="w-3 h-3 ml-0.5 text-[var(--text-primary)]" />
-                                      </button>
-                                    </Tooltip>
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </>
-                    )}
-
-                    {/* Collapsible Completed List (toggled cleanly from header, never masquerading as a timeline dot) */}
-                    {doneExpanded && todayDoneList.length > 0 && (
-                      <div className="flex flex-col gap-1 pt-1 pb-1 shrink-0">
-                        <div className="flex items-center gap-2 px-1 select-none">
-                          <span className="text-[11px] font-medium text-[var(--text-muted)] shrink-0">
-                            已完成
-                          </span>
-                          <span className="flex-1 h-px bg-[var(--hairline)]" />
-                        </div>
-                        {todayDoneList.map((it) => (
-                          <button
-                            key={it.id}
-                            type="button"
-                            onClick={() => onSelectItem(it.id)}
-                            className="w-full rounded-xl px-3 py-1.5 text-left bg-[var(--glass-surface-soft)] border border-[var(--hairline)] hover:bg-[var(--glass-surface-hover)] flex items-center gap-2 cursor-pointer"
                           >
-                            <Check className="w-3.5 h-3.5 text-[var(--ok)] shrink-0 stroke-[2.5]" />
-                            {it.start_at && (
-                              <span className="tabular font-mono text-[11.5px] text-[var(--text-muted)] shrink-0">
-                                {formatHM(it.start_at)}
-                              </span>
-                            )}
-                            <span className="text-[12.5px] text-[var(--text-secondary)] line-through truncate">
-                              {it.title}
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
+                            {isDone && <Check className="w-3 h-3 stroke-[3]" />}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div
+                              className={`text-[12.5px] font-medium truncate ${
+                                isDone
+                                  ? "line-through text-[var(--text-secondary)]"
+                                  : "text-[var(--text-primary)]"
+                              }`}
+                            >
+                              {dv.item.title}
+                            </div>
+                            <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] tabular">
+                              <span>{dv.item.recurrence?.start_hhmm ?? "随时"}</span>
+                              {dv.current_streak > 0 && (
+                                <span className="inline-flex items-center gap-0.5 text-[var(--text-secondary)]">
+                                  <Flame className="w-3 h-3 text-[var(--warn)]" />
+                                  {dv.current_streak}天
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
                   </div>
+                )}
+              </div>
 
-                  {/* 6. Bottom single-line quick add */}
-                  <div className="pt-2 border-t border-[var(--hairline)] shrink-0">
-                    <div className="flex items-center gap-2 h-9 px-3 rounded-xl bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] focus-within:border-[var(--rim-bright)] transition-colors">
-                      <Plus className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-                      <input
-                        type="text"
-                        value={draft}
-                        onChange={(e) => setDraft(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" && !e.nativeEvent.isComposing) submitDraft();
-                        }}
-                        placeholder="输入后按回车，快速记一条今天要做的事…"
-                        className="flex-1 min-w-0 bg-transparent border-none text-[12.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
-                      />
-                    </div>
+              {/* Bottom: 不限时任务 (replaces 长期事项; always guaranteed >= 54% height + own scrollbar) */}
+              <div className="lg-card rounded-[18px] px-4 py-3 flex-1 min-h-0 flex flex-col gap-2 overflow-hidden">
+                <div className="flex items-center justify-between gap-2 shrink-0">
+                  <span className="text-[13.5px] font-semibold text-[var(--text-primary)]">
+                    不限时任务
+                  </span>
+                  <div className="inline-flex rounded-full p-0.5 bg-[var(--glass-surface-soft)] border border-[var(--hairline)]">
+                    {(
+                      [
+                        { k: "all", label: "全部" },
+                        { k: "long", label: "长期" },
+                        { k: "short", label: "短期" },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.k}
+                        type="button"
+                        onClick={() => setUntimedFilter(opt.k)}
+                        className={`h-5.5 px-2.5 rounded-full text-[11px] cursor-pointer transition-colors ${
+                          untimedFilter === opt.k
+                            ? "bg-[var(--accent-soft)] text-[var(--text-primary)] font-semibold"
+                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
                   </div>
                 </div>
 
-                {/* RIGHT 5 COL: Stacked "每日习惯" (Top) + "长期事项" (Bottom, auto-collapses when empty) */}
-                <div className="lg:col-span-5 flex flex-col gap-3 min-h-0">
-                  {/* Top: 每日习惯 */}
-                  <div className="lg-card rounded-[18px] px-4 py-3.5 flex flex-col gap-2.5 shrink-0">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="text-[13.5px] font-semibold text-[var(--text-primary)]">
-                          每日习惯
-                        </span>
-                        <span className="tabular font-mono text-[11.5px] text-[var(--text-muted)]">
-                          {doneDailyCount} / {dailies.length}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={onOpenPlanHabits}
-                        className="text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                      >
-                        全部习惯 <ArrowRight className="w-3 h-3" />
-                      </button>
+                {/* Fixed quick capture input for manual short untimed errands */}
+                <input
+                  type="text"
+                  value={untimedDraft}
+                  onChange={(e) => setUntimedDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      submitUntimedDraft();
+                    }
+                  }}
+                  placeholder="+ 随手记一条不限时任务…"
+                  className="h-8 px-3 rounded-xl text-[12px] bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--rim-bright)] shrink-0"
+                />
+
+                {/* Independent scrollable untimed list (clean, restrained long vs crisp single-line short) */}
+                <div className="flex-1 min-h-0 overflow-y-auto glass-scroll pr-1 flex flex-col gap-1.5">
+                  {visibleUntimed.length === 0 ? (
+                    <div className="flex-1 flex items-center justify-center py-6 text-[12px] text-[var(--text-muted)]">
+                      暂无不限时任务
                     </div>
+                  ) : (
+                    visibleUntimed.map((it) => {
+                      const isSel = selectedId === it.id;
+                      const isLong = it.effort === "long";
+                      const steps = it.playbook?.steps ?? [];
+                      const doneSteps = steps.filter((s) => s.done).length;
+                      const pct =
+                        steps.length > 0 ? Math.round((doneSteps / steps.length) * 100) : 0;
 
-                    {/* Quiet non-leading yesterday unsettled hint -> jumps straight to 14-day Habits matrix */}
-                    {firstUnsettled && (
-                      <button
-                        type="button"
-                        onClick={onOpenPlanHabits}
-                        className="w-full lg-sub rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-[var(--glass-surface-hover)] cursor-pointer transition-colors"
-                      >
-                        <div className="flex items-center gap-2 min-w-0 flex-1">
-                          <span className="w-1.5 h-1.5 rounded-full bg-[var(--warn)] shrink-0" />
-                          <span className="text-[12px] text-[var(--text-secondary)] truncate">
-                            昨日有 {rollover.unsettled_occurrences.length} 项习惯待确认
-                          </span>
-                        </div>
-                        <span className="text-[11.5px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1 shrink-0 whitespace-nowrap">
-                          去处理 <ArrowRight className="w-3 h-3" />
-                        </span>
-                      </button>
-                    )}
-
-                    {dailies.length === 0 ? (
-                      <div className="py-3 flex items-center justify-between text-[12px] text-[var(--text-muted)]">
-                        <span>还没有每日习惯</span>
-                        <button
-                          type="button"
-                          onClick={onOpenPlanHabits}
-                          className="text-[var(--text-secondary)] hover:text-[var(--text-primary)] font-medium cursor-pointer"
-                        >
-                          + 添加习惯
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        {dailies.map((dv) => {
-                          const isDone = dv.occurrence.status === "completed";
-                          return (
-                            <button
-                              key={dv.item.id}
-                              type="button"
-                              onClick={() => onToggleDaily(dv.item.id, !isDone)}
-                              className={`rounded-xl px-3 py-2.5 border text-left transition-colors cursor-pointer flex items-start gap-2.5 min-w-0 ${
-                                isDone
-                                  ? "bg-[var(--ok-soft)] border-[var(--ok)]/40"
-                                  : "bg-[var(--glass-sub-bg)] border-[var(--hairline-strong)] hover:bg-[var(--glass-surface-hover)]"
-                              }`}
-                            >
-                              <span
-                                className={`mt-[2px] w-4 h-4 rounded-md border flex items-center justify-center shrink-0 transition-colors ${
-                                  isDone
-                                    ? "bg-[var(--accent)] border-[var(--accent)] text-[var(--text-on-accent)]"
-                                    : "border-[var(--text-muted)]"
-                                }`}
-                              >
-                                {isDone && <Check className="w-3 h-3 stroke-[3]" />}
-                              </span>
-                              <div className="min-w-0 flex-1">
-                                <div
-                                  className={`text-[12.5px] font-medium truncate ${
-                                    isDone
-                                      ? "line-through text-[var(--text-secondary)]"
-                                      : "text-[var(--text-primary)]"
-                                  }`}
+                      if (isLong) {
+                        const dNum = it.start_at ? daysElapsed(it.start_at) : 1;
+                        return (
+                          <div
+                            key={it.id}
+                            onClick={() => onSelectItem(it.id)}
+                            className={`rounded-xl px-3 py-2 border transition-colors cursor-pointer select-none flex flex-col gap-1.5 shrink-0 ${
+                              isSel
+                                ? "bg-[var(--glass-active-pill)] border-[var(--text-primary)]"
+                                : "bg-[var(--glass-sub-bg)] border-[var(--hairline-strong)] hover:bg-[var(--glass-surface-hover)]"
+                            }`}
+                          >
+                            <div className="flex items-start gap-2.5 min-w-0">
+                              <Tooltip label="完成" side="top">
+                                <button
+                                  type="button"
+                                  aria-label={`完成 ${it.title}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onCompleteItem(it.id);
+                                  }}
+                                  className="group/chk mt-[2px] w-4 h-4 rounded-full border border-[var(--text-muted)] hover:border-[var(--ok)] hover:bg-[var(--ok-soft)] flex items-center justify-center shrink-0 transition-colors cursor-pointer"
                                 >
-                                  {dv.item.title}
+                                  <Check className="w-2.5 h-2.5 opacity-0 group-hover/chk:opacity-100 text-[var(--ok)] stroke-[2.5] transition-opacity" />
+                                </button>
+                              </Tooltip>
+                              <div className="min-w-0 flex-1">
+                                <div className="text-[12.5px] font-semibold leading-snug text-[var(--text-primary)] truncate">
+                                  {it.title}
                                 </div>
-                                <div className="mt-0.5 flex items-center gap-1.5 text-[11.5px] text-[var(--text-muted)] tabular">
-                                  <span>{dv.item.recurrence?.start_hhmm ?? "全天"}</span>
-                                  {dv.current_streak > 0 && (
-                                    <span className="inline-flex items-center gap-0.5 text-[var(--text-secondary)]">
-                                      <Flame className="w-3 h-3 text-[var(--warn)]" />
-                                      连续 {dv.current_streak} 天
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Bottom: 长期事项 (auto-collapses when empty so no empty box wastes space) */}
-                  {ongoingItems.length > 0 && (
-                    <div className="lg-card rounded-[18px] px-4 py-3.5 flex-1 min-h-0 flex flex-col gap-2.5">
-                      <div className="flex items-center justify-between gap-2 shrink-0">
-                        <span className="text-[13.5px] font-semibold text-[var(--text-primary)]">
-                          长期事项
-                        </span>
-                        <span className="tabular text-[11.5px] text-[var(--text-muted)]">
-                          {ongoingItems.length} 项跟进中
-                        </span>
-                      </div>
-
-                      <div className="flex-1 min-h-0 overflow-y-auto glass-scroll flex flex-col gap-2 pr-0.5">
-                        {ongoingItems.slice(0, 4).map((it) => {
-                          const isSel = selectedId === it.id;
-                          const dNum = it.start_at ? daysElapsed(it.start_at) : 1;
-                          const steps = it.playbook?.steps ?? [];
-                          const doneSteps = steps.filter((s) => s.done).length;
-                          const nextStep = steps.find((s) => !s.done);
-                          const pct =
-                            steps.length > 0 ? Math.round((doneSteps / steps.length) * 100) : 0;
-
-                          return (
-                            <div
-                              key={it.id}
-                              onClick={() => onSelectItem(it.id)}
-                              className={`rounded-xl p-3 border transition-colors cursor-pointer select-none flex flex-col gap-2 ${
-                                isSel
-                                  ? "bg-[var(--glass-active-pill)] border-[var(--text-primary)]"
-                                  : "bg-[var(--glass-sub-bg)] border-[var(--hairline-strong)] hover:bg-[var(--glass-surface-hover)]"
-                              }`}
-                            >
-                              <div className="flex items-start gap-2.5">
-                                <Tooltip label="完结此长期事项" side="top">
-                                  <button
-                                    type="button"
-                                    aria-label={`完结长期事项 ${it.title}`}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      onCompleteItem(it.id);
-                                    }}
-                                    className="group/chk mt-[2px] w-4 h-4 rounded-full border border-[var(--text-muted)] hover:border-[var(--ok)] hover:bg-[var(--ok-soft)] flex items-center justify-center shrink-0 transition-colors cursor-pointer"
-                                  >
-                                    <Check className="w-2.5 h-2.5 opacity-0 group-hover/chk:opacity-100 text-[var(--ok)] stroke-[2.5] transition-opacity" />
-                                  </button>
-                                </Tooltip>
-                                <div className="min-w-0 flex-1">
-                                  <div className="text-[13px] font-semibold leading-snug text-[var(--text-primary)] line-clamp-2">
-                                    {it.title}
-                                  </div>
-                                  <div className="mt-0.5 flex items-center gap-2 text-[11.5px] text-[var(--text-muted)]">
-                                    <span className="w-1.5 h-1.5 rounded-full bg-[var(--ok)] shrink-0" />
-                                    <span className="tabular">已进行 {dNum} 天</span>
-                                    {steps.length > 0 && (
-                                      <span className="tabular font-mono">
-                                        · {doneSteps}/{steps.length} 步
+                                <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] tabular">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--ok)] shrink-0" />
+                                  <span>第 {dNum} 天</span>
+                                  {steps.length > 0 && (
+                                    <>
+                                      <span className="opacity-45">·</span>
+                                      <span className="font-mono">
+                                        {doneSteps}/{steps.length} 步
                                       </span>
-                                    )}
-                                  </div>
-                                  {nextStep && (
-                                    <div className="mt-1 text-[11.5px] text-[var(--text-secondary)] truncate">
-                                      下一步：{nextStep.text}
-                                    </div>
+                                    </>
                                   )}
                                 </div>
                               </div>
-
-                              {steps.length > 0 && (
-                                <div className="h-1.5 rounded-full bg-[var(--glass-surface-soft)] overflow-hidden">
-                                  <div
-                                    className="h-full rounded-full bg-[var(--text-primary)]"
-                                    style={{ width: `${Math.max(pct, 8)}%`, opacity: 0.78 }}
-                                  />
-                                </div>
-                              )}
                             </div>
-                          );
-                        })}
-                      </div>
-                    </div>
+                            {steps.length > 0 && (
+                              <div className="h-[3px] rounded-full bg-[var(--glass-surface-soft)] overflow-hidden">
+                                <div
+                                  className="h-full rounded-full bg-[var(--text-primary)]"
+                                  style={{ width: `${Math.max(pct, 6)}%`, opacity: 0.72 }}
+                                />
+                              </div>
+                            )}
+                          </div>
+                        );
+                      }
+
+                      // Short untimed task: crisp single-line row
+                      return (
+                        <div
+                          key={it.id}
+                          onClick={() => onSelectItem(it.id)}
+                          className={`group rounded-xl px-3 py-1.5 border transition-colors cursor-pointer select-none flex items-center justify-between gap-2 min-w-0 shrink-0 ${
+                            isSel
+                              ? "bg-[var(--glass-active-pill)] border-[var(--text-primary)]"
+                              : "bg-[var(--glass-surface-soft)]/75 border-[var(--hairline)] hover:bg-[var(--glass-surface-hover)]"
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                            <Tooltip label="完成" side="top">
+                              <button
+                                type="button"
+                                aria-label={`完成 ${it.title}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onCompleteItem(it.id);
+                                }}
+                                className="group/chk w-4 h-4 rounded-full border border-[var(--text-muted)]/80 hover:border-[var(--ok)] hover:bg-[var(--ok-soft)] flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                              >
+                                <Check className="w-2.5 h-2.5 opacity-0 group-hover/chk:opacity-100 text-[var(--ok)] stroke-[2.5] transition-opacity" />
+                              </button>
+                            </Tooltip>
+                            <span className="text-[12.5px] font-medium text-[var(--text-primary)] truncate">
+                              {it.title}
+                            </span>
+                          </div>
+                          {isAiAgent(it.source.agent) && (
+                            <span className="text-[11px] font-mono text-[var(--text-muted)] shrink-0">
+                              {getAgentStyle(it.source.agent).short}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })
                   )}
                 </div>
               </div>
             </div>
-          );
-        })()
+          </div>
+        </div>
       ) : (
-        /* ==================== 3-DAY & WEEK CONTENT-DRIVEN FLOW COLUMNS ==================== */
+        /* ==================== 3-DAY & WEEK VIEW ==================== */
         <div
           className={`relative z-10 flex-1 min-h-0 overflow-x-auto glass-scroll grid gap-3 ${
             mode === "three_day" ? "grid-cols-1 md:grid-cols-3" : "grid-cols-7 min-w-[780px]"
@@ -1751,7 +1558,7 @@ export const TimetableView = memo(function TimetableView({
                 }}
                 onDragLeave={() => setDragDayIdx(null)}
                 onDrop={(e) => handleDropOnDay(day, e)}
-                className={`lg-card rounded-[18px] p-3 flex flex-col gap-2.5 min-h-[260px] transition-colors ${
+                className={`lg-card rounded-[18px] p-3 flex flex-col gap-2.5 min-h-0 overflow-hidden transition-colors ${
                   isOver ? "ring-1 ring-[var(--rim-bright)]" : ""
                 }`}
               >
@@ -1779,7 +1586,7 @@ export const TimetableView = memo(function TimetableView({
                   </button>
                   <button
                     type="button"
-                    aria-label={`在 ${day.getMonth() + 1}月${day.getDate()}日 添加日程`}
+                    aria-label={`在 ${day.getMonth() + 1}月${day.getDate()}日 添加待办`}
                     onClick={() => handleQuickCreateForDay(day)}
                     className="w-6 h-6 rounded-full flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer"
                   >
@@ -1787,24 +1594,27 @@ export const TimetableView = memo(function TimetableView({
                   </button>
                 </div>
 
-                <div className="flex-1 flex flex-col gap-2">
+                <div className="flex-1 min-h-0 overflow-y-auto glass-scroll flex flex-col gap-2 pr-0.5">
                   {done.map((it) => {
                     const isSel = selectedId === it.id;
+                    const anchor = resolveCalendarAnchorMs(it);
                     return (
                       <button
                         key={it.id}
                         type="button"
                         onClick={() => onSelectItem(it.id)}
-                        className={`w-full rounded-xl px-2.5 py-1.5 text-left border transition-colors cursor-pointer flex items-center gap-1.5 ${
+                        className={`w-full rounded-xl px-2.5 py-1.5 text-left border transition-colors cursor-pointer flex items-center gap-1.5 shrink-0 ${
                           isSel
                             ? "bg-[var(--glass-active-pill)] border-[var(--text-primary)]"
                             : "bg-[var(--event-surface-done)] border-[var(--hairline)] hover:bg-[var(--glass-surface-hover)]"
                         }`}
                       >
                         <Check className="w-3 h-3 text-[var(--ok)] shrink-0 stroke-[2.5]" />
-                        <span className="tabular font-mono text-[11px] text-[var(--text-muted)] shrink-0">
-                          {formatHM(it.start_at!)}
-                        </span>
+                        {anchor && (
+                          <span className="tabular font-mono text-[11px] text-[var(--text-muted)] shrink-0">
+                            {formatHM(anchor)}
+                          </span>
+                        )}
                         <span className="text-[11.5px] text-[var(--text-secondary)] line-through truncate">
                           {it.title}
                         </span>
@@ -1813,14 +1623,13 @@ export const TimetableView = memo(function TimetableView({
                   })}
 
                   {active.map((it) => {
-                    const isOpen = it.time_kind === "open_day";
                     const slotIdx = getEventPaletteSlot(it.id);
                     const ag = getAgentStyle(it.source.agent);
                     const showAg = isAiAgent(it.source.agent);
                     const isSel = selectedId === it.id;
-                    const liveNow = isLiveItem(it, nowMs);
-                    const steps = it.playbook?.steps ?? [];
-                    const doneSteps = steps.filter((s) => s.done).length;
+                    const isAppt =
+                      it.start_at != null && it.start_at - it.created_at > 15 * 60_000;
+                    const anchor = resolveCalendarAnchorMs(it);
 
                     return (
                       <div
@@ -1832,7 +1641,7 @@ export const TimetableView = memo(function TimetableView({
                           e.dataTransfer.effectAllowed = "move";
                         }}
                         onClick={() => onSelectItem(it.id)}
-                        className="group rounded-xl px-3 py-2 cursor-pointer transition-[box-shadow,background-color] duration-150 select-none"
+                        className="group rounded-xl px-3 py-2 cursor-pointer transition-[box-shadow,background-color] duration-150 select-none shrink-0"
                         style={{
                           background: isSel
                             ? `var(--ev-${slotIdx}-hover)`
@@ -1870,23 +1679,11 @@ export const TimetableView = memo(function TimetableView({
                           className="mt-1 flex items-center gap-1.5 flex-wrap text-[11px]"
                           style={{ color: `var(--ev-${slotIdx}-sub)` }}
                         >
-                          <span className="tabular font-mono inline-flex items-center gap-1">
-                            {liveNow && (
-                              <span
-                                aria-label="进行中"
-                                className="open-pulse w-1.5 h-1.5 rounded-full inline-block shrink-0"
-                                style={{ background: "var(--ok)" }}
-                              />
-                            )}
-                            {isOpen
-                              ? `${formatHM(it.start_at!)} 起`
-                              : `${formatHM(it.start_at!)}–${formatHM(
-                                  it.end_at ?? it.start_at! + (it.planned_min ?? 60) * 60_000,
-                                )}`}
-                          </span>
-                          {steps.length > 0 && (
-                            <span className="tabular">
-                              {doneSteps}/{steps.length}步
+                          {anchor && (
+                            <span className="tabular font-mono">
+                              {isAppt
+                                ? `${formatHM(it.start_at!)} 开始`
+                                : `${formatHM(anchor)} 截止`}
                             </span>
                           )}
                           {showAg && mode === "three_day" && (
@@ -1899,7 +1696,7 @@ export const TimetableView = memo(function TimetableView({
 
                   {done.length === 0 && active.length === 0 && (
                     <div className="flex-1 flex items-center justify-center text-center px-2 py-8 text-[11.5px] text-[var(--text-muted)]">
-                      暂无排期
+                      暂无安排
                     </div>
                   )}
                 </div>

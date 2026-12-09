@@ -5,10 +5,12 @@ import type {
   AppSettings,
   AuditEntry,
   BootstrapPayload,
+  CreateIdeaInput,
   CreateItemInput,
   DailyOccurrence,
   DemoSeedResult,
   FocusSession,
+  Idea,
   Item,
   ItemStatus,
   ModuleHealthProbe,
@@ -23,6 +25,10 @@ import type {
   SignalActResult,
   SignalRecord,
   SkillSyncReport,
+  TaskEffort,
+  TimeKind,
+  TransientNotice,
+  UpdateIdeaInput,
   UpdateItemInput,
   UpsertPulseWidgetInput,
 } from "./types";
@@ -50,7 +56,7 @@ async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Prom
 }
 
 // Standalone browser preview storage (used for web preview & headless ui_audit; Tauri uses Rust SQLite WAL)
-const PREVIEW_KEY = "vetrobox_preview_state_v2";
+const PREVIEW_KEY = "vetrobox_preview_state_v3";
 let memoryState: BootstrapPayload | null = null;
 let previewAiStatus: AiIntegrationStatus | null = null;
 const undoStack: Array<{ tx_id: string; prev: BootstrapPayload }> = [];
@@ -60,6 +66,8 @@ function ensureV2Arrays(p: BootstrapPayload): BootstrapPayload {
   p.modules = Array.isArray(p.modules) ? p.modules : [];
   p.pulse_widgets = Array.isArray(p.pulse_widgets) ? p.pulse_widgets : [];
   p.signals = Array.isArray(p.signals) ? p.signals : [];
+  p.ideas = Array.isArray(p.ideas) ? p.ideas : [];
+  p.missed_notices = Array.isArray(p.missed_notices) ? p.missed_notices : [];
   return p;
 }
 
@@ -218,7 +226,7 @@ function recomputePreviewRollover(s: BootstrapPayload): void {
     });
   s.analytics.overdue_items = s.rollover.overdue_items.length;
   s.analytics.ongoing_items = s.items.filter(
-    (i) => !i.deleted_at && i.time_kind === "ongoing" && i.status !== "completed",
+    (i) => !i.deleted_at && i.time_kind === "untimed" && i.effort === "long" && i.status !== "completed",
   ).length;
 }
 
@@ -264,9 +272,18 @@ export const api = {
     undoStack.push({ tx_id: txId, prev: cloneState(s) });
     const now = Date.now();
     const agent = input.source?.agent || "manual";
-    const kind =
-      input.time_kind ??
-      (input.start_at && input.end_at ? "fixed" : input.start_at ? "open_day" : "inbox");
+    const isDaily = Boolean(input.is_daily || input.recurrence);
+    const rawDue = input.due_at ?? input.end_at ?? null;
+    const kind: TimeKind = isDaily ? "untimed" : input.time_kind ?? (rawDue != null ? "todo" : "untimed");
+    const effort: TaskEffort = isDaily || kind === "todo" ? "short" : input.effort ?? "short";
+    const startAt = isDaily
+      ? null
+      : kind === "todo"
+        ? input.start_at ?? (rawDue != null && rawDue <= now ? rawDue - 3_600_000 : now)
+        : effort === "long"
+          ? input.start_at ?? now
+          : null;
+    const dueAt = isDaily || kind === "untimed" ? null : rawDue;
     const colorMap: Record<string, string> = {
       deepseek: "sapphire",
       gemini: "violet",
@@ -278,20 +295,21 @@ export const api = {
       id: makeUuid(),
       title,
       time_kind: kind,
-      status: "pending",
+      effort,
+      status: !isDaily && kind === "todo" && dueAt != null && dueAt < now ? "overdue" : "pending",
       priority: input.priority ?? "normal",
       color_tag: input.color_tag || colorMap[agent] || "glacier",
       tags: input.tags ?? [],
-      start_at: kind === "ongoing" ? input.start_at ?? now : input.start_at ?? null,
-      end_at: kind === "fixed" ? input.end_at ?? null : null,
-      due_at: input.due_at ?? null,
+      start_at: startAt,
+      end_at: null,
+      due_at: dueAt,
       planned_min:
         input.planned_min ??
-        (input.start_at && input.end_at
-          ? Math.max(15, Math.round((input.end_at - input.start_at) / 60_000))
+        (startAt && dueAt && dueAt > startAt && dueAt - startAt <= 12 * 3_600_000
+          ? Math.max(15, Math.round((dueAt - startAt) / 60_000))
           : null),
-      is_daily: Boolean(input.is_daily || input.recurrence),
-      recurrence: input.recurrence ?? (input.is_daily ? { weekday_mask: 127 } : null),
+      is_daily: isDaily,
+      recurrence: input.recurrence ?? (isDaily ? { weekday_mask: 127 } : null),
       reminder_tier: input.reminder_tier ?? "bubble",
       remind_before_min: input.remind_before_min ?? 15,
       source: input.source ?? { agent },
@@ -365,8 +383,14 @@ export const api = {
             p.materials?.length),
       );
     }
-    if (next.time_kind === "fixed" && next.start_at && next.end_at) {
-      next.planned_min = Math.max(15, Math.round((next.end_at - next.start_at) / 60_000));
+    if (next.time_kind === "todo" && next.due_at && next.due_at > now && next.status === "overdue") {
+      next.status = "pending";
+    }
+    if (next.time_kind === "untimed") {
+      next.due_at = null;
+      next.end_at = null;
+      if (next.effort === "long" && !next.start_at) next.start_at = now;
+      if (next.status === "overdue") next.status = "pending";
     }
     if (patch.status === "completed") {
       next.completed_at = next.completed_at ?? now;
@@ -422,16 +446,102 @@ export const api = {
     const patch: UpdateItemInput = { status: "pending" };
     if (startAt != null) {
       patch.start_at = startAt;
-      if (cur.time_kind === "fixed") {
+      if (cur.time_kind === "todo" && dueAt == null && cur.due_at && cur.due_at <= startAt) {
         const dur =
-          cur.start_at && cur.end_at && cur.end_at > cur.start_at
-            ? cur.end_at - cur.start_at
+          cur.start_at && cur.due_at > cur.start_at
+            ? cur.due_at - cur.start_at
             : (cur.planned_min ?? 60) * 60_000;
-        patch.end_at = startAt + dur;
+        patch.due_at = startAt + Math.max(30 * 60_000, dur);
       }
     }
     if (dueAt != null) patch.due_at = dueAt;
     return this.updateItem(id, patch);
+  },
+
+  async createIdea(input: CreateIdeaInput): Promise<Idea> {
+    if (isTauri()) return tauriInvoke<Idea>("create_idea", { input });
+    const content = input.content.trim();
+    if (!content) throw new Error("灵感内容不能为空");
+    const s = cloneState(loadPreviewState());
+    const now = Date.now();
+    const idea: Idea = {
+      id: makeUuid(),
+      content,
+      tags: input.tags ?? [],
+      source_agent: input.source_agent ?? "manual",
+      pinned: Boolean(input.pinned),
+      created_at: now,
+      updated_at: now,
+    };
+    s.ideas = [idea, ...(s.ideas ?? [])];
+    savePreviewState(s);
+    return idea;
+  },
+
+  async updateIdea(id: string, patch: UpdateIdeaInput): Promise<Idea> {
+    if (isTauri()) return tauriInvoke<Idea>("update_idea", { id, patch });
+    const s = cloneState(loadPreviewState());
+    const idx = (s.ideas ?? []).findIndex((x) => x.id === id);
+    if (idx < 0) throw new Error("未找到对应灵感");
+    const cur = s.ideas[idx];
+    const next: Idea = {
+      ...cur,
+      ...(patch.content !== undefined ? { content: patch.content.trim() } : {}),
+      ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
+      ...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}),
+      updated_at: Date.now(),
+    };
+    s.ideas[idx] = next;
+    s.ideas.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.created_at - a.created_at);
+    savePreviewState(s);
+    return next;
+  },
+
+  async deleteIdea(id: string): Promise<Idea> {
+    if (isTauri()) return tauriInvoke<Idea>("delete_idea", { id });
+    const s = cloneState(loadPreviewState());
+    const idx = (s.ideas ?? []).findIndex((x) => x.id === id);
+    if (idx < 0) throw new Error("未找到对应灵感");
+    const [removed] = s.ideas.splice(idx, 1);
+    savePreviewState(s);
+    return removed;
+  },
+
+  async promoteIdea(
+    id: string,
+    targetKind: TimeKind,
+    effort?: TaskEffort | null,
+    startAt?: number | null,
+    dueAt?: number | null,
+  ): Promise<Item> {
+    if (isTauri()) {
+      return tauriInvoke<Item>("promote_idea", {
+        id,
+        targetKind,
+        effort: effort ?? null,
+        startAt: startAt ?? null,
+        dueAt: dueAt ?? null,
+      });
+    }
+    const s = loadPreviewState();
+    const idea = (s.ideas ?? []).find((x) => x.id === id);
+    if (!idea) throw new Error("未找到对应灵感");
+    const created = await this.createItem({
+      title: idea.content.slice(0, 220),
+      time_kind: targetKind,
+      effort: effort ?? "short",
+      tags: idea.tags,
+      start_at: startAt ?? null,
+      due_at: dueAt ?? null,
+      source: { agent: idea.source_agent || "manual" },
+    });
+    await this.deleteIdea(id);
+    return created;
+  },
+
+  async drainMissedNotices(): Promise<TransientNotice[]> {
+    if (isTauri()) return tauriInvoke<TransientNotice[]>("drain_missed_notices");
+    return [];
   },
 
   async deleteItem(id: string): Promise<Item> {
@@ -1344,11 +1454,13 @@ export const api = {
         const newItem: Item = {
           id: makeUuid(),
           title: sig.title,
-          time_kind: "inbox",
+          time_kind: "todo",
+          effort: "short",
           status: "pending",
           priority: sig.severity === "critical" ? "critical" : "high",
           color_tag: "amber",
-          tags: [sig.module_id, "today"],
+          tags: [sig.module_id],
+          start_at: now,
           due_at: now + 4 * 3_600_000,
           is_daily: false,
           reminder_tier: "bubble",

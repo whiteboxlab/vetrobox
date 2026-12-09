@@ -415,8 +415,8 @@ fn cli_e2e_task_add_show_done_undo_with_completion_note_roundtrip() {
         "claude",
         "add",
         "核对 Webhook 异步队列",
-        "--kind",
-        "inbox",
+        "--due",
+        "+6h",
         "--priority",
         "high",
         "--step",
@@ -424,163 +424,150 @@ fn cli_e2e_task_add_show_done_undo_with_completion_note_roundtrip() {
         "--json",
     ]);
     let id = created["id"].as_str().unwrap();
+    let tail = &id[id.len() - 8..];
 
-    let done = env.run_json_ok(&["done", &id[..8], "--note", "69/69 单测全绿", "--json"]);
+    let done = env.run_json_ok(&["done", tail, "--note", "69/69 单测全绿", "--json"]);
     assert_eq!(done["status"], "completed");
     assert_eq!(done["completion_note"], "69/69 单测全绿");
 
-    let shown = env.run_json_ok(&["show", &id[..8], "--json"]);
+    let shown = env.run_json_ok(&["show", tail, "--json"]);
     assert_eq!(shown["completion_note"], "69/69 单测全绿");
 
     env.run_json_ok(&["undo", "--json"]);
-    let reopened = env.run_json_ok(&["show", &id[..8], "--json"]);
+    let reopened = env.run_json_ok(&["show", tail, "--json"]);
     assert_eq!(reopened["status"], "pending");
 }
 
 #[test]
-fn cli_e2e_signal_ask_wakes_immediately_on_approve_and_reject_across_processes() {
-    let env = IsolatedEnv::new("ask-resume");
-    let data_dir_for_thread = env.data_dir.clone();
-    let home_dir_for_thread = env.home_dir.clone();
+fn cli_e2e_full_authority_edit_step_idea_daily_config_and_nonblocking_notify() {
+    let env = IsolatedEnv::new("full-auth");
 
-    // Thread A: Real `vetrobox.exe signal ask` waiting for human click (zero pre-linked module!)
-    let waiter = std::thread::spawn(move || {
-        let started = std::time::Instant::now();
-        let out = Command::new(IsolatedEnv::bin_path())
-            .args([
-                "--agent",
-                "claude-code",
-                "signal",
-                "ask",
-                "--title",
-                "是否推送 3 个提交到远端？",
-                "--summary",
-                "全部测试已通过",
-                "--timeout",
-                "6",
-                "--poll-ms",
-                "30",
-                "--wait-offline",
-                "--json",
-            ])
-            .env("VETROBOX_DATA_DIR", &data_dir_for_thread)
-            .env("USERPROFILE", &home_dir_for_thread)
-            .env("HOME", &home_dir_for_thread)
-            .output()
-            .expect("failed to run signal ask");
-        (out, started.elapsed())
-    });
-
-    // Main thread simulates Desktop Pet user clicking「确认放行」once the signal lands in SQLite WAL
-    let mut target_sig_id = None;
-    for _ in 0..80 {
-        if let Ok(st) = vetrobox_core::Store::open_dir(&env.data_dir) {
-            if let Ok(list) = st.list_signals(vetrobox_core::time_util::now_ms(), false) {
-                if let Some(found) = list.into_iter().find(|s| s.module_id == "agent-gate") {
-                    target_sig_id = Some(found.id);
-                    break;
-                }
-            }
-        }
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
-    let sig_id = target_sig_id.expect("expected signal ask to create agent-gate signal in SQLite");
-
-    // Simulate user clicking approve via second compiled CLI process (`vb signal act`)
-    let acted = env.run_json_ok(&[
-        "signal",
-        "act",
-        &sig_id[..8],
-        "--type",
-        "enqueue",
-        "--action-id",
-        "approve",
-        "--json",
-    ]);
-    assert_eq!(acted["signal"]["status"], "resolved");
-
-    let (ask_out, elapsed) = waiter.join().unwrap();
-    assert!(
-        ask_out.status.success(),
-        "signal ask failed: stdout={} stderr={}",
-        String::from_utf8_lossy(&ask_out.stdout),
-        String::from_utf8_lossy(&ask_out.stderr)
-    );
-    let parsed: Value = serde_json::from_slice(&ask_out.stdout).unwrap();
-    assert_eq!(parsed["ok"], true);
-    assert_eq!(parsed["data"]["state"], "resolved");
-    assert_eq!(parsed["data"]["approved"], true);
-    assert_eq!(parsed["data"]["action_id"], "approve");
-    assert_eq!(parsed["data"]["label"], "确认放行");
-    assert!(
-        elapsed < std::time::Duration::from_secs(3),
-        "expected fast wakeup, took {:?}",
-        elapsed
-    );
-
-    // Timeout with `--fail-on-timeout` exits 124 cleanly AND preserves unread signal in DB
-    let to_out = env.run(&[
-        "signal",
-        "ask",
-        "--title",
-        "超时保留信号测试",
-        "--timeout",
-        "0",
-        "--fail-on-timeout",
-        "--json",
-    ]);
-    assert_eq!(to_out.status.code(), Some(124));
-    let to_json: Value = serde_json::from_slice(&to_out.stdout).unwrap();
-    assert_eq!(to_json["data"]["state"], "timeout");
-    assert_eq!(to_json["data"]["approved"], false);
-    let kept_id = to_json["data"]["signal_id"].as_str().unwrap();
-
-    // Later async rejection via `vb signal act` + instant `vb signal wait` returns approved=false
-    env.run_json_ok(&[
-        "signal",
-        "act",
-        kept_id,
-        "--type",
-        "dismiss",
-        "--action-id",
-        "reject",
-        "--json",
-    ]);
-    let waited = env.run_json_ok(&["signal", "wait", kept_id, "--timeout", "1", "--json"]);
-    assert_eq!(waited["state"], "resolved");
-    assert_eq!(waited["approved"], false);
-    assert_eq!(waited["label"], "暂不执行");
-}
-
-#[test]
-fn cli_e2e_signal_ask_returns_host_offline_immediately_when_desktop_not_running() {
-    let env = IsolatedEnv::new("ask-offline");
-    let started = std::time::Instant::now();
-    // Even with --timeout 300, when VetroBox desktop isn't running it must return host_offline immediately!
-    let data = env.run_json_ok(&[
+    // 1. Create untimed short task, upgrade to long, edit title/tags/detail, then add due -> todo
+    let u = env.run_json_ok(&[
         "--agent",
-        "grok-build",
-        "signal",
-        "ask",
-        "--title",
-        "桌面端离线快返测试",
-        "--timeout",
-        "300",
+        "claude-code",
+        "add",
+        "选购人体工学椅腰靠垫",
+        "--kind",
+        "untimed",
+        "--effort",
+        "short",
         "--json",
     ]);
-    let elapsed = started.elapsed();
-    assert_eq!(data["state"], "host_offline");
-    assert_eq!(data["approved"], false);
-    assert!(
-        elapsed < std::time::Duration::from_secs(2),
-        "expected instant host_offline return, took {:?}",
-        elapsed
-    );
+    assert_eq!(u["time_kind"], "untimed");
+    assert_eq!(u["effort"], "short");
+    let uid = u["id"].as_str().unwrap();
+    let utail = &uid[uid.len() - 8..];
 
-    // Signal MUST stay safely persisted as unread in SQLite so the user sees it upon next launch
-    let sig_id = data["signal_id"].as_str().unwrap();
+    let edited = env.run_json_ok(&[
+        "--agent",
+        "claude-code",
+        "edit",
+        utail,
+        "--title",
+        "调研并选购人体工学椅腰靠垫",
+        "--effort",
+        "long",
+        "--priority",
+        "high",
+        "--tag",
+        "home",
+        "--detail",
+        "先对比两款支撑曲线",
+        "--json",
+    ]);
+    assert_eq!(edited["title"], "调研并选购人体工学椅腰靠垫");
+    assert_eq!(edited["effort"], "long");
+    assert_eq!(edited["priority"], "high");
+
+    // 2. Step mutations via `vb step add|done|rm`
+    let s1 = env.run_json_ok(&["step", "add", utail, "量好椅背宽度", "--json"]);
+    assert_eq!(s1["playbook"]["steps"].as_array().unwrap().len(), 1);
+    let s2 = env.run_json_ok(&["step", "done", utail, "1", "--json"]);
+    assert_eq!(s2["playbook"]["steps"][0]["done"], true);
+    let s3 = env.run_json_ok(&["step", "rm", utail, "1", "--json"]);
+    assert_eq!(s3["playbook"]["steps"].as_array().unwrap().len(), 0);
+
+    // 3. Filter via `vb list --bucket untimed --effort long --search 调研`
+    let filtered = env.run_json_ok(&[
+        "list",
+        "--bucket",
+        "untimed",
+        "--effort",
+        "long",
+        "--search",
+        "调研",
+        "--json",
+        "--compact",
+    ]);
+    assert_eq!(filtered.as_array().unwrap().len(), 1);
+
+    // 4. Daily tasks sorted by rollover-relative offset across midnight
+    env.run_json_ok(&["add", "睡前复盘", "--daily", "--start", "00:30", "--json"]);
+    env.run_json_ok(&["add", "晨间听力", "--daily", "--start", "08:00", "--json"]);
+    env.run_json_ok(&["add", "多喝水", "--daily", "--json"]);
+    let dailies = env.run_json_ok(&["daily", "--json"]);
+    let titles: Vec<&str> = dailies
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["item"]["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, vec!["晨间听力", "睡前复盘", "多喝水"]);
+
+    // 5. Fleeting ideas full CRUD + promote to time-bounded todo
+    let idea = env.run_json_ok(&[
+        "--agent",
+        "codex",
+        "idea",
+        "add",
+        "给工作台加一个静默灵感快捷键",
+        "--tag",
+        "ux",
+        "--pin",
+        "--json",
+    ]);
+    let iid = idea["id"].as_str().unwrap();
+    let itail = &iid[iid.len() - 8..];
+    let ideas = env.run_json_ok(&["idea", "list", "--search", "快捷键", "--json"]);
+    assert_eq!(ideas.as_array().unwrap().len(), 1);
+    let promoted = env.run_json_ok(&["idea", "promote", itail, "--due", "+12h", "--json"]);
+    assert_eq!(promoted["time_kind"], "todo");
+    assert!(promoted["due_at"].as_i64().is_some());
+    assert!(env.run_json_ok(&["idea", "list", "--json"]).as_array().unwrap().is_empty());
+
+    // 6. Config get & set (rollover hour + close action)
+    let cfg = env.run_json_ok(&[
+        "config",
+        "set",
+        "--rollover-hour",
+        "4",
+        "--close-action",
+        "pet",
+        "--json",
+    ]);
+    assert_eq!(cfg["rollover_hour"], 4);
+    assert_eq!(cfg["close_action"], "pet");
+
+    // 7. Pure non-blocking `vb notify` returns immediately (<1s) with zero DB persistence
+    let started = std::time::Instant::now();
+    let note = env.run_json_ok(&[
+        "--agent",
+        "claude-code",
+        "notify",
+        "全量测试跑完了，请回终端确认",
+        "--title",
+        "需要你确认",
+        "--level",
+        "warn",
+        "--json",
+    ]);
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    assert_eq!(note["delivered"], false);
+    assert_eq!(note["notice"]["title"], "需要你确认");
+    assert_eq!(note["notice"]["level"], "warn");
+    // Verify zero signals or pseudo-modules persisted in DB
     let st = vetrobox_core::Store::open_dir(&env.data_dir).unwrap();
-    let stored = st.get_signal(sig_id).unwrap();
-    assert_eq!(stored.status, vetrobox_core::models::SignalStatus::Unread);
-    assert_eq!(stored.title, "桌面端离线快返测试");
+    assert!(st.list_signals(vetrobox_core::time_util::now_ms(), true).unwrap().is_empty());
+    assert!(st.list_modules(true).unwrap().is_empty());
 }

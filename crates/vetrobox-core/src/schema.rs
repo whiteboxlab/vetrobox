@@ -12,7 +12,8 @@ CREATE TABLE IF NOT EXISTS meta (
 CREATE TABLE IF NOT EXISTS items (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
-    time_kind TEXT NOT NULL CHECK (time_kind IN ('fixed','open_day','ongoing','inbox')),
+    time_kind TEXT NOT NULL CHECK (time_kind IN ('todo','untimed')),
+    effort TEXT NOT NULL DEFAULT 'short' CHECK (effort IN ('short','long')),
     status TEXT NOT NULL CHECK (status IN ('pending','in_progress','completed','overdue','unsettled','missed','skipped','archived')),
     priority TEXT NOT NULL DEFAULT 'normal' CHECK (priority IN ('low','normal','high','critical')),
     color_tag TEXT NOT NULL DEFAULT 'sapphire',
@@ -190,4 +191,17 @@ CREATE TABLE IF NOT EXISTS module_actions_outbox (
 );
 
 CREATE INDEX IF NOT EXISTS idx_outbox_module_seq ON module_actions_outbox(module_id, seq);
+
+CREATE TABLE IF NOT EXISTS ideas (
+    id TEXT PRIMARY KEY,
+    content TEXT NOT NULL,
+    tags_json TEXT NOT NULL DEFAULT '[]',
+    source_agent TEXT NOT NULL DEFAULT 'manual',
+    pinned INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    deleted_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_ideas_active ON ideas(deleted_at, pinned DESC, created_at DESC);
 "#;

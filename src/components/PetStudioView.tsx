@@ -639,6 +639,25 @@ export const PetStudioView = memo(function PetStudioView({
                 options={ROLLOVER_HOURS}
               />
             </label>
+
+            <label className="flex flex-col gap-1.5 sm:col-span-2">
+              <span className="text-[12px] text-[var(--text-muted)]">关闭主窗口时</span>
+              <CustomSelect
+                ariaLabel="关闭主窗口时"
+                value={settings.close_action ?? "ask"}
+                onChange={(v) =>
+                  onPatchSettings({
+                    close_action: v as AppSettings["close_action"],
+                  })
+                }
+                options={[
+                  { value: "ask", label: "每次询问" },
+                  { value: "pet", label: "收起为桌宠（推荐）" },
+                  { value: "tray", label: "最小化到托盘（静默）" },
+                  { value: "quit", label: "直接退出" },
+                ]}
+              />
+            </label>
           </div>
 
           <div className="relative z-10 grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">

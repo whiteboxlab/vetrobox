@@ -1,4 +1,4 @@
-use crate::models::{CreateItemInput, Item, Priority, ReminderTier, Result, SourceAnchor, TimeKind, VetroError};
+use crate::models::{CreateItemInput, Item, Priority, ReminderTier, Result, SourceAnchor, TaskEffort, TimeKind, VetroError};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc};
 
 fn escape_ics(s: &str) -> String {
@@ -74,7 +74,7 @@ pub fn export_ics(items: &[Item]) -> String {
         if it.deleted_at.is_some() {
             continue;
         }
-        let is_event = it.start_at.is_some() && matches!(it.time_kind, TimeKind::Fixed | TimeKind::OpenDay);
+        let is_event = !it.is_daily && it.time_kind == TimeKind::Todo && it.start_at.is_some() && it.due_at.is_some();
         let kind_tag = if is_event { "VEVENT" } else { "VTODO" };
         lines.push(format!("BEGIN:{kind_tag}"));
         lines.push(fold_line(&format!("UID:{}@vetrobox.local", it.id)));
@@ -84,7 +84,7 @@ pub fn export_ics(items: &[Item]) -> String {
             lines.push(format!("DTSTART:{}", fmt_utc_ics(st)));
         }
         if is_event {
-            let end_ms = it.end_at.unwrap_or_else(|| {
+            let end_ms = it.due_at.or(it.end_at).unwrap_or_else(|| {
                 it.start_at.unwrap_or(0) + it.planned_min.unwrap_or(60) * 60_000
             });
             lines.push(format!("DTEND:{}", fmt_utc_ics(end_ms)));
@@ -170,20 +170,23 @@ pub fn parse_ics(content: &str) -> Result<Vec<CreateItemInput>> {
         }
         if trimmed.eq_ignore_ascii_case("END:VEVENT") || trimmed.eq_ignore_ascii_case("END:VTODO") {
             if in_block && !title.trim().is_empty() {
+                let effective_due = due_at.or(end_at);
                 let kind = explicit_kind.unwrap_or_else(|| {
-                    if is_event && start_at.is_some() && end_at.is_some() {
-                        TimeKind::Fixed
-                    } else if start_at.is_some() {
-                        TimeKind::OpenDay
+                    if is_event || effective_due.is_some() {
+                        TimeKind::Todo
                     } else {
-                        TimeKind::Inbox
+                        TimeKind::Untimed
                     }
                 });
-                // Guard inverted DTEND < DTSTART
-                let clean_end = match (kind, start_at, end_at) {
-                    (TimeKind::Fixed, Some(s), Some(e)) if e > s => Some(e),
-                    (TimeKind::Fixed, Some(s), _) => Some(s + 60 * 60_000),
-                    _ => None,
+                let (clean_start, clean_due) = if kind == TimeKind::Todo {
+                    let s = start_at.unwrap_or_else(|| Utc::now().timestamp_millis());
+                    let d = match effective_due {
+                        Some(dd) if dd > s => dd,
+                        _ => s + 60 * 60_000,
+                    };
+                    (Some(s), Some(d))
+                } else {
+                    (start_at, None)
                 };
                 let playbook = if desc.trim().is_empty() {
                     None
@@ -196,11 +199,12 @@ pub fn parse_ics(content: &str) -> Result<Vec<CreateItemInput>> {
                 out.push(CreateItemInput {
                     title: title.trim().to_string(),
                     time_kind: Some(kind),
+                    effort: Some(TaskEffort::Short),
                     priority: Some(Priority::Normal),
                     tags: if tags.is_empty() { None } else { Some(tags.clone()) },
-                    start_at,
-                    end_at: clean_end,
-                    due_at,
+                    start_at: clean_start,
+                    end_at: None,
+                    due_at: clean_due,
                     reminder_tier: Some(ReminderTier::Bubble),
                     source: Some(SourceAnchor {
                         agent: "ics-import".to_string(),

@@ -49,10 +49,10 @@ VetroBox 把所有 AI 会话派给人的任务收进同一个本地桌面工作�
 
 ### 方式二：直接让你的 AI 助手代装
 
-如果你习惯从源码编译，可以直接把下面这句话发给 Claude Code / Codex / Antigravity / Cursor：
+直接把下面这句话发给 Claude Code / Codex / Antigravity / Grok Build / Trae / WorkBuddy（详细步骤见 [docs/ai-install.md](docs/ai-install.md)）：
 
 ```text
-帮我克隆并构建安装 GitHub 仓库 whiteboxlab/vetrobox，然后把里面的 vetrobox CLI 和 SKILL.md 接入当前环境。
+请阅读 GitHub 仓库 whiteboxlab/vetrobox 的 docs/ai-install.md，帮我自动安装 VetroBox、`vb` CLI 和 SKILL.md；装完后询问我是否追加协作规则到全局 AGENTS.md（强烈推荐），以及是否下载个人非商用的社区桌宠与壁纸扩展包。
 ```
 
 ---

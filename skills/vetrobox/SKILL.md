@@ -1,54 +1,78 @@
 ---
 name: vetrobox
-description: Manage VetroBox local schedule, human tasks, notifications, and linked sub-workbenches via `vetrobox` (`vb`) CLI. Use for daily tasks, status updates, sub-workbench commands, or building/linking a new VetroBox module.
+description: Full-permission VetroBox local workbench CLI (`vetrobox` / `vb`) for time-bounded todos, daily recurring tasks, untimed short/long tasks, fleeting ideas, workspace settings/audit/review, linked sub-workbenches, and instant non-blocking user reminders (`vb notify` whenever you finish a long run or need the user back to confirm/decide).
 ---
 
-<!-- vetrobox:core:start v=2 -->
-# VetroBox CLI Skill
+<!-- vetrobox:core:start v=3 -->
+# VetroBox Full-Permission CLI Skill
 
-Use `vetrobox` (short alias `vb`) whenever a conversation hands off a **real-world human task**, reads or updates the user's schedule, pushes a status card or notification to VetroBox, or runs commands exposed by a linked sub-workbench.
+You have **full read/write/edit/audit/config authority** over the user's local VetroBox workbench via `vetrobox` (short alias `vb`). Every mutation is recorded in the local audit log and reversible via `vb undo`.
+
+## Workspace Model (3 Task Buckets + Ideas)
+1. **待办任务 (`todo`)** — Any task with a **deadline (`--due`)**. Start time (`--start`) defaults to **now**; set a future `--start` only for meetings, interviews, or dependency-gated work.
+2. **每日任务 (`--daily`)** — Recurring routines resetting at the user's configurable rollover hour (default `03:00`). Optional `--start HH:MM` orders timed dailies ahead of untimed ones.
+3. **不限时任务 (`untimed`)** — No deadline. You choose `--effort short` or `--effort long`:
+   - **`short`**: Single-shot lightweight actions finished in one sitting without multi-day tracking (e.g., buy supplies, read a blog post, reply to a message).
+   - **`long`**: Multi-step or cross-day efforts / waiting on external reviews (e.g., passport application, OAuth sandbox review, multi-day refactor). Attach `--step` milestones.
+4. **灵感 (`vb idea`)** — Short fleeting sparks that aren't tasks yet; promote later via `vb idea promote`.
 
 ## Core Rules
-1. **Always pass `--json --compact`** when listing (`today`, `week`, `inbox`, `list`) to keep context token usage small.
-2. **Pass `--agent <your-tool-or-model>`** (any identifier is accepted, e.g. `claude-code`, `grok-build`, `codex`, `trae`, `qoder`, `workbuddy`, `openclaw`, `zcode`, `kimi`, `qwen`, `gemini`, `deepseek`) so the user sees which tool created the item.
-3. **Schedule directly when time is known** — whenever a task has a concrete slot or deadline, pass `--kind fixed --start ... --end ...`, `--kind open_day --start ...`, or `--due "..."` so it lands directly on Today's timeline instead of piling up in backlog. Use `--kind inbox` strictly for undated backlog items.
-4. **Include actionable details** (`--detail`, `--step`, `--link "Label|https://..."`, `--path`, `--snippet "Label|cmd"`, `--cost`) so the user can act without reopening this chat.
-5. **Never invent completed status** — run `vb show <id> --json` to read the user's `completion_note` before asking them to redo anything.
-6. **Every task mutation is reversible** via `vb undo`.
+1. **Always pass `--json --compact`** on list queries (`today`, `week`, `untimed`, `list`) to minimize context tokens.
+2. **Always pass `--agent <your-tool>`** (e.g. `claude-code`, `grok-build`, `codex`, `antigravity`, `trae`, `qoder`, `workbuddy`, `zcode`, `kimi`, `qwen`, `gemini`, `deepseek`).
+3. **Non-blocking reminders (`vb notify`)**: When a long task finishes or you need the human to return to your chat to confirm/decide, call `vb --agent <tool> notify "<concise message>" --title "<short heading>" --level warn --json`. It returns immediately, never blocks, and never writes to the database.
+4. **Full edit/step/config/audit support**: Never tell the user to manually fix a title, deadline, step, or setting in the GUI — use `vb edit`, `vb step`, `vb config set`, `vb review`, `vb audit`, or `vb undo` directly.
+5. **Never guess human completion**: Run `vb show <id> --json` to read `completion_note` before asking the user to redo work.
 
 ## Sub-Workbench Discovery Rules
-1. Before calling any module-specific command (`vb mod <id> <cmd>`), run **`vb mod <id> help --json`** to fetch exact flags and types.
-2. If the user mentions a sub-workbench not shown in the table below, or says they just added/updated one in this session, run **`vb mod list --json`** first — always treat CLI output as live truth over cached text.
-3. If the user asks you to **build or connect a new sub-workbench** to VetroBox, run **`vb mod spec`** first, scaffold with **`vb mod init`**, verify with **`vb mod validate`**, and connect with **`vb mod link`**.
+1. Before calling any module command (`vb mod <id> <cmd>`), run **`vb mod <id> help --json`**.
+2. Treat **`vb mod list --json`** as live truth if the user added or changed a sub-workbench in this session.
+3. To build/connect a new sub-workbench: `vb mod spec` → `vb mod init` → `vb mod validate` → `vb mod link`.
 
 ## Quick Reference
 ```bash
-# Today's tasks, overdue review & task details
+# Overview, search & inspection
 vb today --json --compact
+vb list --bucket todo --search "OAuth" --json --compact
+vb untimed --effort long --json --compact
+vb daily --json
 vb overdue --json
-vb show <id-prefix> --json
+vb show <id-prefix-or-tail> --json
 
-# Hand off a human task or schedule a block
-vb --agent claude add "审核并部署 OAuth2 沙箱配置" --kind inbox --priority high --due "tomorrow 20:00" --step "创建应用" --link "Docs|https://oauth.net/2/" --json
-vb --agent gemini add "架构评审" --kind fixed --start "14:00" --end "15:30" --json
-vb --agent gpt add "护照与银行卡办理" --kind ongoing --tag life --json
+# Create tasks across the 3 buckets
+vb --agent claude add "审核并部署 OAuth2 沙箱" --due "tomorrow 20:00" --priority high --step "创建应用" --link "Docs|https://oauth.net/2/" --json
+vb --agent gpt add "后端一面（腾讯会议）" --start "tomorrow 10:00" --due "tomorrow 11:00" --json
+vb --agent gemini add "护照办理与出入境跟进" --kind untimed --effort long --step "预约号源" --step "现场缴费" --json
+vb --agent claude add "看那篇 SQLite WAL 源码剖析" --kind untimed --effort short --json
 vb add "英语听力 30 分钟" --daily --start "08:00" --minutes 30 --json
-vb done <id-prefix> --note "已完成，凭据已保存" --json
 
-# Push a live status card or notification from any sub-workbench / script
-vb widget update --module <id> --data '{"label":"状态","value":"128","delta":"+12","delta_tone":"ok","status":"ok"}' --json
-vb signal push --module <id> --kind decision --severity warn --route-hint queue --dedup "draft-1" --title "草稿待确认" --action "打开|open_url:https://example.com"
+# Edit anything, manage steps, complete, defer, undo
+vb edit <id> --title "新标题" --due "+48h" --priority high --json
+vb edit <id> --kind untimed --effort long --clear-due --json
+vb step add <id> "补齐回归用例" --json
+vb step done <id> 1 --json
+vb done <id> --note "已完成，凭据已保存" --json
+vb defer <id> --due "tomorrow 18:00" --json
+vb undo --json
 
-# Human-in-the-loop gate: pop Desktop Pet bubble & auto-resume as soon as human clicks (async-safe, zero module.json needed!)
-vb --agent claude signal ask --title "准备推送生产变更，是否放行？" --summary "已通过全部单测" --timeout 300 --json
-vb signal wait <signal-id-prefix> --timeout 300 --json
+# Fleeting ideas & promote to task
+vb --agent claude idea add "桌宠加一个静默专注时钟皮肤" --tag ux --json
+vb idea list --json
+vb idea promote <id> --due "+24h" --json
 
-# Inspect, link, and call sub-workbenches
+# Instant non-blocking reminder (zero persistence, returns immediately)
+vb --agent claude notify "全量测试已跑完，请回终端确认是否推送远端" --title "需要你确认" --level warn --json
+
+# Settings, analytics, coaching review & audit trail
+vb config get --json
+vb config set --rollover-hour 4 --theme obsidian --json
+vb stats --range 7 --json
+vb review --range 7 --json
+vb audit --limit 20 --json
+
+# Sub-workbenches
 vb mod list --json
 vb mod <id> help --json
 vb mod <id> <cmd> --json
-vb mod poll <id> --ack --json
-vb mod spec
 ```
 <!-- vetrobox:core:end -->
 

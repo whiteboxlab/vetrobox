@@ -21,37 +21,63 @@ pub enum VetroError {
 
 pub type Result<T> = std::result::Result<T, VetroError>;
 
-/// 4-state time model mapped directly onto the timetable workbench.
+/// Clean 2-state non-daily time model (daily routines live separately via `is_daily = true`):
+/// - `Todo`: time-bounded task with `start_at` (defaults to now, or future for meetings/interviews/dependencies)
+///   and mandatory `due_at > start_at`.
+/// - `Untimed`: no-deadline task subdivided by `effort` (`short` quick errands vs `long` multi-step ongoing work).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TimeKind {
-    /// Exact scheduled block `[start_at, end_at)` rendered on the hourly grid.
-    Fixed,
-    /// Same-day open-ended block `[start_at, done)` anchored at start with gradient fade bottom edge.
-    OpenDay,
-    /// Cross-day ongoing / right-infinite `[start_at, ∞)` pinned above the timetable grid until finished.
-    Ongoing,
-    /// Unscheduled todo / DDL living in the inbox rail (optionally carrying `due_at`).
-    Inbox,
+    #[serde(alias = "fixed", alias = "open_day", alias = "open", alias = "timed", alias = "deadline")]
+    Todo,
+    #[serde(alias = "ongoing", alias = "inbox", alias = "infinite", alias = "unscheduled")]
+    Untimed,
 }
 
 impl TimeKind {
     pub fn as_str(&self) -> &'static str {
         match self {
-            TimeKind::Fixed => "fixed",
-            TimeKind::OpenDay => "open_day",
-            TimeKind::Ongoing => "ongoing",
-            TimeKind::Inbox => "inbox",
+            TimeKind::Todo => "todo",
+            TimeKind::Untimed => "untimed",
         }
     }
 
     pub fn parse(s: &str) -> Result<Self> {
-        match s {
-            "fixed" => Ok(TimeKind::Fixed),
-            "open_day" | "open" => Ok(TimeKind::OpenDay),
-            "ongoing" | "infinite" | "inf" => Ok(TimeKind::Ongoing),
-            "inbox" | "todo" | "unscheduled" => Ok(TimeKind::Inbox),
+        match s.trim().to_ascii_lowercase().as_str() {
+            "todo" | "timed" | "deadline" | "fixed" | "open_day" | "open" => Ok(TimeKind::Todo),
+            "untimed" | "ongoing" | "infinite" | "inf" | "inbox" | "unscheduled" => {
+                Ok(TimeKind::Untimed)
+            }
             other => Err(VetroError::Validation(format!("unknown time_kind: {other}"))),
+        }
+    }
+}
+
+/// Sub-type for untimed tasks: quick single-shot errands (`short`, default for manual capture)
+/// vs multi-step / cross-day efforts (`long`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskEffort {
+    #[default]
+    Short,
+    Long,
+}
+
+impl TaskEffort {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            TaskEffort::Short => "short",
+            TaskEffort::Long => "long",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "short" | "quick" | "small" => Ok(TaskEffort::Short),
+            "long" | "ongoing" | "deep" => Ok(TaskEffort::Long),
+            other => Err(VetroError::Validation(format!(
+                "unknown effort '{other}' (expected short | long)"
+            ))),
         }
     }
 }
@@ -246,6 +272,8 @@ pub struct Item {
     pub id: String,
     pub title: String,
     pub time_kind: TimeKind,
+    #[serde(default)]
+    pub effort: TaskEffort,
     pub status: ItemStatus,
     pub priority: Priority,
     pub color_tag: String,
@@ -401,6 +429,7 @@ impl Default for AppSettings {
 pub struct CreateItemInput {
     pub title: String,
     pub time_kind: Option<TimeKind>,
+    pub effort: Option<TaskEffort>,
     pub priority: Option<Priority>,
     pub color_tag: Option<String>,
     pub tags: Option<Vec<String>>,
@@ -420,6 +449,7 @@ pub struct CreateItemInput {
 pub struct UpdateItemInput {
     pub title: Option<String>,
     pub time_kind: Option<TimeKind>,
+    pub effort: Option<TaskEffort>,
     pub status: Option<ItemStatus>,
     pub priority: Option<Priority>,
     pub color_tag: Option<String>,
@@ -509,6 +539,7 @@ pub struct CompactItem {
     pub id: String,
     pub title: String,
     pub kind: TimeKind,
+    pub effort: TaskEffort,
     pub status: ItemStatus,
     pub priority: Priority,
     pub start_at: Option<i64>,
@@ -526,6 +557,7 @@ impl From<&Item> for CompactItem {
             id: it.id.clone(),
             title: it.title.clone(),
             kind: it.time_kind,
+            effort: it.effort,
             status: it.status,
             priority: it.priority,
             start_at: it.start_at,
@@ -537,6 +569,56 @@ impl From<&Item> for CompactItem {
             completion_note: it.completion_note.clone(),
         }
     }
+}
+
+/// Lightweight fleeting thought / spark capture entry.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Idea {
+    pub id: String,
+    pub content: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub source_agent: String,
+    #[serde(default)]
+    pub pinned: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub deleted_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CreateIdeaInput {
+    pub content: String,
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+    #[serde(default)]
+    pub pinned: Option<bool>,
+    #[serde(default)]
+    pub source_agent: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UpdateIdeaInput {
+    pub content: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub pinned: Option<bool>,
+}
+
+/// Pure non-blocking ephemeral reminder pushed via `vb notify` (never persisted to SQLite).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TransientNotice {
+    pub id: String,
+    pub agent: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    pub message: String,
+    #[serde(default = "default_notice_level")]
+    pub level: String, // "info" | "warn" | "critical"
+    pub created_at: i64,
+}
+
+fn default_notice_level() -> String {
+    "info".to_string()
 }
 
 // ============================================================================
@@ -1107,20 +1189,6 @@ pub struct SignalResolution {
     #[serde(default)]
     pub outbox_seq: Option<i64>,
     pub resolved_at: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SignalWaitResult {
-    pub state: String, // "resolved" | "snoozed" | "expired" | "timeout"
-    pub approved: bool,
-    pub signal_id: String,
-    pub decision: Option<SignalActionType>,
-    pub action_id: Option<String>,
-    pub label: Option<String>,
-    pub linked_item_id: Option<String>,
-    pub snoozed_until: Option<i64>,
-    pub waited_ms: u64,
-    pub signal: SignalRecord,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

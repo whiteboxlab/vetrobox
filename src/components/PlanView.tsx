@@ -19,6 +19,7 @@ import {
   getEventPaletteSlot,
   isAiAgent,
 } from "../lib/agentMeta";
+import { resolveCalendarAnchorMs } from "../lib/workbenchLogic";
 import { DailyMatrixView } from "./DailyMatrixView";
 import { Tooltip } from "./Tooltip";
 
@@ -84,7 +85,7 @@ export const PlanView = memo(function PlanView({
   onOpenCreateOngoing,
   onCreateAtSlot,
 }: PlanViewProps) {
-  const [backlogFilter, setBacklogFilter] = useState<"all" | "inbox" | "ongoing" | "done">("all");
+  const [backlogFilter, setBacklogFilter] = useState<"all" | "short" | "long" | "done">("all");
   const [draft, setDraft] = useState("");
   const [weekAnchor, setWeekAnchor] = useState<Date>(() => startOfWeekMon(new Date()));
 
@@ -92,18 +93,18 @@ export const PlanView = memo(function PlanView({
     const active = items.filter((i) => !i.deleted_at && !i.is_daily && i.status !== "archived");
     return active
       .filter((i) => {
-        if (backlogFilter === "inbox") return i.time_kind === "inbox" && i.status !== "completed";
-        if (backlogFilter === "ongoing")
-          return i.time_kind === "ongoing" && i.status !== "completed";
+        if (backlogFilter === "short")
+          return i.time_kind === "untimed" && i.effort !== "long" && i.status !== "completed";
+        if (backlogFilter === "long")
+          return i.time_kind === "untimed" && i.effort === "long" && i.status !== "completed";
         if (backlogFilter === "done") return i.status === "completed";
-        return (
-          (i.time_kind === "inbox" || i.time_kind === "ongoing") && i.status !== "completed"
-        );
+        return i.time_kind === "untimed" && i.status !== "completed";
       })
       .sort((a, b) => {
-        if (a.time_kind === "ongoing" && b.time_kind !== "ongoing") return -1;
-        if (b.time_kind === "ongoing" && a.time_kind !== "ongoing") return 1;
-        return (a.due_at ?? Number.MAX_SAFE_INTEGER) - (b.due_at ?? Number.MAX_SAFE_INTEGER);
+        const ea = a.effort === "long" ? 0 : 1;
+        const eb = b.effort === "long" ? 0 : 1;
+        if (ea !== eb) return ea - eb;
+        return b.created_at - a.created_at;
       });
   }, [items, backlogFilter]);
 
@@ -121,8 +122,7 @@ export const PlanView = memo(function PlanView({
         (i) =>
           !i.deleted_at &&
           !i.is_daily &&
-          (i.time_kind === "fixed" || i.time_kind === "open_day") &&
-          i.start_at != null &&
+          i.time_kind === "todo" &&
           i.status !== "archived",
       ),
     [items],
@@ -151,8 +151,8 @@ export const PlanView = memo(function PlanView({
           <div className="inline-flex rounded-full p-0.5 bg-[var(--glass-surface-soft)] border border-[var(--hairline)]">
             {(
               [
-                { k: "habits", label: "每日习惯", icon: Repeat },
-                { k: "backlog", label: "全部待办与长期", icon: ListChecks },
+                { k: "habits", label: "每日任务", icon: Repeat },
+                { k: "backlog", label: "不限时任务", icon: ListChecks },
                 { k: "week", label: "本周排期", icon: CalendarRange },
               ] as const
             ).map(({ k, label, icon: Icon }) => (
@@ -179,7 +179,7 @@ export const PlanView = memo(function PlanView({
             onClick={onOpenCreateOngoing}
             className="h-8 px-3.5 rounded-full bg-[var(--accent)] text-[var(--text-on-accent)] text-[12px] font-semibold inline-flex items-center gap-1.5 hover:opacity-90 cursor-pointer whitespace-nowrap"
           >
-            <Plus className="w-3.5 h-3.5" /> 新建长期事项
+            <Plus className="w-3.5 h-3.5" /> 新建不限时任务
           </button>
         )}
 
@@ -243,9 +243,9 @@ export const PlanView = memo(function PlanView({
             <div className="inline-flex rounded-full p-0.5 bg-[var(--glass-surface-soft)] border border-[var(--hairline)]">
               {(
                 [
-                  { k: "all", label: "进行中" },
-                  { k: "inbox", label: "未排期" },
-                  { k: "ongoing", label: "长期事项" },
+                  { k: "all", label: "全部" },
+                  { k: "long", label: "长期" },
+                  { k: "short", label: "短期" },
                   { k: "done", label: "已完成" },
                 ] as const
               ).map((opt) => (
@@ -287,14 +287,13 @@ export const PlanView = memo(function PlanView({
             ) : (
               backlogItems.map((it) => {
                 const isSel = selectedId === it.id;
-                const isOngoing = it.time_kind === "ongoing";
+                const isLong = it.time_kind === "untimed" && it.effort === "long";
                 const isDone = it.status === "completed";
                 const due = it.due_at ? formatDueRelative(it.due_at) : null;
                 const steps = it.playbook?.steps ?? [];
                 const doneSteps = steps.filter((s) => s.done).length;
                 const ag = getAgentStyle(it.source.agent);
                 const showAg = isAiAgent(it.source.agent);
-                const inToday = it.tags.includes("today");
 
                 return (
                   <div
@@ -336,27 +335,24 @@ export const PlanView = memo(function PlanView({
                           {it.title}
                         </div>
                         <div className="mt-1 flex items-center gap-2 flex-wrap text-[11.5px] text-[var(--text-muted)]">
-                          {isOngoing && (
+                          {isLong && (
                             <span className="inline-flex items-center gap-1 text-[var(--text-secondary)]">
                               <Flag className="w-3 h-3" />
-                              长期 · 已进行 {it.start_at ? daysElapsed(it.start_at) : 1} 天
+                              长期 · 第 {it.start_at ? daysElapsed(it.start_at) : 1} 天
                             </span>
                           )}
-                          {due && <span className="tabular">{due.text}截止</span>}
+                          {due && <span className="tabular">{due.text}</span>}
                           {steps.length > 0 && (
                             <span className="tabular font-mono">
                               {doneSteps}/{steps.length} 步
                             </span>
                           )}
                           {showAg && <span className="font-mono">{ag.short}</span>}
-                          {inToday && !isDone && !isOngoing && (
-                            <span className="text-[var(--text-secondary)]">· 已在今天要做</span>
-                          )}
                         </div>
                       </div>
                     </div>
 
-                    {!isDone && !isOngoing && !inToday && (
+                    {!isDone && it.time_kind === "untimed" && (
                       <button
                         type="button"
                         onClick={(e) => {
@@ -365,7 +361,7 @@ export const PlanView = memo(function PlanView({
                         }}
                         className="h-7 px-3 rounded-xl text-[11.5px] font-medium bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                       >
-                        <Sun className="w-3 h-3" /> 加入今天
+                        <Sun className="w-3 h-3" /> 转为今日待办
                       </button>
                     )}
                   </div>
@@ -383,8 +379,11 @@ export const PlanView = memo(function PlanView({
             const isToday = sameDay(day, todayDate);
             const wd = WD_NAMES[(day.getDay() + 6) % 7];
             const list = scheduled
-              .filter((i) => sameDay(new Date(i.start_at!), day))
-              .sort((a, b) => (a.start_at ?? 0) - (b.start_at ?? 0));
+              .filter((i) => {
+                const a = resolveCalendarAnchorMs(i);
+                return a != null && sameDay(new Date(a), day);
+              })
+              .sort((a, b) => (resolveCalendarAnchorMs(a) ?? 0) - (resolveCalendarAnchorMs(b) ?? 0));
 
             return (
               <div
@@ -451,8 +450,7 @@ export const PlanView = memo(function PlanView({
                           }}
                         >
                           <div className="text-[11px] font-mono tabular opacity-85">
-                            {formatHM(it.start_at!)}
-                            {it.time_kind === "open_day" ? " 起" : ""}
+                            {resolveCalendarAnchorMs(it) ? formatHM(resolveCalendarAnchorMs(it)!) : ""}
                           </div>
                           <div className="mt-0.5 text-[12px] font-semibold leading-snug line-clamp-2">
                             {it.title}

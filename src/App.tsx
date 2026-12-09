@@ -18,7 +18,11 @@ import type {
   SignalAction,
   SignalActionType,
   SignalRecord,
+  TaskEffort,
+  TimeKind,
+  TransientNotice,
 } from "./lib/types";
+import { getAgentStyle } from "./lib/agentMeta";
 import { TopBar } from "./components/TopBar";
 import { SideDock } from "./components/SideDock";
 import { TimetableView } from "./components/TimetableView";
@@ -30,6 +34,7 @@ import { AnchorDrawer } from "./components/AnchorDrawer";
 import { ExtensionsView, type ExtensionsSubTab } from "./components/ExtensionsView";
 import { CreateModal } from "./components/CreateModal";
 import { CloseChoiceModal, type CloseChoice } from "./components/CloseChoiceModal";
+import { IdeaDrawer } from "./components/IdeaDrawer";
 import { FocusWidget } from "./components/FocusWidget";
 import { ReminderCard } from "./components/ReminderCard";
 import { ToastStack, type ToastAction, type ToastItem } from "./components/ToastStack";
@@ -167,6 +172,10 @@ export default function App() {
   const [closeModalOpen, setCloseModalOpen] = useState<boolean>(
     () => new URLSearchParams(window.location.search).get("open") === "close",
   );
+  const [ideasOpen, setIdeasOpen] = useState<boolean>(
+    () => new URLSearchParams(window.location.search).get("open") === "ideas",
+  );
+  const [missedNotices, setMissedNotices] = useState<TransientNotice[]>([]);
   const activeTabRef = useRef<ActiveTab>(activeTab);
   activeTabRef.current = activeTab;
   const activeModuleIdRef = useRef<string | null>(activeModuleId);
@@ -242,6 +251,9 @@ export default function App() {
     try {
       const data = await api.getBootstrap();
       setBoot(data);
+      if (Array.isArray(data.missed_notices) && data.missed_notices.length > 0) {
+        setMissedNotices(data.missed_notices);
+      }
     } catch (err) {
       pushToast("error", `加载数据失败：${String(err)}`);
     } finally {
@@ -420,6 +432,28 @@ export default function App() {
         }),
       );
       unsubs.push(
+        await listen<TransientNotice>("vetrobox://in-app-notice", (ev) => {
+          const n = ev.payload;
+          if (!n?.message) return;
+          const ag = getAgentStyle(n.agent);
+          const heading = n.title ? `${ag.label} · ${n.title}` : ag.label;
+          pushToast(
+            n.level === "critical" ? "error" : "info",
+            n.message,
+            undefined,
+            {
+              title: heading,
+              durationMs: n.level === "critical" ? 12000 : 7500,
+            },
+          );
+        }),
+      );
+      unsubs.push(
+        await listen<number>("vetrobox://missed-notices-updated", () => {
+          void refresh();
+        }),
+      );
+      unsubs.push(
         await listen<string>("vetrobox://focus-item", (ev) => {
           const id = String(ev.payload || "").trim();
           if (id) {
@@ -488,6 +522,17 @@ export default function App() {
           e.preventDefault();
           setSelectedId(null);
         }
+        return;
+      }
+      if (
+        !showcaseMode &&
+        (e.ctrlKey || e.metaKey) &&
+        !e.altKey &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === "i"
+      ) {
+        e.preventDefault();
+        setIdeasOpen((v) => !v);
         return;
       }
       if (
@@ -743,21 +788,48 @@ export default function App() {
   );
 
   const handleScheduleDrop = useCallback(
-    async (itemId: string, startMs: number, endMs: number | null) => {
+    async (itemId: string, startMs: number, dueMs: number | null) => {
       try {
         markLocalMutation();
         await api.updateItem(itemId, {
-          time_kind: endMs ? "fixed" : "open_day",
+          time_kind: "todo",
           start_at: startMs,
-          end_at: endMs,
+          due_at: dueMs ?? startMs + 60 * 60_000,
         });
         await refresh();
-        pushToast("success", "已更新日程时间", () => void handleUndo());
+        pushToast("success", "已更新任务时间", () => void handleUndo());
       } catch (err) {
         pushToast("error", String(err));
       }
     },
     [markLocalMutation, refresh, pushToast, handleUndo],
+  );
+
+  const handleStartEarlyItem = useCallback(
+    async (id: string) => {
+      try {
+        markLocalMutation();
+        await api.updateItem(id, { start_at: Date.now() });
+        await refresh();
+        pushToast("info", "已提前开始", () => void handleUndo());
+      } catch (err) {
+        pushToast("error", String(err));
+      }
+    },
+    [markLocalMutation, refresh, pushToast, handleUndo],
+  );
+
+  const handleToggleEffort = useCallback(
+    async (id: string, nextEffort: TaskEffort) => {
+      try {
+        markLocalMutation();
+        await api.updateItem(id, { effort: nextEffort });
+        await refresh();
+      } catch (err) {
+        pushToast("error", String(err));
+      }
+    },
+    [markLocalMutation, refresh, pushToast],
   );
 
   const handleStartFocus = useCallback(
@@ -1114,37 +1186,130 @@ export default function App() {
     setSelectedId(id);
   }, []);
 
-  const handleQuickAddToday = useCallback(
+  const handleQuickAddTodo = useCallback(
     (title: string) => {
+      const d = new Date();
+      d.setHours(23, 59, 0, 0);
+      const now = Date.now();
+      const dueAt = d.getTime() > now + 20 * 60_000 ? d.getTime() : now + 4 * 3_600_000;
       void handleCreate({
         title,
-        time_kind: "inbox",
-        tags: ["today"],
+        time_kind: "todo",
+        start_at: now,
+        due_at: dueAt,
         source: { agent: "manual" },
       });
     },
     [handleCreate],
   );
 
-  const handleQuickAddBacklog = useCallback(
+  const handleQuickAddUntimed = useCallback(
     (title: string) => {
       void handleCreate({
         title,
-        time_kind: "inbox",
+        time_kind: "untimed",
+        effort: "short",
+        reminder_tier: "none",
         source: { agent: "manual" },
       });
     },
     [handleCreate],
   );
+
+  const handleQuickAddIdea = useCallback(
+    async (content: string) => {
+      try {
+        markLocalMutation();
+        await api.createIdea({ content, source_agent: "manual" });
+        await refresh();
+      } catch (err) {
+        pushToast("error", String(err));
+      }
+    },
+    [markLocalMutation, refresh, pushToast],
+  );
+
+  const handleUpdateIdea = useCallback(
+    async (id: string, patch: { content?: string; pinned?: boolean }) => {
+      try {
+        markLocalMutation();
+        await api.updateIdea(id, patch);
+        await refresh();
+      } catch (err) {
+        pushToast("error", String(err));
+      }
+    },
+    [markLocalMutation, refresh, pushToast],
+  );
+
+  const handleDeleteIdea = useCallback(
+    async (id: string) => {
+      try {
+        markLocalMutation();
+        await api.deleteIdea(id);
+        await refresh();
+        pushToast("info", "已删除灵感", () => void handleUndo());
+      } catch (err) {
+        pushToast("error", String(err));
+      }
+    },
+    [markLocalMutation, refresh, pushToast, handleUndo],
+  );
+
+  const handlePromoteIdea = useCallback(
+    async (
+      id: string,
+      targetKind: TimeKind,
+      effort?: TaskEffort,
+      dueAt?: number | null,
+    ) => {
+      try {
+        markLocalMutation();
+        const created = await api.promoteIdea(
+          id,
+          targetKind,
+          effort ?? "short",
+          targetKind === "todo" ? Date.now() : null,
+          dueAt ?? null,
+        );
+        await refresh();
+        pushToast(
+          "success",
+          targetKind === "todo"
+            ? `已转为待办「${created.title}」`
+            : `已转为不限时任务「${created.title}」`,
+        );
+      } catch (err) {
+        pushToast("error", String(err));
+      }
+    },
+    [markLocalMutation, refresh, pushToast],
+  );
+
+  const handleClearMissedNotices = useCallback(async () => {
+    setMissedNotices([]);
+    try {
+      await api.drainMissedNotices();
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const handleAddToToday = useCallback(
     async (item: Item) => {
       try {
         markLocalMutation();
-        const nextTags = item.tags.includes("today") ? item.tags : [...item.tags, "today"];
-        await api.updateItem(item.id, { tags: nextTags });
+        const now = Date.now();
+        const d = new Date();
+        d.setHours(23, 59, 0, 0);
+        const dueAt = d.getTime() > now + 20 * 60_000 ? d.getTime() : now + 4 * 3_600_000;
+        await api.updateItem(item.id, {
+          time_kind: "todo",
+          start_at: now,
+          due_at: dueAt,
+        });
         await refresh();
-        pushToast("success", `已加入今天要做「${item.title}」`);
+        pushToast("success", `已转为今日待办「${item.title}」`);
       } catch (err) {
         pushToast("error", String(err));
       }
@@ -1456,6 +1621,8 @@ export default function App() {
               selectTab("timetable");
               setSelectedId(id);
             }}
+            missedNotices={missedNotices}
+            onClearMissedNotices={() => void handleClearMissedNotices()}
           />
 
           {/* Optional Empty-State Action Bar when ledger & signals are both empty */}
@@ -1542,7 +1709,10 @@ export default function App() {
                     <TimetableView
                       items={boot.items}
                       dailies={boot.dailies}
+                      ideas={boot.ideas ?? []}
                       rollover={boot.rollover}
+                      rolloverHour={settings.rollover_hour}
+                      rolloverMinute={settings.rollover_minute}
                       modules={boot.modules}
                       pulseWidgets={boot.pulse_widgets}
                       signals={boot.signals}
@@ -1568,6 +1738,7 @@ export default function App() {
                       }
                       onSelectItem={handleToggleSelectItem}
                       onCompleteItem={handleComplete}
+                      onStartEarlyItem={handleStartEarlyItem}
                       onDeferTomorrow={handleDeferTomorrow}
                       onUpdatePlaybook={handleUpdatePlaybook}
                       onToggleDaily={(itemId, targetDone) =>
@@ -1578,7 +1749,10 @@ export default function App() {
                         )
                       }
                       onSettleYesterdayDaily={handleSettleDaily}
-                      onQuickAddToday={handleQuickAddToday}
+                      onQuickAddTodo={handleQuickAddTodo}
+                      onQuickAddUntimed={handleQuickAddUntimed}
+                      onQuickAddIdea={(c) => void handleQuickAddIdea(c)}
+                      onOpenIdeasDrawer={() => setIdeasOpen(true)}
                       onScheduleDrop={handleScheduleDrop}
                       onCreateAtSlot={handleCreateAtSlot}
                       onStartFocus={handleStartFocus}
@@ -1586,10 +1760,6 @@ export default function App() {
                       onStopFocus={handleStopFocus}
                       onOpenPlanHabits={() => {
                         setPlanSubTab("habits");
-                        selectTab("plan");
-                      }}
-                      onOpenPlanBacklog={() => {
-                        setPlanSubTab("backlog");
                         selectTab("plan");
                       }}
                       onOpenModuleDrawer={() => openExtensions("modules")}
@@ -1622,7 +1792,7 @@ export default function App() {
                       onSelectItem={handleSelectItemDirect}
                       onCompleteItem={handleComplete}
                       onAddToToday={handleAddToToday}
-                      onQuickAddBacklog={handleQuickAddBacklog}
+                      onQuickAddBacklog={handleQuickAddUntimed}
                       onOpenCreateDaily={handleOpenCreateDaily}
                       onOpenCreateOngoing={handleOpenCreateOngoing}
                       onCreateAtSlot={handleCreateAtSlot}
@@ -1755,6 +1925,7 @@ export default function App() {
                   }}
                   onStartFocus={(id) => handleStartFocus(id)}
                   onToggleFocusPause={handleToggleFocusPause}
+                  onToggleEffort={(id, nextEff) => void handleToggleEffort(id, nextEff)}
                   onCopySuccess={(msg) => pushToast("info", msg)}
                 />
               </>
@@ -1770,6 +1941,16 @@ export default function App() {
             defaultOngoing={createSlot.ongoing}
             onClose={() => setCreateOpen(false)}
             onSubmit={handleCreate}
+          />
+
+          <IdeaDrawer
+            open={ideasOpen}
+            ideas={boot?.ideas ?? []}
+            onClose={() => setIdeasOpen(false)}
+            onCreateIdea={handleQuickAddIdea}
+            onUpdateIdea={handleUpdateIdea}
+            onDeleteIdea={handleDeleteIdea}
+            onPromoteIdea={handlePromoteIdea}
           />
 
           {boot?.active_focus && !isHome && (

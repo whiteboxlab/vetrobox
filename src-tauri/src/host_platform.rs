@@ -97,10 +97,7 @@ pub enum HostNotify {
         message: Option<String>,
         item_id: Option<String>,
     },
-    PetBubble {
-        actor: String,
-        message: String,
-    },
+    Notice(TransientNotice),
     ShowMain,
     SignalArrived(Box<SignalRecord>),
 }
@@ -589,10 +586,18 @@ pub async fn handle_dual_ipc_connection(
                             });
                         }
                         "notify" => {
-                            notify(HostNotify::PetBubble {
-                                actor: ev.actor,
-                                message: ev.message.unwrap_or_default(),
-                            });
+                            let notice = ev
+                                .payload
+                                .and_then(|p| serde_json::from_value::<TransientNotice>(p).ok())
+                                .unwrap_or_else(|| TransientNotice {
+                                    id: new_id(),
+                                    agent: ev.actor.clone(),
+                                    title: None,
+                                    message: ev.message.unwrap_or_default(),
+                                    level: "info".to_string(),
+                                    created_at: now_ms(),
+                                });
+                            notify(HostNotify::Notice(notice));
                         }
                         "show_main" => notify(HostNotify::ShowMain),
                         "signal_arrived" => {
@@ -1167,7 +1172,7 @@ mod tests {
             let cb: NotifyCallback = Arc::new(move |ev| {
                 let tag = match ev {
                     HostNotify::DbChanged { actor, .. } => format!("db:{actor}"),
-                    HostNotify::PetBubble { actor, .. } => format!("pet:{actor}"),
+                    HostNotify::Notice(n) => format!("pet:{}", n.agent),
                     HostNotify::ShowMain => "show".to_string(),
                     HostNotify::SignalArrived(s) => format!("sig:{}:{}", s.module_id, s.hit_count),
                 };
@@ -1324,7 +1329,7 @@ mod tests {
         let cb: NotifyCallback = Arc::new(move |ev| {
             let tag = match ev {
                 HostNotify::DbChanged { actor, .. } => format!("db:{actor}"),
-                HostNotify::PetBubble { actor, .. } => format!("pet:{actor}"),
+                HostNotify::Notice(n) => format!("pet:{}", n.agent),
                 HostNotify::ShowMain => "show".to_string(),
                 HostNotify::SignalArrived(s) => format!("sig:{}:{}", s.module_id, s.hit_count),
             };
@@ -2025,67 +2030,40 @@ mod tests {
                 assert_eq!(sig.hit_count, expected_hits);
             }
 
-            // 4. Real CLI `signal ask` (WITHOUT --wait-offline!) against LIVE dual IPC server ->
-            //    delivers SignalArrived to host, blocks until host calls act_signal, then wakes <300ms with approved=true!
-            let ask_cli_bin = cli_bin.clone();
-            let ask_data_dir = data_dir.clone();
-            let ask_home = fake_home.clone();
-            let ask_handle = std::thread::spawn(move || {
-                std::process::Command::new(&ask_cli_bin)
-                    .args([
-                        "--agent",
-                        "claude-code",
-                        "signal",
-                        "ask",
-                        "--title",
-                        "真桌面在线拍板续跑测试",
-                        "--timeout",
-                        "6",
-                        "--poll-ms",
-                        "30",
-                        "--json",
-                    ])
-                    .env("VETROBOX_DATA_DIR", &ask_data_dir)
-                    .env("USERPROFILE", &ask_home)
-                    .env("HOME", &ask_home)
-                    .output()
-                    .expect("failed to spawn vetrobox signal ask")
-            });
-
-            let mut ask_sig_id = None;
-            for _ in 0..8 {
+            // 4. Real CLI `vb notify` against LIVE dual IPC server ->
+            //    delivers pure non-blocking HostNotify::Notice immediately with zero DB persistence!
+            let started = std::time::Instant::now();
+            let note_out = run_cli(&[
+                "--agent",
+                "claude-code",
+                "notify",
+                "全量测试已跑完，请回终端确认推送",
+                "--title",
+                "需要你确认",
+                "--level",
+                "warn",
+                "--json",
+            ]);
+            assert!(started.elapsed() < Duration::from_secs(2));
+            assert_eq!(note_out["data"]["delivered"], true);
+            let mut got_notice = None;
+            for _ in 0..6 {
                 let ev = tokio::time::timeout(Duration::from_secs(2), rx.recv())
                     .await
-                    .expect("timed out waiting for live ask SignalArrived")
+                    .expect("timed out waiting for live HostNotify::Notice")
                     .unwrap();
-                if let HostNotify::SignalArrived(sig) = ev {
-                    if sig.module_id == "agent-gate" {
-                        ask_sig_id = Some(sig.id);
-                        break;
-                    }
+                if let HostNotify::Notice(n) = ev {
+                    got_notice = Some(n);
+                    break;
                 }
             }
-            let live_ask_id = ask_sig_id.expect("host did not receive SignalArrived from signal ask");
-            // Simulate user clicking「确认放行」on Desktop Pet / Main Window
-            {
-                let mut st = store.lock().unwrap();
-                st.act_signal(
-                    &live_ask_id,
-                    SignalActionType::Enqueue,
-                    Some("approve"),
-                    None,
-                )
-                .unwrap();
-            }
-            let ask_out = ask_handle.join().unwrap();
-            assert!(ask_out.status.success());
-            let ask_json: serde_json::Value = serde_json::from_slice(&ask_out.stdout).unwrap();
-            assert_eq!(ask_json["ok"], true);
-            assert_eq!(ask_json["data"]["state"], "resolved");
-            assert_eq!(ask_json["data"]["approved"], true);
-            assert_eq!(ask_json["data"]["label"], "确认放行");
+            let notice = got_notice.expect("host did not receive HostNotify::Notice from vb notify");
+            assert_eq!(notice.agent, "claude-code");
+            assert_eq!(notice.title.as_deref(), Some("需要你确认"));
+            assert_eq!(notice.level, "warn");
+            assert!(notice.message.contains("全量测试已跑完"));
 
-            // 5. Confirm live host Store sees the exact persisted cross-process writes
+            // 5. Confirm live host Store sees persisted sub-workbench writes, and ZERO agent-gate pollution
             {
                 let st = store.lock().unwrap();
                 let now = chrono::Utc::now().timestamp_millis();
@@ -2093,6 +2071,7 @@ mod tests {
                 assert!(widgets.iter().any(|w| w.module_id == "hello-monitor" && w.value == "99.9%"));
                 let sigs = st.list_signals(now, false).unwrap();
                 assert!(sigs.iter().any(|s| s.module_id == "hello-monitor" && s.hit_count == 2));
+                assert!(st.get_module("agent-gate").is_err());
             }
 
             let _ = std::fs::remove_dir_all(&root);

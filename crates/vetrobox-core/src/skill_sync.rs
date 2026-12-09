@@ -13,15 +13,15 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub const EMBEDDED_SKILL_MD: &str = include_str!("../../../skills/vetrobox/SKILL.md");
-pub const CURRENT_CORE_VER: u32 = 2;
+pub const CURRENT_CORE_VER: u32 = 3;
 
 const CORE_START_PREFIX: &str = "<!-- vetrobox:core:start";
 const CORE_END: &str = "<!-- vetrobox:core:end -->";
 const MODULES_START_PREFIX: &str = "<!-- vetrobox:modules:start";
 const MODULES_END: &str = "<!-- vetrobox:modules:end -->";
 
-const BASE_DESCRIPTION: &str = "Manage VetroBox local schedule, human tasks, notifications, and linked sub-workbenches via `vetrobox` (`vb`) CLI";
-const TAIL_DESCRIPTION: &str = ". Use for daily tasks, status updates, sub-workbench commands, or building/linking a new VetroBox module.";
+const BASE_DESCRIPTION: &str = "Full-permission VetroBox local workbench CLI (`vetrobox` / `vb`) for todos, dailies, untimed tasks, ideas, audit/config, and linked sub-workbenches";
+const TAIL_DESCRIPTION: &str = ". Also send instant non-blocking reminders (`vb notify`) whenever a long task finishes or user confirmation is needed.";
 
 #[derive(Debug, Clone, Copy)]
 pub struct ClientSpec {

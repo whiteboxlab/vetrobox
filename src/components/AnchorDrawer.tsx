@@ -41,6 +41,7 @@ interface AnchorDrawerProps {
   onSaveNote: (id: string, note: string) => void;
   onStartFocus: (id: string) => void;
   onToggleFocusPause?: () => void;
+  onToggleEffort?: (id: string, nextEffort: "short" | "long") => void;
   onCopySuccess: (msg: string) => void;
 }
 
@@ -69,6 +70,7 @@ export function AnchorDrawer({
   onSaveNote,
   onStartFocus,
   onToggleFocusPause,
+  onToggleEffort,
   onCopySuccess,
 }: AnchorDrawerProps) {
   const [note, setNote] = useState("");
@@ -162,7 +164,18 @@ export function AnchorDrawer({
                 <span className="opacity-40">/</span>
               </>
             )}
-            <span>{kindLabel(item.time_kind)}</span>
+            <span>{kindLabel(item.time_kind, item.effort, item.is_daily)}</span>
+            {!item.is_daily && item.time_kind === "untimed" && onToggleEffort && (
+              <button
+                type="button"
+                onClick={() =>
+                  onToggleEffort(item.id, item.effort === "long" ? "short" : "long")
+                }
+                className="px-1.5 py-0.5 rounded-md text-[11px] bg-[var(--glass-surface-soft)] border border-[var(--hairline)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                转为{item.effort === "long" ? "短期" : "长期"}
+              </button>
+            )}
             <span className="opacity-40">/</span>
             <span className={item.status === "overdue" ? "text-[var(--danger)] font-medium" : ""}>
               {statusLabel(item.status)}
@@ -290,11 +303,11 @@ export function AnchorDrawer({
                   {formatDateShort(item.end_at)}
                 </div>
               </div>
-            ) : item.time_kind === "open_day" || item.time_kind === "ongoing" ? (
+            ) : item.time_kind === "untimed" ? (
               <div>
-                <div className="text-[11px] text-[var(--text-muted)]">结束时间</div>
+                <div className="text-[11px] text-[var(--text-muted)]">时间限制</div>
                 <div className="font-medium text-[var(--text-secondary)] mt-0.5">
-                  不限，直到完成
+                  不限时
                 </div>
               </div>
             ) : null}

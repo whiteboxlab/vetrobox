@@ -3,11 +3,14 @@ import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   ArrowLeft,
+  Bell,
   CalendarClock,
   Check,
   ChevronDown,
   Eye,
   FastForward,
+  Maximize2,
+  Minimize,
   Minimize2,
   X,
 } from "lucide-react";
@@ -21,6 +24,7 @@ import type {
   RolloverSummary,
   SignalActionType,
   SignalRecord,
+  TransientNotice,
 } from "../lib/types";
 
 const SKIP_TAGS = ["临时加班", "生病休息", "外出安排", "优先级调整"];
@@ -53,6 +57,9 @@ export interface TopBarProps {
   onCompleteOverdue?: (itemId: string) => void;
   onDeferTomorrow?: (itemId: string) => void;
   onOpenItem?: (itemId: string) => void;
+  /** Ephemeral `vb notify` reminders buffered in RAM while minimized to tray */
+  missedNotices?: TransientNotice[];
+  onClearMissedNotices?: () => void;
 }
 
 /**
@@ -79,12 +86,112 @@ export function TopBar({
   onCompleteOverdue,
   onDeferTomorrow,
   onOpenItem,
+  missedNotices = [],
+  onClearMissedNotices,
 }: TopBarProps) {
   const [pendingOpen, setPendingOpen] = useState(false);
+  const [noticesOpen, setNoticesOpen] = useState(false);
+  const [isMaximized, setIsMaximized] = useState(false);
   const [reasonPicker, setReasonPicker] = useState<string | null>(null);
   const [popPos, setPopPos] = useState<{ right: number; top: number } | null>(null);
+  const [noticePos, setNoticePos] = useState<{ right: number; top: number } | null>(null);
   const pillBtnRef = useRef<HTMLButtonElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
+  const noticeBtnRef = useRef<HTMLButtonElement>(null);
+  const noticePopRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let alive = true;
+    let unlisten: (() => void) | undefined;
+    if (isTauri()) {
+      import("@tauri-apps/api/window")
+        .then(async ({ getCurrentWindow }) => {
+          const win = getCurrentWindow();
+          const syncMax = async () => {
+            try {
+              const m = await win.isMaximized();
+              if (alive) setIsMaximized(m);
+            } catch {
+              // ignore
+            }
+          };
+          await syncMax();
+          unlisten = await win.onResized(() => {
+            void syncMax();
+          });
+        })
+        .catch(() => {});
+    } else {
+      const onFs = () => setIsMaximized(Boolean(document.fullscreenElement));
+      document.addEventListener("fullscreenchange", onFs);
+      return () => document.removeEventListener("fullscreenchange", onFs);
+    }
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!noticesOpen) return;
+    const sync = () => {
+      const r = noticeBtnRef.current?.getBoundingClientRect();
+      if (!r) return;
+      setNoticePos({
+        right: Math.max(16, Math.round(window.innerWidth - r.right)),
+        top: Math.round(r.bottom + 8),
+      });
+    };
+    sync();
+    window.addEventListener("resize", sync);
+    return () => window.removeEventListener("resize", sync);
+  }, [noticesOpen]);
+
+  useEffect(() => {
+    if (!noticesOpen) return;
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (!noticeBtnRef.current?.contains(t) && !noticePopRef.current?.contains(t)) {
+        setNoticesOpen(false);
+        onClearMissedNotices?.();
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setNoticesOpen(false);
+        onClearMissedNotices?.();
+      }
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [noticesOpen, onClearMissedNotices]);
+
+  const handleToggleMaximize = async () => {
+    if (isTauri()) {
+      try {
+        const { getCurrentWindow } = await import("@tauri-apps/api/window");
+        const win = getCurrentWindow();
+        await win.toggleMaximize();
+        setIsMaximized(await win.isMaximized());
+      } catch {
+        // ignore
+      }
+    } else if (typeof document !== "undefined") {
+      try {
+        if (document.fullscreenElement) {
+          await document.exitFullscreen();
+        } else {
+          await document.documentElement.requestFullscreen();
+        }
+      } catch {
+        // ignore
+      }
+    }
+  };
 
   const pending = useMemo(
     () => computeOffHomePending(signals, rollover),
@@ -229,11 +336,25 @@ export function TopBar({
           </Tooltip>
         )}
 
+        {missedNotices.length > 0 && (
+          <Tooltip label="托盘期间收到的 AI 提醒" side="bottom" disabled={noticesOpen}>
+            <button
+              ref={noticeBtnRef}
+              type="button"
+              onClick={() => setNoticesOpen((v) => !v)}
+              className="lg-bar h-9 px-3 rounded-full inline-flex items-center gap-1.5 text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer transition-colors whitespace-nowrap"
+            >
+              <Bell className="w-3.5 h-3.5 text-[var(--warn)] shrink-0" />
+              <span className="tabular">提醒 {missedNotices.length}</span>
+            </button>
+          </Tooltip>
+        )}
+
         <div
           data-glass-region="win-pill"
           className="lg-bar rounded-full h-9 px-1.5 flex items-center gap-0.5 shrink-0"
         >
-          <Tooltip label="隐藏面板，纯享动态壁纸（Esc 退出）" side="bottom">
+          <Tooltip label="纯享壁纸（Esc 退出）" side="bottom">
             <button
               type="button"
               aria-label="纯享壁纸"
@@ -255,6 +376,20 @@ export function TopBar({
               <Minimize2 className="w-3.5 h-3.5" />
             </button>
           </Tooltip>
+          <Tooltip label={isMaximized ? "还原窗口" : "全屏窗口"} side="bottom">
+            <button
+              type="button"
+              aria-label={isMaximized ? "还原窗口" : "全屏窗口"}
+              onClick={() => void handleToggleMaximize()}
+              className="h-7 w-7 rounded-full inline-flex items-center justify-center text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer"
+            >
+              {isMaximized ? (
+                <Minimize className="w-3.5 h-3.5" />
+              ) : (
+                <Maximize2 className="w-3.5 h-3.5" />
+              )}
+            </button>
+          </Tooltip>
           {isTauri() && (
             <Tooltip label="关闭窗口" side="bottom">
               <button
@@ -269,6 +404,56 @@ export function TopBar({
           )}
         </div>
       </div>
+
+      {/* Ephemeral missed notices popover (cleared once viewed, never persisted) */}
+      {noticesOpen &&
+        noticePos &&
+        missedNotices.length > 0 &&
+        createPortal(
+          <div
+            ref={noticePopRef}
+            className="lg-popover anim-fade-up fixed w-[min(360px,calc(100vw-32px))] rounded-2xl p-3.5 z-[1500] flex flex-col gap-2"
+            style={{ right: noticePos.right, top: noticePos.top }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[13px] font-semibold text-[var(--text-primary)]">
+                刚刚收到的提醒
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setNoticesOpen(false);
+                  onClearMissedNotices?.();
+                }}
+                className="text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                已读清空
+              </button>
+            </div>
+            <div className="flex flex-col gap-1.5 max-h-[280px] overflow-y-auto glass-scroll">
+              {missedNotices.map((n) => {
+                const ag = getAgentStyle(n.agent);
+                return (
+                  <div
+                    key={n.id}
+                    className="rounded-xl px-3 py-2 bg-[var(--glass-sub-bg)] border border-[var(--hairline)] flex flex-col gap-0.5"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+                      <span className="font-medium text-[var(--text-secondary)]">
+                        {n.title || ag.label}
+                      </span>
+                      <span className="font-mono">{ag.short}</span>
+                    </div>
+                    <div className="text-[12px] leading-snug text-[var(--text-primary)]">
+                      {n.message}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>,
+          document.body,
+        )}
 
       {/* Off-home unified pending popover */}
       {pendingOpen &&

@@ -4,6 +4,7 @@ mod pack_registry;
 
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -16,9 +17,14 @@ use vetrobox_core::skill_sync;
 use vetrobox_core::time_util::{logical_date_for_ms, now_ms};
 use vetrobox_core::*;
 
+const MAX_MISSED_NOTICES: usize = 10;
+
 struct AppState {
     store: Arc<Mutex<Store>>,
     data_dir: PathBuf,
+    /// Pure in-memory ring buffer of ephemeral `vb notify` reminders received while minimized to tray.
+    /// Never written to SQLite; cleared on read or app exit. Zero native Windows notifications.
+    missed_notices: Arc<Mutex<VecDeque<TransientNotice>>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -225,6 +231,12 @@ fn get_bootstrap(state: State<'_, AppState>) -> std::result::Result<serde_json::
     let modules = s.list_modules(true).map_err(err_str)?;
     let pulse_widgets = s.list_pulse_widgets(now).map_err(err_str)?;
     let signals = s.list_signals(now, false).map_err(err_str)?;
+    let ideas = s.list_ideas(None, 200).map_err(err_str)?;
+    let missed_notices: Vec<TransientNotice> = state
+        .missed_notices
+        .lock()
+        .map(|q| q.iter().cloned().collect())
+        .unwrap_or_default();
     Ok(serde_json::json!({
         "settings": settings,
         "rollover": rollover,
@@ -239,7 +251,71 @@ fn get_bootstrap(state: State<'_, AppState>) -> std::result::Result<serde_json::
         "modules": modules,
         "pulse_widgets": pulse_widgets,
         "signals": signals,
+        "ideas": ideas,
+        "missed_notices": missed_notices,
     }))
+}
+
+#[tauri::command]
+fn create_idea(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: CreateIdeaInput,
+) -> std::result::Result<Idea, String> {
+    let mut s = state.store.lock().map_err(err_str)?;
+    let idea = s.create_idea(input, &ActorContext::default()).map_err(err_str)?;
+    emit_db_changed(&app, "manual", None, None);
+    Ok(idea)
+}
+
+#[tauri::command]
+fn update_idea(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    patch: UpdateIdeaInput,
+) -> std::result::Result<Idea, String> {
+    let mut s = state.store.lock().map_err(err_str)?;
+    let idea = s.update_idea(&id, patch, &ActorContext::default()).map_err(err_str)?;
+    emit_db_changed(&app, "manual", None, None);
+    Ok(idea)
+}
+
+#[tauri::command]
+fn delete_idea(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> std::result::Result<Idea, String> {
+    let mut s = state.store.lock().map_err(err_str)?;
+    let idea = s.delete_idea(&id, &ActorContext::default()).map_err(err_str)?;
+    emit_db_changed(&app, "manual", None, None);
+    Ok(idea)
+}
+
+#[tauri::command]
+fn promote_idea(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    target_kind: TimeKind,
+    effort: Option<TaskEffort>,
+    start_at: Option<i64>,
+    due_at: Option<i64>,
+) -> std::result::Result<Item, String> {
+    let mut s = state.store.lock().map_err(err_str)?;
+    let it = s
+        .promote_idea(&id, target_kind, effort, start_at, due_at, &ActorContext::default())
+        .map_err(err_str)?;
+    emit_db_changed(&app, "manual", Some(format!("灵感转为任务：{}", it.title)), Some(it.id.clone()));
+    Ok(it)
+}
+
+#[tauri::command]
+fn drain_missed_notices(state: State<'_, AppState>) -> std::result::Result<Vec<TransientNotice>, String> {
+    let mut q = state.missed_notices.lock().map_err(err_str)?;
+    let out: Vec<TransientNotice> = q.drain(..).collect();
+    Ok(out)
 }
 
 #[tauri::command]
@@ -1230,22 +1306,44 @@ fn get_pet_cursor_local(app: AppHandle) -> std::result::Result<PetCursorLocal, S
     Ok(PetCursorLocal { inside, x: lx, y: ly })
 }
 
-fn spawn_ipc_server(app: AppHandle, data_dir: PathBuf, store: Arc<Mutex<Store>>) {
+fn spawn_ipc_server(
+    app: AppHandle,
+    data_dir: PathBuf,
+    store: Arc<Mutex<Store>>,
+    missed_notices: Arc<Mutex<VecDeque<TransientNotice>>>,
+) {
     let app_cb = app.clone();
+    let missed_cb = missed_notices.clone();
     let cb: host_platform::NotifyCallback = Arc::new(move |ev| match ev {
         host_platform::HostNotify::DbChanged {
             actor,
             message,
             item_id,
         } => emit_db_changed(&app_cb, &actor, message, item_id),
-        host_platform::HostNotify::PetBubble { actor, message } => {
-            let _ = app_cb.emit(
-                "vetrobox://pet-bubble",
-                serde_json::json!({
-                    "actor": actor,
-                    "message": message,
-                }),
-            );
+        host_platform::HostNotify::Notice(notice) => {
+            let pet_vis = app_cb
+                .get_webview_window("pet")
+                .and_then(|w| w.is_visible().ok())
+                .unwrap_or(false);
+            let main_vis = app_cb
+                .get_webview_window("main")
+                .and_then(|w| w.is_visible().ok())
+                .unwrap_or(false);
+            if pet_vis {
+                let _ = app_cb.emit("vetrobox://pet-notice", &notice);
+            } else if main_vis {
+                let _ = app_cb.emit("vetrobox://in-app-notice", &notice);
+            } else {
+                // Minimized to tray: strictly ZERO Windows native OS notifications; buffer ephemerally in RAM only
+                if let Ok(mut q) = missed_cb.lock() {
+                    while q.len() >= MAX_MISSED_NOTICES {
+                        q.pop_front();
+                    }
+                    q.push_back(notice);
+                    let count = q.len();
+                    let _ = app_cb.emit("vetrobox://missed-notices-updated", count);
+                }
+            }
         }
         host_platform::HostNotify::ShowMain => {
             if let Some(st) = app_cb.try_state::<AppState>() {
@@ -1364,11 +1462,14 @@ pub fn run() {
         .map(|c| c.start_minimized_to_pet)
         .unwrap_or(false);
     let shared_store = Arc::new(Mutex::new(store));
+    let missed_notices: Arc<Mutex<VecDeque<TransientNotice>>> =
+        Arc::new(Mutex::new(VecDeque::with_capacity(MAX_MISSED_NOTICES)));
     let cleanup_dir = data_dir.clone();
 
     let proto_data_dir = data_dir.clone();
     let mod_proto_data_dir = data_dir.clone();
     let mod_proto_store = shared_store.clone();
+    let ipc_missed = missed_notices.clone();
 
     tauri::Builder::default()
         .register_asynchronous_uri_scheme_protocol("vetropack", move |_ctx, req, responder| {
@@ -1387,6 +1488,7 @@ pub fn run() {
         .manage(AppState {
             store: shared_store.clone(),
             data_dir: data_dir.clone(),
+            missed_notices,
         })
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -1429,7 +1531,7 @@ pub fn run() {
                 })
                 .build(app)?;
 
-            spawn_ipc_server(handle.clone(), data_dir.clone(), shared_store.clone());
+            spawn_ipc_server(handle.clone(), data_dir.clone(), shared_store.clone(), ipc_missed.clone());
             spawn_reminder_scheduler(handle.clone(), shared_store.clone());
 
             // Quietly heal installed AI clients' SKILL.md index on startup if modules drifted
@@ -1504,6 +1606,11 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_bootstrap,
+            create_idea,
+            update_idea,
+            delete_idea,
+            promote_idea,
+            drain_missed_notices,
             create_item,
             update_item,
             complete_item,

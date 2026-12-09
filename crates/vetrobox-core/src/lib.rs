@@ -49,25 +49,25 @@ mod adversarial_tests {
         assert!(s.create_item(CreateItemInput { title: "   ".into(), ..Default::default() }, &a).is_err());
         // Over-length title (>240 chars)
         assert!(s.create_item(CreateItemInput { title: "x".repeat(241), ..Default::default() }, &a).is_err());
-        // Fixed with end <= start
+        // Todo with due <= start or missing due_at must be rejected
         assert!(s.create_item(CreateItemInput {
             title: "bad".into(),
-            time_kind: Some(TimeKind::Fixed),
+            time_kind: Some(TimeKind::Todo),
             start_at: Some(2000),
-            end_at: Some(2000),
+            due_at: Some(2000),
             ..Default::default()
         }, &a).is_err());
         assert!(s.create_item(CreateItemInput {
             title: "bad2".into(),
-            time_kind: Some(TimeKind::Fixed),
+            time_kind: Some(TimeKind::Todo),
             start_at: Some(5000),
-            end_at: Some(4000),
+            due_at: Some(4000),
             ..Default::default()
         }, &a).is_err());
-        // OpenDay missing start_at
         assert!(s.create_item(CreateItemInput {
-            title: "open missing start".into(),
-            time_kind: Some(TimeKind::OpenDay),
+            title: "todo missing due".into(),
+            time_kind: Some(TimeKind::Todo),
+            start_at: Some(5000),
             ..Default::default()
         }, &a).is_err());
         // Invalid recurrence weekday_mask = 0 or >127 or bad HH:MM
@@ -139,7 +139,8 @@ mod adversarial_tests {
         let due_past = now - 3_600_000; // 60 min ago
         let it = s.create_item(CreateItemInput {
             title: "办理护照预约".into(),
-            time_kind: Some(TimeKind::Inbox),
+            time_kind: Some(TimeKind::Todo),
+            start_at: Some(due_past - 3_600_000),
             due_at: Some(due_past),
             priority: Some(Priority::High),
             reminder_tier: Some(ReminderTier::PortraitCard),
@@ -155,9 +156,10 @@ mod adversarial_tests {
             ..Default::default()
         }, &a).unwrap();
         assert!(it.has_detail);
+        assert_eq!(it.status, ItemStatus::Overdue);
 
         let roll = s.run_rollover(now).unwrap();
-        assert_eq!(roll.newly_overdue_count, 1);
+        assert_eq!(roll.overdue_items.len(), 1);
         assert_eq!(s.get_item(&it.id).unwrap().status, ItemStatus::Overdue);
 
         // Completing with human callback note preserves note for future AI sessions
@@ -176,12 +178,14 @@ mod adversarial_tests {
         let a = agent("deepseek");
         let it = s.create_item(CreateItemInput {
             title: "申请云服务 OAuth2 测试密钥".into(),
-            time_kind: Some(TimeKind::Ongoing),
+            time_kind: Some(TimeKind::Untimed),
+            effort: Some(TaskEffort::Long),
             ..Default::default()
         }, &a).unwrap();
         assert_eq!(it.version, 1);
+        assert_eq!(it.effort, TaskEffort::Long);
         assert!(it.start_at.is_some());
-        assert!(it.end_at.is_none());
+        assert!(it.due_at.is_none());
 
         let c1 = s.complete_item(&it.id, None, &a).unwrap();
         assert_eq!(c1.version, 2);
@@ -273,9 +277,9 @@ mod adversarial_tests {
         let end = start + 90 * 60_000;
         let it = s.create_item(CreateItemInput {
             title: "超长中文日程测试：含逗号,分号;反斜杠\\与架构评审会议第一阶段全员对齐".into(),
-            time_kind: Some(TimeKind::Fixed),
+            time_kind: Some(TimeKind::Todo),
             start_at: Some(start),
-            end_at: Some(end),
+            due_at: Some(end),
             tags: Some(vec!["dev".into(), "arch".into()]),
             playbook: Some(ActionPlaybook {
                 summary_md: "第一行说明\n第二行，带;分号".into(),
@@ -289,7 +293,7 @@ mod adversarial_tests {
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].title, it.title);
         assert_eq!(parsed[0].start_at, Some(start));
-        assert_eq!(parsed[0].end_at, Some(end));
+        assert_eq!(parsed[0].due_at, Some(end));
         assert_eq!(
             parsed[0].playbook.as_ref().unwrap().summary_md,
             "第一行说明\n第二行，带;分号"
@@ -304,8 +308,8 @@ mod adversarial_tests {
         let a = agent("manual");
         let it = s.create_item(CreateItemInput {
             title: "开发液态玻璃折射引擎".into(),
-            time_kind: Some(TimeKind::OpenDay),
-            start_at: Some(time_util::now_ms()),
+            time_kind: Some(TimeKind::Untimed),
+            effort: Some(TaskEffort::Long),
             ..Default::default()
         }, &a).unwrap();
         let f1 = s.start_focus(Some(&it.id), "pomodoro", Some(25)).unwrap();
@@ -325,7 +329,8 @@ mod adversarial_tests {
             .create_item(
                 CreateItemInput {
                     title: "我的真实任务不能被清空".into(),
-                    time_kind: Some(TimeKind::Inbox),
+                    time_kind: Some(TimeKind::Untimed),
+                    effort: Some(TaskEffort::Short),
                     tags: Some(vec!["real".into()]),
                     ..Default::default()
                 },
@@ -1297,7 +1302,10 @@ mod adversarial_tests {
             .unwrap();
         let mods = s.list_modules(true).unwrap();
         let (upgraded, _) = skill_sync::render_skill_md(Some(legacy_v1), &mods);
-        assert!(upgraded.contains("<!-- vetrobox:core:start v=2 -->"));
+        assert!(upgraded.contains(&format!(
+            "<!-- vetrobox:core:start v={} -->",
+            skill_sync::CURRENT_CORE_VER
+        )));
         assert!(upgraded.contains("| `content-ops` |"));
         assert!(skill_sync::is_skill_up_to_date(&upgraded, &mods));
     }
@@ -1642,137 +1650,255 @@ mod adversarial_tests {
     }
 
     #[test]
-    fn ensure_agent_gate_module_idempotent_and_grants_pet_bubble() {
-        let mut s = Store::open_in_memory().unwrap();
-        let m1 = s.ensure_agent_gate_module().unwrap();
-        let m2 = s.ensure_agent_gate_module().unwrap();
-        assert_eq!(m1.id, "agent-gate");
-        assert_eq!(m1.id, m2.id);
-        assert!(m1.granted_perms.pet_bubble);
-        assert!(m1.granted_perms.signals);
-        assert!(m1.enabled);
+    fn lossless_v3_migration_from_legacy_4state_sqlite_preserves_all_rows_and_fks() {
+        let dir = std::env::temp_dir().join(format!("vetrobox-v3-mig-{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("vetrobox.db");
+        let now = time_util::now_ms();
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                r#"
+                PRAGMA foreign_keys = ON;
+                CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE items (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    time_kind TEXT NOT NULL CHECK (time_kind IN ('fixed','open_day','ongoing','inbox')),
+                    status TEXT NOT NULL CHECK (status IN ('pending','in_progress','completed','overdue','unsettled','missed','skipped','archived')),
+                    priority TEXT NOT NULL DEFAULT 'normal',
+                    color_tag TEXT NOT NULL DEFAULT 'sapphire',
+                    tags_json TEXT NOT NULL DEFAULT '[]',
+                    start_at INTEGER, end_at INTEGER, due_at INTEGER, planned_min INTEGER,
+                    actual_start_at INTEGER, actual_end_at INTEGER, completed_at INTEGER,
+                    completion_note TEXT, skip_reason TEXT,
+                    is_daily INTEGER NOT NULL DEFAULT 0, recurrence_json TEXT,
+                    reminder_tier TEXT NOT NULL DEFAULT 'bubble', remind_before_min INTEGER NOT NULL DEFAULT 15,
+                    source_agent TEXT NOT NULL DEFAULT 'manual', source_session TEXT, source_workspace TEXT, source_project TEXT,
+                    has_detail INTEGER NOT NULL DEFAULT 0, playbook_json TEXT,
+                    version INTEGER NOT NULL DEFAULT 1, device_id TEXT NOT NULL,
+                    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER
+                );
+                CREATE TABLE daily_occurrences (
+                    id TEXT PRIMARY KEY, item_id TEXT NOT NULL, logical_date TEXT NOT NULL,
+                    status TEXT NOT NULL, actual_start_at INTEGER, actual_end_at INTEGER,
+                    completed_at INTEGER, completion_note TEXT, skip_reason TEXT, settled_at INTEGER,
+                    version INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL,
+                    UNIQUE(item_id, logical_date),
+                    FOREIGN KEY (item_id) REFERENCES items(id) ON DELETE CASCADE
+                );
+                CREATE TABLE focus_sessions (
+                    id TEXT PRIMARY KEY, item_id TEXT, occurrence_id TEXT,
+                    mode TEXT NOT NULL DEFAULT 'stopwatch', target_min INTEGER,
+                    started_at INTEGER NOT NULL, ended_at INTEGER, elapsed_sec INTEGER NOT NULL DEFAULT 0,
+                    completed INTEGER NOT NULL DEFAULT 0, note TEXT,
+                    FOREIGN KEY (item_id) REFERENCES items(id) ON DELETE SET NULL
+                );
+                CREATE TABLE modules (
+                    id TEXT PRIMARY KEY, source TEXT NOT NULL, manifest_path TEXT, manifest_json TEXT NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1, nav_order INTEGER NOT NULL DEFAULT 100,
+                    notify_level TEXT NOT NULL DEFAULT 'pet', granted_perms_json TEXT NOT NULL DEFAULT '{}',
+                    installed_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+                );
+                "#,
+            )
+            .unwrap();
+            // Insert legacy rows spanning all 4 old TimeKind values + daily + obsolete agent-gate module
+            conn.execute(
+                "INSERT INTO items(id,title,time_kind,status,start_at,end_at,due_at,is_daily,device_id,created_at,updated_at)
+                 VALUES
+                 ('leg-fixed','旧固定时段','fixed','pending',?1,?2,NULL,0,'d1',?1,?1),
+                 ('leg-open','旧不限时长','open_day','pending',?1,NULL,NULL,0,'d1',?1,?1),
+                 ('leg-ongoing','旧长期事项','ongoing','in_progress',?3,NULL,?4,0,'d1',?3,?3),
+                 ('leg-inbox-due','旧带截止待办','inbox','overdue',NULL,NULL,?5,0,'d1',?3,?3),
+                 ('leg-inbox-free','选购人体工学椅腰靠垫','inbox','pending',NULL,NULL,NULL,0,'d1',?1,?1),
+                 ('leg-daily','旧每日习惯','fixed','pending',NULL,NULL,NULL,1,'d1',?3,?3)",
+                rusqlite::params![
+                    now,
+                    now + 3_600_000,
+                    now - 86_400_000,
+                    now + 5 * 86_400_000,
+                    now - 2 * 3_600_000
+                ],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO daily_occurrences(id,item_id,logical_date,status,updated_at) VALUES('occ-1','leg-daily','2026-12-08','completed',?1)",
+                rusqlite::params![now],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO focus_sessions(id,item_id,started_at,ended_at,elapsed_sec,completed) VALUES('fs-1','leg-fixed',?1,?2,1200,1)",
+                rusqlite::params![now - 1_200_000, now],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO modules(id,source,manifest_json,installed_at,updated_at) VALUES('agent-gate','local_link','{}',?1,?1)",
+                rusqlite::params![now],
+            )
+            .unwrap();
+        }
+
+        let store = Store::open_dir(&dir).unwrap();
+        // Re-opening must be strictly idempotent
+        drop(store);
+        let store = Store::open_dir(&dir).unwrap();
+
+        let fixed = store.get_item("leg-fixed").unwrap();
+        assert_eq!(fixed.time_kind, TimeKind::Todo);
+        assert!(fixed.due_at.unwrap() > fixed.start_at.unwrap());
+
+        let open = store.get_item("leg-open").unwrap();
+        assert_eq!(open.time_kind, TimeKind::Todo);
+        assert!(open.due_at.unwrap() > open.start_at.unwrap());
+
+        let ong = store.get_item("leg-ongoing").unwrap();
+        assert_eq!(ong.time_kind, TimeKind::Untimed);
+        assert_eq!(ong.effort, TaskEffort::Long);
+        assert!(ong.due_at.is_none());
+        assert!(ong.start_at.is_some());
+
+        let ib_due = store.get_item("leg-inbox-due").unwrap();
+        assert_eq!(ib_due.time_kind, TimeKind::Todo);
+        assert_eq!(ib_due.status, ItemStatus::Overdue);
+        assert!(ib_due.start_at.unwrap() < ib_due.due_at.unwrap());
+
+        let ib_free = store.get_item("leg-inbox-free").unwrap();
+        assert_eq!(ib_free.time_kind, TimeKind::Untimed);
+        assert_eq!(ib_free.effort, TaskEffort::Short);
+        assert!(ib_free.due_at.is_none());
+
+        let daily = store.get_item("leg-daily").unwrap();
+        assert!(daily.is_daily);
+        assert_eq!(store.list_occurrences_range("2026-12-01", "2026-12-31").unwrap().len(), 1);
+        // Obsolete agent-gate pseudo-module must be cleaned
+        assert!(store.get_module("agent-gate").is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn signal_wait_zero_race_when_human_clicks_before_wait_starts() {
+    fn daily_views_sort_by_logical_day_offset_across_midnight_rollover() {
         let mut s = Store::open_in_memory().unwrap();
-        s.ensure_agent_gate_module().unwrap();
-        let sig = s
-            .push_signal(PushSignalInput {
-                module_id: "agent-gate".into(),
-                kind: Some(SignalKind::Decision),
-                severity: Some(SignalSeverity::Warn),
-                route_hint: Some(SignalRouteHint::Pet),
-                title: "是否推送生产构建？".into(),
-                actions: Some(vec![
-                    SignalAction {
-                        id: "approve".into(),
-                        label: "确认放行".into(),
-                        style: "primary".into(),
-                        action_type: SignalActionType::Enqueue,
-                        target: None,
-                        minutes: None,
-                        payload: None,
-                    },
-                    SignalAction {
-                        id: "reject".into(),
-                        label: "暂不执行".into(),
-                        style: "subtle".into(),
-                        action_type: SignalActionType::Dismiss,
-                        target: None,
-                        minutes: None,
-                        payload: None,
-                    },
-                ]),
-                ..Default::default()
-            })
+        let a = agent("manual");
+        // Default rollover is 03:00 -> logical order must be: 08:00 -> 21:30 -> 00:30 -> untimed
+        for (title, hhmm) in [
+            ("随时喝水", None),
+            ("睡前复盘", Some("00:30")),
+            ("晚间训练", Some("21:30")),
+            ("晨间听力", Some("08:00")),
+        ] {
+            s.create_item(
+                CreateItemInput {
+                    title: title.into(),
+                    is_daily: Some(true),
+                    recurrence: Some(RecurrenceRule {
+                        weekday_mask: 127,
+                        start_hhmm: hhmm.map(String::from),
+                        duration_min: Some(20),
+                    }),
+                    ..Default::default()
+                },
+                &a,
+            )
             .unwrap();
-
-        // Human clicks BEFORE wait starts -> must resolve instantaneously with zero lost wakeup!
-        s.act_signal(&sig.id, SignalActionType::Enqueue, Some("approve"), None)
-            .unwrap();
-        let res = s.wait_for_signal_decision(&sig.id[..8], 5_000, 50).unwrap();
-        assert_eq!(res.state, "resolved");
-        assert!(res.approved);
-        assert_eq!(res.decision, Some(SignalActionType::Enqueue));
-        assert_eq!(res.action_id.as_deref(), Some("approve"));
-        assert_eq!(res.label.as_deref(), Some("确认放行"));
-        assert!(res.waited_ms < 200);
+        }
+        let views = s.list_daily_views("2026-12-09").unwrap();
+        let titles: Vec<&str> = views.iter().map(|v| v.item.title.as_str()).collect();
+        assert_eq!(titles, vec!["晨间听力", "晚间训练", "睡前复盘", "随时喝水"]);
     }
 
     #[test]
-    fn signal_wait_covers_reject_snooze_expire_and_timeout_preserves_async_signal() {
+    fn ideas_crud_search_promote_and_undo_integrity() {
         let mut s = Store::open_in_memory().unwrap();
-        s.ensure_agent_gate_module().unwrap();
+        let a = agent("claude");
+        assert!(s.create_idea(CreateIdeaInput { content: "   ".into(), ..Default::default() }, &a).is_err());
+        let i1 = s
+            .create_idea(
+                CreateIdeaInput {
+                    content: "给桌宠加一个静默番茄钟模式".into(),
+                    tags: Some(vec!["ux".into()]),
+                    ..Default::default()
+                },
+                &a,
+            )
+            .unwrap();
+        let i2 = s
+            .create_idea(
+                CreateIdeaInput {
+                    content: "写一篇 SQLite WAL 实战复盘".into(),
+                    pinned: Some(true),
+                    ..Default::default()
+                },
+                &a,
+            )
+            .unwrap();
+        // Pinned idea sorts first
+        let all = s.list_ideas(None, 50).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].id, i2.id);
+        assert_eq!(s.list_ideas(Some("SQLite"), 50).unwrap().len(), 1);
 
-        // 1. Reject (dismiss) -> resolved + approved=false
-        let s_rej = s
-            .push_signal(PushSignalInput {
-                module_id: "agent-gate".into(),
-                title: "删库确认".into(),
-                actions: Some(vec![SignalAction {
-                    id: "reject".into(),
-                    label: "暂不执行".into(),
-                    style: "subtle".into(),
-                    action_type: SignalActionType::Dismiss,
-                    target: None,
-                    minutes: None,
-                    payload: None,
-                }]),
-                ..Default::default()
-            })
+        // Update + unique suffix resolution (UUIDv7 shares timestamp prefix across rapid creates!)
+        let i1_tail = &i1.id[i1.id.len() - 8..];
+        let up = s
+            .update_idea(
+                i1_tail,
+                UpdateIdeaInput {
+                    content: Some("桌宠静默专注挂件".into()),
+                    pinned: Some(true),
+                    ..Default::default()
+                },
+                &a,
+            )
             .unwrap();
-        s.act_signal(&s_rej.id, SignalActionType::Dismiss, Some("reject"), None)
-            .unwrap();
-        let w_rej = s.wait_for_signal_decision(&s_rej.id, 1_000, 25).unwrap();
-        assert_eq!(w_rej.state, "resolved");
-        assert!(!w_rej.approved);
-        assert_eq!(w_rej.label.as_deref(), Some("暂不执行"));
+        assert_eq!(up.content, "桌宠静默专注挂件");
 
-        // 2. Snooze -> state="snoozed" + approved=false + snoozed_until set
-        let s_snz = s
-            .push_signal(PushSignalInput {
-                module_id: "agent-gate".into(),
-                title: "稍后处理确认".into(),
-                ..Default::default()
-            })
+        // Promote idea -> Untimed short task & soft-deletes idea
+        let task = s
+            .promote_idea(i1_tail, TimeKind::Untimed, Some(TaskEffort::Short), None, None, &a)
             .unwrap();
-        s.act_signal(
-            &s_snz.id,
-            SignalActionType::Snooze,
-            None,
-            Some(serde_json::json!({ "minutes": 30 })),
-        )
-        .unwrap();
-        let w_snz = s.wait_for_signal_decision(&s_snz.id, 1_000, 25).unwrap();
-        assert_eq!(w_snz.state, "snoozed");
-        assert!(!w_snz.approved);
-        assert!(w_snz.snoozed_until.is_some());
+        assert_eq!(task.title, "桌宠静默专注挂件");
+        assert_eq!(task.time_kind, TimeKind::Untimed);
+        assert_eq!(s.list_ideas(None, 50).unwrap().len(), 1);
 
-        // 3. Timeout leaves unread signal alive in DB for async follow-up
-        let s_to = s
-            .push_signal(PushSignalInput {
-                module_id: "agent-gate".into(),
-                title: "超时保活信号".into(),
-                ..Default::default()
-            })
-            .unwrap();
-        let w_to = s.wait_for_signal_decision(&s_to.id, 60, 25).unwrap();
-        assert_eq!(w_to.state, "timeout");
-        assert!(!w_to.approved);
-        assert_eq!(s.get_signal(&s_to.id).unwrap().status, SignalStatus::Unread);
+        // Undo delete of idea brings it right back!
+        s.undo(None).unwrap();
+        assert_eq!(s.list_ideas(None, 50).unwrap().len(), 2);
+    }
 
-        // 4. Expired signal returns state="expired"
-        let s_exp = s
-            .push_signal(PushSignalInput {
-                module_id: "agent-gate".into(),
-                title: "过期信号".into(),
-                expires_at: Some(crate::time_util::now_ms() - 10),
-                ..Default::default()
-            })
+    #[test]
+    fn item_step_mutations_and_overdue_defer_recovery() {
+        let mut s = Store::open_in_memory().unwrap();
+        let a = agent("codex");
+        let now = time_util::now_ms();
+        let it = s
+            .create_item(
+                CreateItemInput {
+                    title: "上线前检查".into(),
+                    time_kind: Some(TimeKind::Todo),
+                    start_at: Some(now - 7_200_000),
+                    due_at: Some(now - 1_800_000),
+                    ..Default::default()
+                },
+                &a,
+            )
             .unwrap();
-        let w_exp = s.wait_for_signal_decision(&s_exp.id, 1_000, 25).unwrap();
-        assert_eq!(w_exp.state, "expired");
-        assert!(!w_exp.approved);
+        assert_eq!(it.status, ItemStatus::Overdue);
+
+        // Add steps, mark #1 done, verify out-of-range rejected, undo restores
+        let it = s.mutate_item_step(&it.id[..8], "add", None, Some("跑全量单测"), &a).unwrap();
+        let it = s.mutate_item_step(&it.id[..8], "add", None, Some("截 2x 验收图"), &a).unwrap();
+        let it = s.mutate_item_step(&it.id[..8], "done", Some("1"), None, &a).unwrap();
+        assert!(it.playbook.as_ref().unwrap().steps[0].done);
+        assert!(!it.playbook.as_ref().unwrap().steps[1].done);
+        assert!(s.mutate_item_step(&it.id[..8], "done", Some("9"), None, &a).is_err());
+
+        let it = s.mutate_item_step(&it.id[..8], "rm", Some("2"), None, &a).unwrap();
+        assert_eq!(it.playbook.as_ref().unwrap().steps.len(), 1);
+
+        // Defer overdue deadline into the future automatically clears Overdue -> Pending
+        let deferred = s.defer_item(&it.id[..8], None, Some(now + 4 * 3_600_000), &a).unwrap();
+        assert_eq!(deferred.status, ItemStatus::Pending);
     }
 }

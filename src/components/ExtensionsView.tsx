@@ -49,6 +49,11 @@ interface ExtensionsViewProps {
 
 const CLI_EXAMPLE = `vb signal push --module my-app --kind decision --severity warn --route-hint pet --title "构建完成，请确认发布" --action "查看详情|open_module"`;
 
+const AGENTS_RULE_SNIPPET = `## VetroBox 协作规则（强烈推荐）
+- 需要我人工确认/拍板、或耗时较长的后台任务结束时，立刻发非阻塞提醒：\`vb --agent <tool> notify "<简短说明>" --title "<简短标题>" --level warn --json\`（发完立即返回，不阻塞）。
+- 产生需要我线下或切浏览器处理的事项时，主动用 \`vb --agent <tool> add\` 记入 VetroBox（有截止时间填 \`--due\`；无截止按短期/长期选 \`--kind untimed --effort short|long\`）。
+- 修改任务、增删步骤、记录灵感、改设置、查审计与复盘直接用 \`vb edit / step / idea / config / audit / review\` 全权限完成。`;
+
 const AI_BOOTSTRAP_PROMPT =
   "请先执行 `vb mod spec` 查看 VetroBox 子工作台接入规范，帮我生成一个带 module.json 的本地子工作台并用 `vb mod link` 挂载。";
 
@@ -614,6 +619,42 @@ export function ExtensionsView({
               )}
             </div>
           )}
+
+          {/* Strongly recommended global AGENTS.md reminder snippet + non-commercial pack note */}
+          <div className="lg-card rounded-[18px] p-4 flex flex-col gap-2.5">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-[var(--warn)] shrink-0" />
+                <span className="text-[13.5px] font-semibold text-[var(--text-primary)]">
+                  追加到全局 AGENTS.md / CLAUDE.md
+                </span>
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-[var(--warn-soft)] text-[var(--warn)]">
+                  强烈推荐
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void copyText("agents-rule", AGENTS_RULE_SNIPPET, "全局协作规则")}
+                className="h-7 px-3 rounded-xl text-[11.5px] font-semibold bg-[var(--accent)] text-[var(--text-on-accent)] hover:opacity-90 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                {copiedKey === "agents-rule" ? (
+                  <Check className="w-3 h-3 stroke-[2.5]" />
+                ) : (
+                  <Copy className="w-3 h-3" />
+                )}
+                复制规则
+              </button>
+            </div>
+            <p className="m-0 text-[12px] leading-relaxed text-[var(--text-muted)]">
+              Skill 未主动触发时，模型只能看到简短描述。把下面规则写入全局 AGENTS.md / CLAUDE.md，AI 才会在需要你确认或长任务结束时稳定主动调用非阻塞提醒。
+            </p>
+            <pre className="m-0 p-3 rounded-xl bg-[var(--glass-surface-soft)] border border-[var(--hairline)] text-[11.5px] font-mono leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap break-words select-text">
+              {AGENTS_RULE_SNIPPET}
+            </pre>
+            <div className="text-[11.5px] text-[var(--text-muted)]">
+              如需桌宠与 2K 动态壁纸扩展包，可在「设置 → 获取扩展形象包」按需下载（遵循 CC BY-NC-SA 4.0，仅限个人自用，禁止商用）。
+            </div>
+          </div>
 
           {/* Future-proof custom Skills directory registration */}
           <form

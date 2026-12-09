@@ -399,13 +399,19 @@ export function sanitizeCreateItemRpcInput(
   if (!title) {
     return { error: "任务标题不能为空" };
   }
-  const timeKind =
-    params.time_kind === "fixed" ||
-    params.time_kind === "open_day" ||
-    params.time_kind === "ongoing" ||
-    params.time_kind === "inbox"
-      ? params.time_kind
-      : undefined;
+  const rawKind = String(params.time_kind ?? "").toLowerCase();
+  const timeKind: "todo" | "untimed" | undefined =
+    rawKind === "todo" || rawKind === "fixed" || rawKind === "open_day"
+      ? "todo"
+      : rawKind === "untimed" || rawKind === "ongoing" || rawKind === "inbox"
+        ? "untimed"
+        : undefined;
+  const effort: "short" | "long" | undefined =
+    params.effort === "long" || rawKind === "ongoing"
+      ? "long"
+      : params.effort === "short"
+        ? "short"
+        : undefined;
   const priority =
     params.priority === "low" ||
     params.priority === "normal" ||
@@ -424,6 +430,7 @@ export function sanitizeCreateItemRpcInput(
   return {
     title,
     time_kind: timeKind,
+    effort,
     priority,
     tags,
     start_at: typeof params.start_at === "number" ? params.start_at : null,

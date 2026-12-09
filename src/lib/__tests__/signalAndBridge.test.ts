@@ -90,7 +90,8 @@ function makeItem(overrides: Partial<Item> = {}): Item {
   return {
     id: "item-1",
     title: "检查 TLS 证书",
-    time_kind: "inbox",
+    time_kind: "todo",
+    effort: "short",
     status: "overdue",
     priority: "high",
     color_tag: "amber",

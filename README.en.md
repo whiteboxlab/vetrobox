@@ -46,12 +46,12 @@ VetroBox gathers all of them into one local desktop schedule and task workbench 
 
 After setup, you never need to memorize CLI flags. Just tell your agent to add an item to VetroBox or check what is left for today.
 
-### Option 2: Ask Your AI Agent to Build & Connect It
+### Option 2: Ask Your AI Agent to Install & Configure Everything
 
-Paste this directly into Claude Code, Codex, Antigravity, or Cursor:
+Paste this directly into Claude Code, Codex, Antigravity, Grok Build, or Trae (see [docs/ai-install.md](docs/ai-install.md)):
 
 ```text
-Clone and build whiteboxlab/vetrobox from GitHub, then install its vetrobox CLI and SKILL.md into my local agent environment.
+Read docs/ai-install.md in GitHub repo whiteboxlab/vetrobox and install VetroBox, the `vb` CLI, and SKILL.md for me. After setup, ask whether I want to append the recommended VetroBox reminder rules to global AGENTS.md (strongly recommended) and whether to download the personal non-commercial community pet & wallpaper packs.
 ```
 
 ---

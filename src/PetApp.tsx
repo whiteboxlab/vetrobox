@@ -14,7 +14,9 @@ import type {
   PetPack,
   ReminderPayload,
   SignalRecord,
+  TransientNotice,
 } from "./lib/types";
+import { getAgentStyle } from "./lib/agentMeta";
 import { PetMedia } from "./components/PetMedia";
 import {
   PetSpeechBubble,
@@ -664,6 +666,28 @@ export default function PetApp() {
         }),
       );
       unsubs.push(
+        await listen<TransientNotice>("vetrobox://pet-notice", (ev) => {
+          const n = ev.payload;
+          if (!petVisibleRef.current || !n?.message) return;
+          const ag = getAgentStyle(n.agent);
+          const tone =
+            n.level === "critical" ? "critical" : n.level === "warn" ? "warn" : "ok";
+          const prio: ArbiterPriority = n.level === "critical" ? 1 : 2;
+          submitArbiterBubble(
+            prio,
+            {
+              kind: "chat",
+              moduleLabel: ag.label,
+              title: n.title || undefined,
+              message: n.message,
+              tone,
+              autoHideMs: n.level === "critical" ? 12000 : 7500,
+            },
+            { moodOverride: "remind", bounce: true },
+          );
+        }),
+      );
+      unsubs.push(
         await listen<{ message: string }>("vetrobox://pet-bubble", (ev) => {
           if (petVisibleRef.current && ev.payload?.message) {
             submitArbiterBubble(4, {
@@ -1219,12 +1243,12 @@ export default function PetApp() {
         isLeftEdge ? "items-start" : "items-end"
       }`}
     >
-      {/* Liquid-Glass Speech Bubble: emerges naturally upper-left of bottom-right pet (auto-mirrors on left screen edge) */}
+      {/* Liquid-Glass Speech Bubble: emerges diagonally upper-left with clean breathing room from chibi silhouette */}
       {bubble && (
         <div
           ref={bubbleRef}
-          className={`z-20 flex w-full -mb-8 ${
-            isLeftEdge ? "justify-start pl-[68px] pr-1" : "justify-end pl-1 pr-[68px]"
+          className={`z-20 flex w-full -mb-2 ${
+            isLeftEdge ? "justify-start pl-[88px] pr-1" : "justify-end pl-1 pr-[88px]"
           }`}
         >
           <PetSpeechBubble

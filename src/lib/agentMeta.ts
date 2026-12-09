@@ -1,4 +1,4 @@
-import type { ItemStatus, Priority, TimeKind } from "./types";
+import type { ItemStatus, Priority, TaskEffort, TimeKind } from "./types";
 
 export interface AgentStyle {
   label: string;
@@ -171,17 +171,10 @@ export function getColorHex(tag: string): string {
   }
 }
 
-export function kindLabel(k: TimeKind): string {
-  switch (k) {
-    case "fixed":
-      return "固定时间";
-    case "open_day":
-      return "当天开始";
-    case "ongoing":
-      return "长期事项";
-    case "inbox":
-      return "待办";
-  }
+export function kindLabel(k: TimeKind, effort?: TaskEffort, isDaily?: boolean): string {
+  if (isDaily) return "每日任务";
+  if (k === "todo") return "待办任务";
+  return effort === "long" ? "不限时 · 长期" : "不限时 · 短期";
 }
 
 export function statusLabel(s: ItemStatus): string {
@@ -228,24 +221,50 @@ export function formatDateShort(ms: number): string {
   return `${d.getMonth() + 1}/${d.getDate()} ${formatHM(ms)}`;
 }
 
-export function formatDueRelative(dueMs: number): {
+/**
+ * Context-aware timestamp formatter with exact day prefixes:
+ * same local day -> "19:30", yesterday -> "昨天 18:00", tomorrow -> "明天 10:00",
+ * day after tomorrow -> "后天 14:00", other days -> "12/14 14:00".
+ */
+export function formatSmartTime(ms: number, nowMs = Date.now(), showTodayPrefix = false): string {
+  const d = new Date(ms);
+  const now = new Date(nowMs);
+  const dDay = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const nDay = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const dayDiff = Math.round((dDay - nDay) / 86_400_000);
+  const hm = formatHM(ms);
+  if (dayDiff === 0) return showTodayPrefix ? `今天 ${hm}` : hm;
+  if (dayDiff === -1) return `昨天 ${hm}`;
+  if (dayDiff === 1) return `明天 ${hm}`;
+  if (dayDiff === 2) return `后天 ${hm}`;
+  if (d.getFullYear() === now.getFullYear()) {
+    return `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
+  }
+  return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${hm}`;
+}
+
+export function formatDueRelative(dueMs: number, nowMs = Date.now()): {
   text: string;
   urgent: boolean;
   state: "overdue" | "soon" | "normal";
 } {
-  const diffMin = Math.round((dueMs - Date.now()) / 60_000);
+  const diffMin = Math.round((dueMs - nowMs) / 60_000);
   if (diffMin < 0) {
-    const absH = Math.abs(Math.round(diffMin / 60));
+    const absMin = Math.abs(diffMin);
+    if (absMin < 60) {
+      return { text: `已逾期 ${Math.max(1, absMin)}m`, urgent: true, state: "overdue" };
+    }
+    const absH = Math.round(absMin / 60);
     return {
-      text: absH >= 24 ? `逾期 ${Math.round(absH / 24)}天` : `逾期 ${Math.max(1, absH)}h`,
+      text: absH >= 24 ? `已逾期 ${Math.round(absH / 24)}天` : `已逾期 ${Math.max(1, absH)}h`,
       urgent: true,
       state: "overdue",
     };
   }
-  if (diffMin < 60) return { text: `${diffMin}m 后`, urgent: true, state: "soon" };
+  if (diffMin < 60) return { text: `${Math.max(1, diffMin)}m 后截止`, urgent: true, state: "soon" };
   const h = Math.round(diffMin / 60);
-  if (h < 24) return { text: `${h}h 后`, urgent: h <= 4, state: h <= 24 ? "soon" : "normal" };
-  return { text: `${Math.round(h / 24)}天后`, urgent: false, state: "normal" };
+  if (h < 24) return { text: `${h}h 后截止`, urgent: h <= 4, state: "soon" };
+  return { text: `${Math.round(h / 24)}天后截止`, urgent: false, state: "normal" };
 }
 
 export function daysElapsed(startMs: number): number {

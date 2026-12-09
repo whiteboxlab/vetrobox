@@ -9,9 +9,10 @@ import type {
   ReminderTier,
   SignalAction,
   SignalRecord,
+  TaskEffort,
   TimeKind,
 } from "./types";
-import { formatHM } from "./agentMeta";
+import { formatSmartTime } from "./agentMeta";
 
 export function sameLocalDay(a: Date, b: Date): boolean {
   return (
@@ -30,8 +31,36 @@ export function parseHhmmToMin(hhmm?: string | null): number | null {
 }
 
 /**
+ * Sort daily tasks left-to-right:
+ * - Timed dailies first, ordered by logical-day offset from configurable `rolloverHour:rolloverMinute`
+ *   (e.g. with 03:00 rollover: 08:00 -> 21:30 -> 00:30).
+ * - Untimed dailies follow in stable creation order.
+ * - Completed dailies stay cleanly in place (no jumping grid on check-in).
+ */
+export function sortDailyViews(
+  dailies: DailyItemView[],
+  rolloverHour = 3,
+  rolloverMinute = 0,
+): DailyItemView[] {
+  const rolloverMin = rolloverHour * 60 + rolloverMinute;
+  const key = (dv: DailyItemView): [number, number] => {
+    const m = parseHhmmToMin(dv.item.recurrence?.start_hhmm);
+    if (m === null) return [1, 0];
+    const offset = ((m - rolloverMin) % 1440 + 1440) % 1440;
+    return [0, offset];
+  };
+  return [...dailies].sort((a, b) => {
+    const [ga, oa] = key(a);
+    const [gb, ob] = key(b);
+    if (ga !== gb) return ga - gb;
+    if (oa !== ob) return oa - ob;
+    return a.item.created_at - b.item.created_at;
+  });
+}
+
+/**
  * Strictly reserves vermilion (`danger`) ONLY for genuinely overdue items.
- * Non-overdue approaching deadlines (`soon`) and high/critical priorities use warm amber (`warn`).
+ * Approaching deadlines (`soon`) and high/critical priorities use warm amber (`warn`).
  */
 export function getFlexibleDotTone(
   it: Pick<Item, "status" | "priority">,
@@ -42,14 +71,10 @@ export function getFlexibleDotTone(
   return null;
 }
 
-/**
- * Inside the unified "今天要做" card, a promote_to_item label saying "加入今天" is redundant;
- * normalize it cleanly to "转为任务" while preserving any other custom action label.
- */
 export function formatSignalActionLabel(action: Pick<SignalAction, "type" | "label">): string {
   const clean = action.label.trim();
   if (action.type === "promote_to_item" && (!clean || clean === "加入今天" || clean === "转入今日")) {
-    return "转为任务";
+    return "转为待办";
   }
   return clean || "处理";
 }
@@ -64,23 +89,10 @@ export function isLiveScheduledItem(
   }
   if (activeFocusItemId && activeFocusItemId === it.id) return true;
   if (it.status === "in_progress") return true;
-  if (it.start_at == null) return false;
-  if (nowMs < it.start_at) return false;
-  if (it.time_kind === "open_day") {
-    return sameLocalDay(new Date(it.start_at), new Date(nowMs));
-  }
-  const endMs = it.end_at ?? it.start_at + (it.planned_min ?? 60) * 60_000;
-  return nowMs < endMs;
+  if (it.time_kind !== "todo" || it.start_at == null || it.due_at == null) return false;
+  return nowMs >= it.start_at && nowMs < it.due_at;
 }
 
-/**
- * Selects up to `limit` (default 3) native monochrome Home Pulse tiles from enabled modules.
- * - Filters out disabled or unknown modules.
- * - Preserves `nav_order` ordering.
- * - If > limit enabled modules exist and an unpinned/overflow module has `status === "critical"`,
- *   bubbles the latest critical overflow module into the last non-critical slot (preferring slot #3).
- *   When all `limit` pinned slots are already `critical`, keeps them stable without thrashing.
- */
 export function selectHomePulseTiles(
   modules: ModuleRecord[],
   pulseWidgets: PulseWidget[],
@@ -108,7 +120,6 @@ export function selectHomePulseTiles(
 
   if (!overflowCritical) return top;
 
-  // Replace the last non-critical slot (slot #3 when available); stay stable if all 3 are already critical
   for (let i = limit - 1; i >= 0; i--) {
     if (top[i].status !== "critical") {
       top[i] = overflowCritical;
@@ -118,20 +129,44 @@ export function selectHomePulseTiles(
   return top;
 }
 
-export interface UnifiedTodayFeed {
-  overdueItems: Item[];
+/**
+ * Determine which calendar day a Todo item belongs on in 3-day / Week view:
+ * - Appointment/future-scheduled tasks (start_at > created_at + 15m) anchor on their `start_at` day.
+ * - Immediate-start deadline tasks anchor on their `due_at` day so deadlines don't pile up on creation day.
+ */
+export function resolveCalendarAnchorMs(it: Item): number | null {
+  if (it.is_daily || it.time_kind !== "todo") return null;
+  const isFutureScheduled =
+    it.start_at != null && it.start_at - it.created_at > 15 * 60_000;
+  if (isFutureScheduled) return it.start_at!;
+  return it.due_at ?? it.start_at ?? null;
+}
+
+export interface UnifiedWorkbenchFeed {
+  /** External sub-workbench actionable signals */
   actionableSignals: SignalRecord[];
-  scheduledActive: Item[];
-  scheduledDone: Item[];
-  flexibleItems: Item[];
-  allUnscheduledInboxCount: number;
-  hiddenBacklogCount: number;
+  /** All started time-bounded todos (start_at <= now), sorted strictly by due_at ASC (overdue first) */
+  startedTodos: Item[];
+  /** Started todos due within 7 days (including all overdue) */
+  startedNearTodos: Item[];
+  /** Started todos due > 7 days away (collapsible on Home) */
+  startedFarTodos: Item[];
+  /** Upcoming time-bounded todos (start_at > now), sorted strictly by start_at ASC */
+  upcomingTodos: Item[];
+  /** Overdue subset of startedTodos */
+  overdueItems: Item[];
+  /** Untimed tasks (no deadline): long multi-step + short quick errands */
+  untimedItems: Item[];
+  untimedLong: Item[];
+  untimedShort: Item[];
+  /** Items completed on anchorDate */
   completedToday: Item[];
-  ongoingItems: Item[];
-  openActionCount: number;
-  totalActionCount: number;
+  openTodoCount: number;
+  totalTodayActionCount: number;
   completionPct: number;
 }
+
+const SEVEN_DAYS_MS = 7 * 86_400_000;
 
 export function buildUnifiedTodayFeed(args: {
   items: Item[];
@@ -139,24 +174,11 @@ export function buildUnifiedTodayFeed(args: {
   signals: SignalRecord[];
   anchorDate: Date;
   nowMs: number;
-}): UnifiedTodayFeed {
+}): UnifiedWorkbenchFeed {
   const { items, modules, signals, anchorDate, nowMs } = args;
-  const nowDate = new Date(nowMs);
   const moduleMap = new Map(modules.map((m) => [m.id, m]));
 
-  // 1. Overdue items (excluding dailies & ongoing)
-  const overdueItems = items
-    .filter(
-      (i) =>
-        !i.deleted_at &&
-        !i.is_daily &&
-        i.status === "overdue" &&
-        i.time_kind !== "ongoing",
-    )
-    .sort((a, b) => (a.due_at ?? a.created_at) - (b.due_at ?? b.created_at));
-  const overdueIds = new Set(overdueItems.map((i) => i.id));
-
-  // 2. Actionable external signals (filter out expired, snoozed, dismissed/resolved, bento_only, disabled modules)
+  // 1. Actionable external sub-workbench signals
   const sevRank = (s: SignalRecord["severity"]) =>
     s === "critical" ? 0 : s === "warn" ? 1 : 2;
   const actionableSignals = signals
@@ -176,106 +198,98 @@ export function buildUnifiedTodayFeed(args: {
       return b.updated_at - a.updated_at;
     });
 
-  // 3. Scheduled items on anchorDate (deduplicated against overdueItems)
-  const dayScheduled = items
-    .filter(
-      (i) =>
-        !i.deleted_at &&
-        !i.is_daily &&
-        (i.time_kind === "fixed" || i.time_kind === "open_day") &&
-        i.start_at != null &&
-        i.status !== "archived" &&
-        !overdueIds.has(i.id) &&
-        sameLocalDay(new Date(i.start_at), anchorDate),
-    )
-    .sort((a, b) => (a.start_at ?? 0) - (b.start_at ?? 0));
-
-  const scheduledDone = dayScheduled.filter((i) => i.status === "completed");
-  const scheduledActive = dayScheduled.filter(
-    (i) => i.status !== "completed" && i.status !== "skipped",
+  // 2. Time-bounded Todo items: split strictly into Started (start_at <= now, due_at ASC)
+  //    and Upcoming (start_at > now, start_at ASC).
+  const activeTodos = items.filter(
+    (i) =>
+      !i.deleted_at &&
+      !i.is_daily &&
+      i.time_kind === "todo" &&
+      i.status !== "completed" &&
+      i.status !== "skipped" &&
+      i.status !== "archived",
   );
 
-  // 4. Unscheduled flexible items for today
-  const prioScore = (p: Item["priority"]) =>
-    p === "critical" ? 0 : p === "high" ? 1 : p === "normal" ? 2 : 3;
-  const allUnscheduled = items
+  const startedTodos = activeTodos
+    .filter((i) => (i.start_at ?? i.created_at) <= nowMs)
+    .sort(
+      (a, b) =>
+        (a.due_at ?? Number.MAX_SAFE_INTEGER) - (b.due_at ?? Number.MAX_SAFE_INTEGER) ||
+        a.created_at - b.created_at,
+    );
+
+  const nearCutoff = nowMs + SEVEN_DAYS_MS;
+  const startedNearTodos = startedTodos.filter(
+    (i) => i.due_at == null || i.due_at <= nearCutoff || i.status === "overdue",
+  );
+  const startedFarTodos = startedTodos.filter(
+    (i) => i.due_at != null && i.due_at > nearCutoff && i.status !== "overdue",
+  );
+
+  const upcomingTodos = activeTodos
+    .filter((i) => (i.start_at ?? i.created_at) > nowMs)
+    .sort(
+      (a, b) =>
+        (a.start_at ?? Number.MAX_SAFE_INTEGER) - (b.start_at ?? Number.MAX_SAFE_INTEGER) ||
+        a.created_at - b.created_at,
+    );
+
+  const overdueItems = startedTodos.filter(
+    (i) => i.status === "overdue" || (i.due_at != null && i.due_at < nowMs),
+  );
+
+  // 3. Untimed tasks (no deadline): split into long & short
+  const untimedItems = items
     .filter(
       (i) =>
         !i.deleted_at &&
-        i.time_kind === "inbox" &&
         !i.is_daily &&
+        i.time_kind === "untimed" &&
         i.status !== "completed" &&
-        i.status !== "archived" &&
         i.status !== "skipped" &&
-        i.status !== "overdue" &&
-        !overdueIds.has(i.id),
+        i.status !== "archived",
     )
     .sort((a, b) => {
-      const pa = prioScore(a.priority);
-      const pb = prioScore(b.priority);
-      if (pa !== pb) return pa - pb;
-      return (a.due_at ?? Number.MAX_SAFE_INTEGER) - (b.due_at ?? Number.MAX_SAFE_INTEGER);
+      const ea = a.effort === "long" ? 0 : 1;
+      const eb = b.effort === "long" ? 0 : 1;
+      if (ea !== eb) return ea - eb;
+      return b.created_at - a.created_at;
     });
+  const untimedLong = untimedItems.filter((i) => i.effort === "long");
+  const untimedShort = untimedItems.filter((i) => i.effort !== "long");
 
-  const horizonMs = nowMs + 48 * 3_600_000;
-  const flexibleItems = allUnscheduled.filter((i) => {
-    if (i.tags.includes("today")) return true;
-    if (i.priority === "critical" || i.priority === "high") return true;
-    if (i.due_at != null && i.due_at <= horizonMs) return true;
-    if (sameLocalDay(new Date(i.created_at), nowDate)) return true;
-    return false;
-  });
-
-  // 5. Completed today (scheduledDone + inbox completed on anchorDate, deduplicated)
-  const completedMap = new Map<string, Item>();
-  for (const it of scheduledDone) completedMap.set(it.id, it);
-  for (const it of items) {
-    if (
-      !it.deleted_at &&
-      !it.is_daily &&
-      it.time_kind === "inbox" &&
-      it.status === "completed" &&
-      it.completed_at != null &&
-      sameLocalDay(new Date(it.completed_at), anchorDate)
-    ) {
-      completedMap.set(it.id, it);
-    }
-  }
-  const completedToday = Array.from(completedMap.values());
-
-  // 6. Ongoing cross-day items
-  const ongoingItems = items
+  // 4. Completed today (any non-daily item completed on anchorDate)
+  const completedToday = items
     .filter(
       (i) =>
         !i.deleted_at &&
-        i.time_kind === "ongoing" &&
-        i.status !== "completed" &&
-        i.status !== "archived" &&
-        i.status !== "skipped",
+        !i.is_daily &&
+        i.status === "completed" &&
+        i.completed_at != null &&
+        sameLocalDay(new Date(i.completed_at), anchorDate),
     )
-    .sort((a, b) => (a.start_at ?? a.created_at) - (b.start_at ?? b.created_at));
+    .sort((a, b) => (b.completed_at ?? 0) - (a.completed_at ?? 0));
 
-  const openActionCount =
-    overdueItems.length +
-    actionableSignals.length +
-    scheduledActive.length +
-    flexibleItems.length;
-  const totalActionCount = completedToday.length + openActionCount;
+  const openTodoCount = startedTodos.length + upcomingTodos.length;
+  const totalTodayActionCount = completedToday.length + startedNearTodos.length + upcomingTodos.length;
   const completionPct =
-    totalActionCount > 0 ? Math.round((completedToday.length / totalActionCount) * 100) : 0;
+    totalTodayActionCount > 0
+      ? Math.round((completedToday.length / totalTodayActionCount) * 100)
+      : 0;
 
   return {
-    overdueItems,
     actionableSignals,
-    scheduledActive,
-    scheduledDone,
-    flexibleItems,
-    allUnscheduledInboxCount: allUnscheduled.length,
-    hiddenBacklogCount: Math.max(0, allUnscheduled.length - flexibleItems.length),
+    startedTodos,
+    startedNearTodos,
+    startedFarTodos,
+    upcomingTodos,
+    overdueItems,
+    untimedItems,
+    untimedLong,
+    untimedShort,
     completedToday,
-    ongoingItems,
-    openActionCount,
-    totalActionCount,
+    openTodoCount,
+    totalTodayActionCount,
     completionPct,
   };
 }
@@ -288,19 +302,18 @@ export type FocusCandidate =
 
 /**
  * Deterministic priority ranking for Row 1 "现在做":
- *   1. Active focus session (always pinned when running)
- *   2. Overdue items
- *   3. Currently live / in-progress scheduled items
- *   4. Timed daily habits within [-15m, +30m] of `start_hhmm` (unchecked, logical today only)
- *   5. Critical / warn actionable external signals
- *   6. Remaining scheduled items for today
- *   7. Today flexible items
+ *   1. Active focus session (always pinned)
+ *   2. Overdue time-bounded todos (earliest deadline first)
+ *   3. Started near-term todos (earliest deadline first)
+ *   4. Timed daily tasks within [-15m, +30m] of `start_hhmm`
+ *   5. Critical / warn sub-workbench signals
+ *   6. Upcoming todos & long untimed tasks
  */
 export function buildNowCandidates(args: {
   activeFocus: FocusSession | null;
   items: Item[];
   dailies: DailyItemView[];
-  feed: UnifiedTodayFeed;
+  feed: UnifiedWorkbenchFeed;
   anchorDate: Date;
   nowMs: number;
 }): FocusCandidate[] {
@@ -315,7 +328,7 @@ export function buildNowCandidates(args: {
         session: activeFocus,
         item: found,
         isDaily: Boolean(found?.is_daily),
-        reason: "专注计时中",
+        reason: "计时中",
       },
     ];
   }
@@ -325,23 +338,20 @@ export function buildNowCandidates(args: {
   const nowDate = new Date(nowMs);
   const nowMinOfDay = nowDate.getHours() * 60 + nowDate.getMinutes();
 
-  // 1. Overdue items
   for (const it of feed.overdueItems) {
     if (!seenItemIds.has(it.id)) {
       seenItemIds.add(it.id);
-      out.push({ kind: "item", item: it, reason: "已逾期，优先处理", urgent: true });
+      out.push({ kind: "item", item: it, reason: "已逾期", urgent: true });
     }
   }
 
-  // 2. Currently live / in-progress scheduled items
-  for (const it of feed.scheduledActive) {
-    if (isLiveScheduledItem(it, nowMs, null) && !seenItemIds.has(it.id)) {
+  for (const it of feed.startedNearTodos) {
+    if (!seenItemIds.has(it.id)) {
       seenItemIds.add(it.id);
-      out.push({ kind: "item", item: it, reason: "正在进行" });
+      out.push({ kind: "item", item: it, reason: "已开始" });
     }
   }
 
-  // 3. Timed daily habits within [-15m, +30m] inclusive of start_hhmm (unchecked, today only)
   if (sameLocalDay(anchorDate, nowDate)) {
     for (const dv of dailies) {
       if (dv.occurrence.status === "completed" || dv.occurrence.status === "skipped") continue;
@@ -352,40 +362,37 @@ export function buildNowCandidates(args: {
         out.push({
           kind: "daily",
           daily: dv,
-          reason: `每日习惯 · ${dv.item.recurrence?.start_hhmm}`,
+          reason: `每日任务 · ${dv.item.recurrence?.start_hhmm}`,
         });
       }
     }
   }
 
-  // 4. Critical / warn external signals
   for (const sig of feed.actionableSignals) {
     if (sig.severity === "critical" || sig.severity === "warn") {
       out.push({
         kind: "signal",
         signal: sig,
-        reason: `${sig.module_label || sig.module_id} · ${sig.severity === "critical" ? "紧急故障" : "待确认"}`,
+        reason: sig.module_label || sig.module_id,
       });
     }
   }
 
-  // 5. Upcoming / remaining scheduled items today
-  for (const it of feed.scheduledActive) {
+  for (const it of feed.upcomingTodos) {
     if (!seenItemIds.has(it.id)) {
       seenItemIds.add(it.id);
       out.push({
         kind: "item",
         item: it,
-        reason: it.start_at ? `${formatHM(it.start_at)} 开始` : "今日日程",
+        reason: it.start_at ? `${formatSmartTime(it.start_at, nowMs, true)} 开始` : "待开始",
       });
     }
   }
 
-  // 6. Flexible today items
-  for (const it of feed.flexibleItems) {
+  for (const it of feed.untimedLong) {
     if (!seenItemIds.has(it.id)) {
       seenItemIds.add(it.id);
-      out.push({ kind: "item", item: it, reason: "今天要做" });
+      out.push({ kind: "item", item: it, reason: "不限时 · 长期" });
     }
   }
 
@@ -401,20 +408,22 @@ export function pickNowCandidate(
   return candidates[idx];
 }
 
+export type CreateBucket = "todo" | "daily" | "untimed";
+
 export interface CreateFormState {
   title: string;
-  hasTime: boolean;
-  openEnded: boolean;
-  isDaily: boolean;
-  isOngoing: boolean;
-  putInToday: boolean;
-  priority: Priority;
-  remind: ReminderTier;
+  bucket: CreateBucket;
+  /** Todo: false = start immediately ("now"); true = scheduled future start */
+  customStart: boolean;
   startStr: string;
-  endStr: string;
   dueStr: string;
+  /** Daily: optional start HH:MM (blank = anytime) */
   dailyHhmm: string;
   dailyMin: string;
+  /** Untimed sub-type: short (default) | long */
+  effort: TaskEffort;
+  priority: Priority;
+  remind: ReminderTier;
   tagsStr: string;
   summaryMd: string;
   stepsText: string;
@@ -434,11 +443,10 @@ function parseDateTimeInput(raw: string): number | null {
 }
 
 /**
- * Pure, deterministic derivation of `CreateItemInput` from the 3-switch modal form.
- * Handles all 2^3 = 8 switch combinations deterministically without silent field corruption:
- * - Precedence when multiple flags are passed: `isDaily` > `isOngoing` > `hasTime` > flexible inbox
- * - Rejects blank / whitespace-only titles
- * - Guards fixed blocks where `end <= start` by clamping a safe 30-minute floor
+ * Pure, deterministic derivation of `CreateItemInput` from the clean 3-bucket creation form:
+ * - `todo`: requires `due_at`; `start_at` defaults to `nowMs` unless `customStart` is toggled on.
+ * - `daily`: recurring daily task with optional `start_hhmm` and no deadline.
+ * - `untimed`: no deadline; carries `effort: "short" | "long"` (`short` default).
  */
 export function deriveCreateInput(
   form: CreateFormState,
@@ -446,62 +454,16 @@ export function deriveCreateInput(
 ): DeriveCreateResult {
   const cleanTitle = form.title.trim();
   if (!cleanTitle) {
-    return { ok: false, error: "请输入事项标题" };
+    return { ok: false, error: "请输入任务标题" };
   }
 
   const startParsed = parseDateTimeInput(form.startStr);
-  const endParsed = parseDateTimeInput(form.endStr);
   const dueParsed = parseDateTimeInput(form.dueStr);
-
-  // Exclusive mode resolution across all 8 boolean combinations
-  const modeDaily = Boolean(form.isDaily);
-  const modeOngoing = !modeDaily && Boolean(form.isOngoing);
-  const modeTimed = !modeDaily && !modeOngoing && Boolean(form.hasTime);
-
-  let derivedKind: TimeKind = "inbox";
-  let startAt: number | null = null;
-  let endAt: number | null = null;
-  let dueAt: number | null = null;
-  let plannedMin: number | undefined;
-
-  if (modeDaily) {
-    derivedKind = "fixed";
-    startAt = null;
-    endAt = null;
-    dueAt = null;
-    const rawMin = Number(form.dailyMin);
-    plannedMin = Number.isFinite(rawMin) ? Math.max(5, Math.min(480, Math.round(rawMin))) : 30;
-  } else if (modeOngoing) {
-    derivedKind = "ongoing";
-    startAt = startParsed ?? nowMs;
-    endAt = null;
-    dueAt = dueParsed;
-  } else if (modeTimed) {
-    startAt = startParsed ?? nowMs;
-    if (form.openEnded) {
-      derivedKind = "open_day";
-      endAt = null;
-    } else {
-      derivedKind = "fixed";
-      // Guard end <= start by clamping a minimum 30-minute window
-      endAt = endParsed != null && endParsed > startAt ? endParsed : startAt + 30 * 60_000;
-      plannedMin = Math.max(15, Math.round((endAt - startAt) / 60_000));
-    }
-    dueAt = dueParsed;
-  } else {
-    derivedKind = "inbox";
-    startAt = null;
-    endAt = null;
-    dueAt = dueParsed;
-  }
 
   const parsedTags = form.tagsStr
     .split(/[,，\s]+/)
     .map((t) => t.trim().replace(/^#/, ""))
     .filter(Boolean);
-  if (!modeDaily && !modeOngoing && !modeTimed && form.putInToday && !parsedTags.includes("today")) {
-    parsedTags.push("today");
-  }
 
   const steps = form.stepsText
     .split("\n")
@@ -519,39 +481,95 @@ export function deriveCreateInput(
   const hasPb = Boolean(
     form.summaryMd.trim() || steps.length || links.length || form.costNote.trim(),
   );
+  const playbook = hasPb
+    ? {
+        summary_md: form.summaryMd.trim(),
+        steps,
+        links,
+        local_paths: [],
+        copy_snippets: [],
+        cost_note: form.costNote.trim() || null,
+        materials: [],
+      }
+    : null;
 
+  if (form.bucket === "daily") {
+    const rawMin = Number(form.dailyMin);
+    const plannedMin = Number.isFinite(rawMin) ? Math.max(5, Math.min(480, Math.round(rawMin))) : 30;
+    const cleanHhmm = form.dailyHhmm.trim();
+    return {
+      ok: true,
+      input: {
+        title: cleanTitle,
+        time_kind: "untimed",
+        effort: "short",
+        priority: form.priority,
+        tags: parsedTags,
+        start_at: null,
+        end_at: null,
+        due_at: null,
+        planned_min: plannedMin,
+        is_daily: true,
+        recurrence: {
+          weekday_mask: 127,
+          start_hhmm: cleanHhmm || null,
+          duration_min: plannedMin,
+        },
+        reminder_tier: form.remind,
+        source: { agent: "manual" },
+        playbook,
+      },
+    };
+  }
+
+  if (form.bucket === "untimed") {
+    const effort: TaskEffort = form.effort === "long" ? "long" : "short";
+    return {
+      ok: true,
+      input: {
+        title: cleanTitle,
+        time_kind: "untimed",
+        effort,
+        priority: form.priority,
+        tags: parsedTags,
+        start_at: effort === "long" ? nowMs : null,
+        end_at: null,
+        due_at: null,
+        is_daily: false,
+        recurrence: null,
+        reminder_tier: "none",
+        source: { agent: "manual" },
+        playbook,
+      },
+    };
+  }
+
+  // Bucket === "todo": time-bounded task
+  if (dueParsed == null) {
+    return { ok: false, error: "待办任务需要设置截止时间" };
+  }
+  const startAt = form.customStart && startParsed != null ? startParsed : nowMs;
+  if (dueParsed <= startAt) {
+    return { ok: false, error: "截止时间必须晚于开始时间" };
+  }
+  const spanMin = Math.round((dueParsed - startAt) / 60_000);
   return {
     ok: true,
     input: {
       title: cleanTitle,
-      time_kind: derivedKind,
+      time_kind: "todo" as TimeKind,
+      effort: "short",
       priority: form.priority,
       tags: parsedTags,
       start_at: startAt,
-      end_at: endAt,
-      due_at: dueAt,
-      planned_min: plannedMin,
-      is_daily: modeDaily,
-      recurrence: modeDaily
-        ? {
-            weekday_mask: 127,
-            start_hhmm: form.dailyHhmm.trim() || null,
-            duration_min: plannedMin ?? 30,
-          }
-        : null,
+      end_at: null,
+      due_at: dueParsed,
+      planned_min: spanMin > 0 && spanMin <= 720 ? spanMin : undefined,
+      is_daily: false,
+      recurrence: null,
       reminder_tier: form.remind,
       source: { agent: "manual" },
-      playbook: hasPb
-        ? {
-            summary_md: form.summaryMd.trim(),
-            steps,
-            links,
-            local_paths: [],
-            copy_snippets: [],
-            cost_note: form.costNote.trim() || null,
-            materials: [],
-          }
-        : null,
+      playbook,
     },
   };
 }

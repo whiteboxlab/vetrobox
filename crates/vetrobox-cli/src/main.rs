@@ -44,31 +44,50 @@ struct Cli {
 #[derive(Subcommand)]
 #[allow(clippy::large_enum_variant)]
 enum Cmd {
-    /// Show today's logical schedule (runs non-destructive rollover first)
+    /// Show today's 3-workspace overview (todo, daily, untimed) + recent ideas
     Today,
-    /// Show 7-day timetable window
+    /// Show 7-day schedule window
     Week {
         /// Optional anchor YYYY-MM-DD (defaults to logical today)
         #[arg(long)]
         from: Option<String>,
     },
-    /// Show unscheduled inbox todos & DDLs
-    Inbox {
+    /// Show untimed tasks (optionally filtered by --effort short|long)
+    #[command(alias = "inbox", alias = "ongoing")]
+    Untimed {
+        /// short | long
+        #[arg(long)]
+        effort: Option<String>,
         #[arg(long)]
         agent_filter: Option<String>,
     },
-    /// Show overdue items and yesterday's unsettled daily occurrences
+    /// Show overdue todos and yesterday's unsettled daily tasks
     Overdue,
-    /// Show cross-day ongoing [start, ∞) items
-    Ongoing,
-    /// List items with optional filters
+    /// List daily recurring tasks and unsettled check-ins
+    Daily {
+        /// Only show yesterday's unsettled daily occurrences
+        #[arg(long)]
+        unsettled: bool,
+    },
+    /// List tasks with rich filters (bucket, effort, status, source, tag, search)
     List {
+        /// todo | daily | untimed
+        #[arg(long)]
+        bucket: Option<String>,
+        /// short | long (for untimed tasks)
+        #[arg(long)]
+        effort: Option<String>,
         #[arg(long)]
         status: Option<String>,
+        /// todo | untimed (alias for --bucket)
         #[arg(long)]
         kind: Option<String>,
         #[arg(long)]
         source: Option<String>,
+        #[arg(long)]
+        tag: Option<String>,
+        #[arg(long)]
+        search: Option<String>,
         #[arg(long)]
         done_since_hours: Option<i64>,
         #[arg(long)]
@@ -76,72 +95,24 @@ enum Cmd {
     },
     /// Show full details (including Action Playbook & human completion_note!)
     Show { id: String },
-    /// Create a new schedule block, daily routine, ongoing anchor, or inbox todo
-    Add {
-        title: String,
-        /// fixed | open_day | ongoing | inbox
-        #[arg(long)]
-        kind: Option<String>,
-        /// low | normal | high | critical
-        #[arg(long)]
-        priority: Option<String>,
-        /// Start time: "YYYY-MM-DD HH:MM", "HH:MM" (today), "tomorrow HH:MM", or RFC3339
-        #[arg(long)]
-        start: Option<String>,
-        /// End time (for fixed blocks)
-        #[arg(long)]
-        end: Option<String>,
-        /// Optional deadline
-        #[arg(long)]
-        due: Option<String>,
-        /// Planned duration in minutes
-        #[arg(long)]
-        minutes: Option<i64>,
-        /// Mark as daily recurring routine (refreshes at rollover_hour, default 03:00)
-        #[arg(long)]
-        daily: bool,
-        /// Comma-separated weekdays (mon,tue,wed,thu,fri,sat,sun) or "weekdays"/"everyday"
-        #[arg(long)]
-        weekdays: Option<String>,
-        /// Reminder tier: none | bubble | portrait_card
-        #[arg(long)]
-        remind: Option<String>,
-        #[arg(long)]
-        remind_before: Option<i64>,
-        /// Tags (repeatable: --tag dev --tag finance)
-        #[arg(long = "tag")]
-        tags: Vec<String>,
-        #[arg(long)]
-        project: Option<String>,
-        #[arg(long)]
-        workspace: Option<String>,
-        /// Inline Markdown context explaining what the human should do
-        #[arg(long)]
-        detail: Option<String>,
-        /// Read Markdown detail from a file path
-        #[arg(long)]
-        detail_file: Option<PathBuf>,
-        /// Read Markdown detail from stdin
-        #[arg(long)]
-        detail_stdin: bool,
-        /// Action checklist step (repeatable)
-        #[arg(long = "step")]
-        steps: Vec<String>,
-        /// Clickable reference link in "Label|https://..." or bare URL form (repeatable)
-        #[arg(long = "link")]
-        links: Vec<String>,
-        /// Local file/folder path anchor (repeatable)
-        #[arg(long = "path")]
-        paths: Vec<String>,
-        /// Copyable command/form snippet in "Label|content" form (repeatable)
-        #[arg(long = "snippet")]
-        snippets: Vec<String>,
-        /// Fee / payment note (e.g. "¥120 工本费" or "$10 域名续费")
-        #[arg(long)]
-        cost: Option<String>,
-        /// Required material tag (repeatable)
-        #[arg(long = "material")]
-        materials: Vec<String>,
+    /// Create a todo (with --due), daily task (--daily), or untimed task (--effort short|long)
+    Add(Box<AddArgs>),
+    /// Edit any field of an existing task (title, times, bucket, effort, priority, tags, detail, daily schedule)
+    Edit(Box<EditArgs>),
+    /// Add, check, uncheck, or remove checklist steps on an item (`vb step add|done|undone|rm <id> ...`)
+    Step {
+        #[command(subcommand)]
+        cmd: StepCmd,
+    },
+    /// Capture, search, edit, remove, or promote fleeting ideas (`vb idea add|list|edit|rm|promote`)
+    Idea {
+        #[command(subcommand)]
+        cmd: IdeaCmd,
+    },
+    /// Read or update VetroBox workspace settings (`vb config get|set`)
+    Config {
+        #[command(subcommand)]
+        cmd: ConfigCmd,
     },
     /// Mark an item (or daily occurrence via --date) completed, with optional callback note for AI
     Done {
@@ -217,8 +188,16 @@ enum Cmd {
     },
     /// Import .ics calendar file
     ImportIcs { file: PathBuf },
-    /// Push a lightweight reminder bubble to the running desktop pet
-    Notify { message: String },
+    /// Send a pure non-blocking ephemeral reminder to VetroBox (returns immediately, never persisted)
+    Notify {
+        message: String,
+        /// Optional concise heading (e.g. "需要确认推送" or "长任务已跑完")
+        #[arg(long)]
+        title: Option<String>,
+        /// info | warn | critical
+        #[arg(long, default_value = "info")]
+        level: String,
+    },
     /// Print or inspect live universal SKILL.md (with synced sub-workbenches) for AI agents
     Skill,
     /// Push or manage sub-workbench signals (`vetrobox signal push ...`)
@@ -236,6 +215,215 @@ enum Cmd {
     Mod {
         #[command(subcommand)]
         cmd: ModCmd,
+    },
+}
+
+#[derive(clap::Args)]
+struct AddArgs {
+    title: String,
+    /// todo | untimed (inferred automatically from --due / --daily when omitted)
+    #[arg(long)]
+    kind: Option<String>,
+    /// Untimed sub-type: short (default for quick errands) | long (multi-step / cross-day)
+    #[arg(long)]
+    effort: Option<String>,
+    /// low | normal | high | critical
+    #[arg(long)]
+    priority: Option<String>,
+    /// Start time: "now", "+2h", "HH:MM", "tomorrow HH:MM", "YYYY-MM-DD HH:MM", or RFC3339
+    #[arg(long)]
+    start: Option<String>,
+    /// Alias for --due on time-bounded todos
+    #[arg(long)]
+    end: Option<String>,
+    /// Deadline (required for time-bounded todos; supports "+3h", "+2d", "HH:MM", "tomorrow HH:MM", "YYYY-MM-DD HH:MM")
+    #[arg(long)]
+    due: Option<String>,
+    /// Planned duration in minutes
+    #[arg(long)]
+    minutes: Option<i64>,
+    /// Mark as daily recurring task (resets at configurable rollover_hour, default 03:00)
+    #[arg(long)]
+    daily: bool,
+    /// Comma-separated weekdays (mon,tue,wed,thu,fri,sat,sun) or "weekdays"/"everyday"
+    #[arg(long)]
+    weekdays: Option<String>,
+    /// Reminder tier: none | bubble | portrait_card
+    #[arg(long)]
+    remind: Option<String>,
+    #[arg(long)]
+    remind_before: Option<i64>,
+    /// Tags (repeatable: --tag dev --tag finance)
+    #[arg(long = "tag")]
+    tags: Vec<String>,
+    #[arg(long)]
+    project: Option<String>,
+    #[arg(long)]
+    workspace: Option<String>,
+    /// Inline Markdown context explaining what the human should do
+    #[arg(long)]
+    detail: Option<String>,
+    /// Read Markdown detail from a file path
+    #[arg(long)]
+    detail_file: Option<PathBuf>,
+    /// Read Markdown detail from stdin
+    #[arg(long)]
+    detail_stdin: bool,
+    /// Action checklist step (repeatable)
+    #[arg(long = "step")]
+    steps: Vec<String>,
+    /// Clickable reference link in "Label|https://..." or bare URL form (repeatable)
+    #[arg(long = "link")]
+    links: Vec<String>,
+    /// Local file/folder path anchor (repeatable)
+    #[arg(long = "path")]
+    paths: Vec<String>,
+    /// Copyable command/form snippet in "Label|content" form (repeatable)
+    #[arg(long = "snippet")]
+    snippets: Vec<String>,
+    /// Fee / payment note (e.g. "¥120 工本费" or "$10 域名续费")
+    #[arg(long)]
+    cost: Option<String>,
+    /// Required material tag (repeatable)
+    #[arg(long = "material")]
+    materials: Vec<String>,
+}
+
+#[derive(clap::Args)]
+struct EditArgs {
+    id: String,
+    #[arg(long)]
+    title: Option<String>,
+    /// todo | untimed
+    #[arg(long)]
+    kind: Option<String>,
+    /// short | long
+    #[arg(long)]
+    effort: Option<String>,
+    /// pending | in_progress | completed | overdue | skipped | archived
+    #[arg(long)]
+    status: Option<String>,
+    /// low | normal | high | critical
+    #[arg(long)]
+    priority: Option<String>,
+    #[arg(long)]
+    start: Option<String>,
+    #[arg(long)]
+    due: Option<String>,
+    /// Clear deadline and convert todo into an untimed task
+    #[arg(long)]
+    clear_due: bool,
+    #[arg(long)]
+    minutes: Option<i64>,
+    /// Update daily task start HH:MM (pass "none" to clear)
+    #[arg(long)]
+    daily_start: Option<String>,
+    /// Update daily weekday mask ("everyday", "weekdays", "mon,wed,fri")
+    #[arg(long)]
+    weekdays: Option<String>,
+    /// Replace tags (repeatable)
+    #[arg(long = "tag")]
+    tags: Vec<String>,
+    /// Clear all tags
+    #[arg(long)]
+    clear_tags: bool,
+    #[arg(long)]
+    detail: Option<String>,
+    #[arg(long)]
+    detail_file: Option<PathBuf>,
+    #[arg(long)]
+    cost: Option<String>,
+    #[arg(long)]
+    note: Option<String>,
+    /// none | bubble | portrait_card
+    #[arg(long)]
+    remind: Option<String>,
+}
+
+#[derive(Subcommand)]
+enum StepCmd {
+    /// Append a checklist step to an item
+    Add { item_id: String, text: String },
+    /// Mark a checklist step done (1-based index or step id prefix)
+    Done { item_id: String, step: String },
+    /// Mark a checklist step not done (1-based index or step id prefix)
+    Undone { item_id: String, step: String },
+    /// Remove a checklist step (1-based index or step id prefix)
+    Rm { item_id: String, step: String },
+}
+
+#[derive(Subcommand)]
+enum IdeaCmd {
+    /// Record a fleeting idea
+    Add {
+        content: String,
+        #[arg(long = "tag")]
+        tags: Vec<String>,
+        #[arg(long)]
+        pin: bool,
+    },
+    /// List recorded ideas
+    List {
+        #[arg(long)]
+        search: Option<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// Edit an existing idea
+    Edit {
+        id: String,
+        #[arg(long)]
+        content: Option<String>,
+        #[arg(long = "tag")]
+        tags: Vec<String>,
+        #[arg(long)]
+        pin: Option<bool>,
+    },
+    /// Soft-delete an idea (reversible via `vb undo`)
+    Rm { id: String },
+    /// Convert an idea into an untimed task (default short) or time-bounded todo (--due)
+    Promote {
+        id: String,
+        /// todo | untimed (inferred automatically if --due is provided)
+        #[arg(long)]
+        kind: Option<String>,
+        /// short | long (for untimed target)
+        #[arg(long)]
+        effort: Option<String>,
+        #[arg(long)]
+        start: Option<String>,
+        #[arg(long)]
+        due: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ConfigCmd {
+    /// Print current VetroBox workspace settings
+    Get,
+    /// Update one or more workspace settings
+    Set {
+        /// Logical day rollover hour (0..=12, default 3)
+        #[arg(long)]
+        rollover_hour: Option<u8>,
+        /// Logical day rollover minute (0..=59, default 0)
+        #[arg(long)]
+        rollover_minute: Option<u8>,
+        /// obsidian | daylight | system
+        #[arg(long)]
+        theme: Option<String>,
+        /// ask | pet | tray | quit
+        #[arg(long)]
+        close_action: Option<String>,
+        /// HH:MM evening check-in prompt time
+        #[arg(long)]
+        evening_checkin: Option<String>,
+        /// Glass blur radius 0..=24
+        #[arg(long)]
+        glass_blur: Option<f64>,
+        /// Background glass opacity 0.15..=0.95
+        #[arg(long)]
+        bg_opacity: Option<f64>,
     },
 }
 
@@ -271,54 +459,7 @@ enum SignalCmd {
         #[arg(long)]
         json_stdin: bool,
     },
-    /// Ask the human for a quick confirmation on the Desktop Pet and wait for instant resume
-    Ask {
-        /// Optional module ID (defaults to built-in `agent-gate`, zero module.json required)
-        #[arg(long)]
-        module: Option<String>,
-        #[arg(long)]
-        title: String,
-        #[arg(long)]
-        summary: Option<String>,
-        /// info | warn | critical
-        #[arg(long, default_value = "warn")]
-        severity: String,
-        #[arg(long)]
-        dedup: Option<String>,
-        /// Optional TTL in seconds before auto-expiring
-        #[arg(long)]
-        ttl: Option<i64>,
-        /// Action button in "Label|type" form (defaults to "确认放行|enqueue" + "暂不执行|dismiss")
-        #[arg(long = "action")]
-        actions: Vec<String>,
-        /// Maximum seconds to wait for a human click (0 = instant check, default 300)
-        #[arg(long, default_value_t = 300)]
-        timeout: u64,
-        /// SQLite WAL poll interval in ms (default 150)
-        #[arg(long, default_value_t = 150)]
-        poll_ms: u64,
-        /// Exit with code 124 on timeout (default: exit 0 with state="timeout")
-        #[arg(long)]
-        fail_on_timeout: bool,
-        /// Keep waiting even if VetroBox desktop app is not running (default: return state="host_offline" immediately)
-        #[arg(long)]
-        wait_offline: bool,
-    },
-    /// Wait for the human's decision on an existing signal (zero-race via SQLite WAL)
-    Wait {
-        /// Signal ID or unambiguous prefix
-        id: String,
-        /// Maximum seconds to wait (0 = non-blocking status check, default 300)
-        #[arg(long, default_value_t = 300)]
-        timeout: u64,
-        /// SQLite WAL poll interval in ms (default 150)
-        #[arg(long, default_value_t = 150)]
-        poll_ms: u64,
-        /// Exit with code 124 on timeout (default: exit 0 with state="timeout")
-        #[arg(long)]
-        fail_on_timeout: bool,
-    },
-    /// Record a decision action on a signal (e.g. approve/dismiss/snooze)
+    /// Record an action on a sub-workbench signal
     Act {
         /// Signal ID or unambiguous prefix
         id: String,
@@ -454,6 +595,27 @@ struct ErrEnvelope {
 
 fn parse_flexible_dt(raw: &str) -> Result<i64> {
     let s = raw.trim();
+    let lower = s.to_lowercase();
+    if lower == "now" || s == "现在" {
+        return Ok(now_ms());
+    }
+    // Relative offsets: +30m, +3h, +2d
+    if let Some(rest) = lower.strip_prefix('+') {
+        if rest.len() >= 2 {
+            let (num_s, unit) = rest.split_at(rest.len() - 1);
+            if let Ok(n) = num_s.parse::<i64>() {
+                let delta_ms = match unit {
+                    "m" => Some(n * 60_000),
+                    "h" => Some(n * 3_600_000),
+                    "d" => Some(n * 86_400_000),
+                    _ => None,
+                };
+                if let Some(d) = delta_ms {
+                    return Ok(now_ms() + d);
+                }
+            }
+        }
+    }
     if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s) {
         return Ok(dt.timestamp_millis());
     }
@@ -461,7 +623,6 @@ fn parse_flexible_dt(raw: &str) -> Result<i64> {
         return Ok(ms);
     }
     let today = Local::now().date_naive();
-    let lower = s.to_lowercase();
     if let Some(rest) = lower.strip_prefix("tomorrow ").or_else(|| s.strip_prefix("明天 ")) {
         let t = NaiveTime::parse_from_str(rest.trim(), "%H:%M")
             .map_err(|_| VetroError::Validation(format!("invalid time: {raw}")))?;
@@ -508,7 +669,7 @@ fn parse_flexible_dt(raw: &str) -> Result<i64> {
             .ok_or_else(|| VetroError::Validation(format!("ambiguous local time: {raw}")));
     }
     Err(VetroError::Validation(format!(
-        "cannot parse datetime '{raw}' (expected HH:MM, 'YYYY-MM-DD HH:MM', 'tomorrow HH:MM', or RFC3339)"
+        "cannot parse datetime '{raw}' (expected 'now', '+3h', '+2d', HH:MM, 'tomorrow HH:MM', 'YYYY-MM-DD HH:MM', or RFC3339)"
     )))
 }
 
@@ -545,24 +706,37 @@ fn parse_weekday_mask(raw: &str) -> Result<u8> {
     Ok(mask)
 }
 
+fn short_tail_id(id: &str) -> &str {
+    let n = id.len();
+    if n >= 8 {
+        &id[n - 8..]
+    } else {
+        id
+    }
+}
+
 fn print_item_line(it: &Item) {
-    let sid = &it.id[..8.min(it.id.len())];
-    let badge = match it.time_kind {
-        TimeKind::Fixed => {
-            let s = it.start_at.map(format_local_hm).unwrap_or_default();
-            let e = it.end_at.map(|ms| {
-                chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
-                    .map(|d| d.with_timezone(&Local).format("%H:%M").to_string())
-                    .unwrap_or_default()
-            }).unwrap_or_default();
-            format!("{s}-{e}")
+    let sid = short_tail_id(&it.id);
+    let badge = if it.is_daily {
+        format!(
+            "每日 {}",
+            it.recurrence
+                .as_ref()
+                .and_then(|r| r.start_hhmm.as_deref())
+                .unwrap_or("随时")
+        )
+    } else {
+        match it.time_kind {
+            TimeKind::Todo => {
+                let s = it.start_at.map(format_local_hm).unwrap_or_default();
+                let d = it.due_at.map(format_local_hm).unwrap_or_default();
+                format!("{s}→{d}")
+            }
+            TimeKind::Untimed => match it.effort {
+                TaskEffort::Long => "不限时·长期".to_string(),
+                TaskEffort::Short => "不限时·短期".to_string(),
+            },
         }
-        TimeKind::OpenDay => format!("{}~∞(当日)", it.start_at.map(format_local_hm).unwrap_or_default()),
-        TimeKind::Ongoing => format!("{}→∞(长期)", it.start_at.map(format_local_hm).unwrap_or_default()),
-        TimeKind::Inbox => it
-            .due_at
-            .map(|d| format!("DDL {}", format_local_hm(d)))
-            .unwrap_or_else(|| "收集箱".to_string()),
     };
     let detail_mark = if it.has_detail { " [详情]" } else { "" };
     println!(
@@ -589,29 +763,55 @@ fn run(cli: Cli) -> Result<()> {
     match cli.cmd {
         Cmd::Today => {
             let roll = store.run_rollover(now)?;
-            let (ds, de) = day_range_ms(&roll.logical_today, settings.rollover_hour, settings.rollover_minute)
-                .unwrap_or((now - 43_200_000, now + 43_200_000));
             let all = store.list_items(false)?;
-            let scheduled: Vec<Item> = all
+            let mut started_todos: Vec<Item> = all
                 .iter()
-                .filter(|i| !i.is_daily && i.start_at.map(|s| s >= ds && s < de).unwrap_or(false))
+                .filter(|i| {
+                    !i.is_daily
+                        && i.time_kind == TimeKind::Todo
+                        && !matches!(i.status, ItemStatus::Completed | ItemStatus::Skipped | ItemStatus::Archived)
+                        && i.start_at.unwrap_or(i.created_at) <= now
+                })
                 .cloned()
                 .collect();
-            let ongoing: Vec<Item> = all
+            started_todos.sort_by_key(|i| i.due_at.unwrap_or(i64::MAX));
+            let mut upcoming_todos: Vec<Item> = all
                 .iter()
-                .filter(|i| !i.is_daily && i.time_kind == TimeKind::Ongoing && i.status != ItemStatus::Completed)
+                .filter(|i| {
+                    !i.is_daily
+                        && i.time_kind == TimeKind::Todo
+                        && !matches!(i.status, ItemStatus::Completed | ItemStatus::Skipped | ItemStatus::Archived)
+                        && i.start_at.unwrap_or(i.created_at) > now
+                })
+                .cloned()
+                .collect();
+            upcoming_todos.sort_by_key(|i| i.start_at.unwrap_or(i64::MAX));
+            let untimed: Vec<Item> = all
+                .iter()
+                .filter(|i| {
+                    !i.is_daily
+                        && i.time_kind == TimeKind::Untimed
+                        && !matches!(i.status, ItemStatus::Completed | ItemStatus::Skipped | ItemStatus::Archived)
+                })
                 .cloned()
                 .collect();
             let dailies = store.list_daily_views(&roll.logical_today)?;
+            let ideas = store.list_ideas(None, 10)?;
             if cli.json {
                 let payload = if cli.compact {
                     serde_json::json!({
                         "logical_today": roll.logical_today,
-                        "scheduled": scheduled.iter().map(CompactItem::from).collect::<Vec<_>>(),
-                        "ongoing": ongoing.iter().map(CompactItem::from).collect::<Vec<_>>(),
+                        "todo_started": started_todos.iter().map(CompactItem::from).collect::<Vec<_>>(),
+                        "todo_upcoming": upcoming_todos.iter().map(CompactItem::from).collect::<Vec<_>>(),
+                        "untimed": untimed.iter().map(CompactItem::from).collect::<Vec<_>>(),
                         "dailies": dailies.iter().map(|d| serde_json::json!({
-                            "id": d.item.id, "title": d.item.title, "status": d.occurrence.status,
+                            "id": d.item.id, "title": d.item.title,
+                            "start_hhmm": d.item.recurrence.as_ref().and_then(|r| r.start_hhmm.as_deref()),
+                            "status": d.occurrence.status,
                             "streak": d.current_streak, "has_detail": d.item.has_detail
+                        })).collect::<Vec<_>>(),
+                        "ideas": ideas.iter().map(|x| serde_json::json!({
+                            "id": x.id, "content": x.content, "pinned": x.pinned
                         })).collect::<Vec<_>>(),
                         "unsettled_count": roll.unsettled_occurrences.len(),
                         "overdue_count": roll.overdue_items.len(),
@@ -620,28 +820,48 @@ fn run(cli: Cli) -> Result<()> {
                     serde_json::json!({
                         "logical_today": roll.logical_today,
                         "rollover": roll,
-                        "scheduled": scheduled,
-                        "ongoing": ongoing,
+                        "todo_started": started_todos,
+                        "todo_upcoming": upcoming_todos,
+                        "untimed": untimed,
                         "dailies": dailies,
+                        "ideas": ideas,
                     })
                 };
                 println!("{}", serde_json::to_string(&Envelope { ok: true, data: payload })?);
             } else {
-                println!("=== VetroBox 今日 ({}) · 刷新点 {:02}:{:02} ===", roll.logical_today, settings.rollover_hour, settings.rollover_minute);
+                println!(
+                    "=== VetroBox ({}) · 刷新点 {:02}:{:02} ===",
+                    roll.logical_today, settings.rollover_hour, settings.rollover_minute
+                );
                 if !roll.unsettled_occurrences.is_empty() || !roll.overdue_items.is_empty() {
-                    println!("! 待复盘：{} 条昨日未结算每日项，{} 条已逾期 DDL", roll.unsettled_occurrences.len(), roll.overdue_items.len());
+                    println!(
+                        "! 昨日待确认每日 {} 项 · 已逾期待办 {} 项",
+                        roll.unsettled_occurrences.len(),
+                        roll.overdue_items.len()
+                    );
                 }
-                if !ongoing.is_empty() {
-                    println!("\n[长期进行中 ∞]");
-                    for it in &ongoing { print_item_line(it); }
+                println!("\n[待办 · 已开始 ({})]", started_todos.len());
+                for it in &started_todos { print_item_line(it); }
+                if !upcoming_todos.is_empty() {
+                    println!("\n[待办 · 未开始 ({})]", upcoming_todos.len());
+                    for it in &upcoming_todos { print_item_line(it); }
                 }
-                println!("\n[每日刷新 ({})]", dailies.len());
+                println!("\n[每日任务 ({})]", dailies.len());
                 for d in &dailies {
-                    let sid = &d.item.id[..8.min(d.item.id.len())];
-                    println!("{sid}  [{:<11}]  连胜 {:>2}天  {}", d.occurrence.status.as_str(), d.current_streak, d.item.title);
+                    let sid = short_tail_id(&d.item.id);
+                    let hh = d.item.recurrence.as_ref().and_then(|r| r.start_hhmm.as_deref()).unwrap_or("随时");
+                    println!("{sid}  [{:<11}]  {:<5}  连胜 {:>2}天  {}", d.occurrence.status.as_str(), hh, d.current_streak, d.item.title);
                 }
-                println!("\n[今日日程 ({})]", scheduled.len());
-                for it in &scheduled { print_item_line(it); }
+                if !untimed.is_empty() {
+                    println!("\n[不限时任务 ({})]", untimed.len());
+                    for it in &untimed { print_item_line(it); }
+                }
+                if !ideas.is_empty() {
+                    println!("\n[灵感 ({})]", ideas.len());
+                    for x in ideas.iter().take(5) {
+                        println!("{}  {}", short_tail_id(&x.id), x.content);
+                    }
+                }
             }
         }
         Cmd::Week { from } => {
@@ -655,9 +875,10 @@ fn run(cli: Cli) -> Result<()> {
                 .list_items(false)?
                 .into_iter()
                 .filter(|i| {
-                    i.time_kind == TimeKind::Ongoing
-                        || i.is_daily
-                        || i.start_at.map(|s| s >= ws && s < we).unwrap_or(false)
+                    i.is_daily
+                        || (i.time_kind == TimeKind::Todo
+                            && (i.due_at.map(|d| d >= ws && d < we).unwrap_or(false)
+                                || i.start_at.map(|s| s >= ws && s < we).unwrap_or(false)))
                 })
                 .collect();
             if cli.json {
@@ -668,15 +889,21 @@ fn run(cli: Cli) -> Result<()> {
                     println!("{}", serde_json::to_string(&Envelope { ok: true, data: items })?);
                 }
             } else {
-                println!("=== VetroBox 7日日程 ({anchor} ~ {d7}) ===");
+                println!("=== VetroBox 7日排期 ({anchor} ~ {d7}) ===");
                 for it in &items { print_item_line(it); }
             }
         }
-        Cmd::Inbox { agent_filter } => {
+        Cmd::Untimed { effort, agent_filter } => {
+            let eff_f = effort.as_deref().map(TaskEffort::parse).transpose()?;
             let items: Vec<Item> = store
                 .list_items(false)?
                 .into_iter()
-                .filter(|i| !i.is_daily && i.time_kind == TimeKind::Inbox && i.status != ItemStatus::Completed)
+                .filter(|i| {
+                    !i.is_daily
+                        && i.time_kind == TimeKind::Untimed
+                        && !matches!(i.status, ItemStatus::Completed | ItemStatus::Skipped | ItemStatus::Archived)
+                })
+                .filter(|i| eff_f.map(|e| i.effort == e).unwrap_or(true))
                 .filter(|i| agent_filter.as_ref().map(|af| i.source.agent == *af).unwrap_or(true))
                 .collect();
             if cli.json {
@@ -687,7 +914,7 @@ fn run(cli: Cli) -> Result<()> {
                     println!("{}", serde_json::to_string(&Envelope { ok: true, data: items })?);
                 }
             } else {
-                println!("=== 收集箱 ({}) ===", items.len());
+                println!("=== 不限时任务 ({}) ===", items.len());
                 for it in &items { print_item_line(it); }
             }
         }
@@ -696,36 +923,86 @@ fn run(cli: Cli) -> Result<()> {
             if cli.json {
                 println!("{}", serde_json::to_string(&Envelope { ok: true, data: roll })?);
             } else {
-                println!("=== 昨日未结算每日项 ({}) ===", roll.unsettled_occurrences.len());
+                println!("=== 昨日待确认每日任务 ({}) ===", roll.unsettled_occurrences.len());
                 for u in &roll.unsettled_occurrences {
-                    println!("{}  {}  {}", &u.occurrence.item_id[..8], u.occurrence.logical_date, u.item_title);
+                    println!("{}  {}  {}", short_tail_id(&u.occurrence.item_id), u.occurrence.logical_date, u.item_title);
                 }
-                println!("=== 逾期 DDL ({}) ===", roll.overdue_items.len());
+                println!("=== 已逾期待办 ({}) ===", roll.overdue_items.len());
                 for it in &roll.overdue_items { print_item_line(it); }
             }
         }
-        Cmd::Ongoing => {
-            let items: Vec<Item> = store
-                .list_items(false)?
-                .into_iter()
-                .filter(|i| i.time_kind == TimeKind::Ongoing && i.status != ItemStatus::Completed)
-                .collect();
-            if cli.json {
-                println!("{}", serde_json::to_string(&Envelope { ok: true, data: items })?);
+        Cmd::Daily { unsettled } => {
+            let roll = store.run_rollover(now)?;
+            if unsettled {
+                if cli.json {
+                    println!("{}", serde_json::to_string(&Envelope { ok: true, data: roll.unsettled_occurrences })?);
+                } else {
+                    for u in &roll.unsettled_occurrences {
+                        println!("{}  {}  {}", short_tail_id(&u.occurrence.item_id), u.occurrence.logical_date, u.item_title);
+                    }
+                }
             } else {
-                for it in &items { print_item_line(it); }
+                let dailies = store.list_daily_views(&roll.logical_today)?;
+                if cli.json {
+                    println!("{}", serde_json::to_string(&Envelope { ok: true, data: dailies })?);
+                } else {
+                    println!("=== 每日任务 ({}) ===", roll.logical_today);
+                    for d in &dailies {
+                        let hh = d.item.recurrence.as_ref().and_then(|r| r.start_hhmm.as_deref()).unwrap_or("随时");
+                        println!("{}  [{:<11}]  {:<5}  连胜 {:>2}天  {}", short_tail_id(&d.item.id), d.occurrence.status.as_str(), hh, d.current_streak, d.item.title);
+                    }
+                }
             }
         }
-        Cmd::List { status, kind, source, done_since_hours, include_archived } => {
+        Cmd::List {
+            bucket,
+            effort,
+            status,
+            kind,
+            source,
+            tag,
+            search,
+            done_since_hours,
+            include_archived,
+        } => {
             let st_f = status.as_deref().map(ItemStatus::parse).transpose()?;
             let k_f = kind.as_deref().map(TimeKind::parse).transpose()?;
+            let eff_f = effort.as_deref().map(TaskEffort::parse).transpose()?;
             let cutoff = done_since_hours.map(|h| now - h * 3_600_000);
+            let search_lc = search.as_deref().map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
+            let tag_lc = tag.as_deref().map(|s| s.trim().trim_start_matches('#').to_ascii_lowercase()).filter(|s| !s.is_empty());
             let items: Vec<Item> = store
                 .list_items(include_archived)?
                 .into_iter()
+                .filter(|i| match bucket.as_deref().map(|b| b.to_ascii_lowercase()).as_deref() {
+                    Some("todo") => !i.is_daily && i.time_kind == TimeKind::Todo,
+                    Some("daily") => i.is_daily,
+                    Some("untimed") => !i.is_daily && i.time_kind == TimeKind::Untimed,
+                    Some(_) => false,
+                    None => true,
+                })
                 .filter(|i| st_f.map(|s| i.status == s).unwrap_or(true))
-                .filter(|i| k_f.map(|k| i.time_kind == k).unwrap_or(true))
+                .filter(|i| k_f.map(|k| !i.is_daily && i.time_kind == k).unwrap_or(true))
+                .filter(|i| eff_f.map(|e| !i.is_daily && i.time_kind == TimeKind::Untimed && i.effort == e).unwrap_or(true))
                 .filter(|i| source.as_ref().map(|a| i.source.agent == *a).unwrap_or(true))
+                .filter(|i| {
+                    tag_lc
+                        .as_ref()
+                        .map(|tg| i.tags.iter().any(|t| t.eq_ignore_ascii_case(tg)))
+                        .unwrap_or(true)
+                })
+                .filter(|i| {
+                    search_lc
+                        .as_ref()
+                        .map(|kw| {
+                            i.title.to_ascii_lowercase().contains(kw)
+                                || i.playbook
+                                    .as_ref()
+                                    .map(|p| p.summary_md.to_ascii_lowercase().contains(kw))
+                                    .unwrap_or(false)
+                        })
+                        .unwrap_or(true)
+                })
                 .filter(|i| cutoff.map(|c| i.completed_at.map(|t| t >= c).unwrap_or(false)).unwrap_or(true))
                 .collect();
             if cli.json {
@@ -746,7 +1023,14 @@ fn run(cli: Cli) -> Result<()> {
             } else {
                 println!("ID:     {}", it.id);
                 println!("标题:   {}", it.title);
-                println!("类型:   {} | 状态: {} | 优先级: {}", it.time_kind.as_str(), it.status.as_str(), it.priority.as_str());
+                let bucket_lbl = if it.is_daily {
+                    "每日任务".to_string()
+                } else if it.time_kind == TimeKind::Todo {
+                    "待办任务".to_string()
+                } else {
+                    format!("不限时({})", it.effort.as_str())
+                };
+                println!("板块:   {} | 状态: {} | 优先级: {}", bucket_lbl, it.status.as_str(), it.priority.as_str());
                 println!("来源:   @{} (session={:?}, workspace={:?})", it.source.agent, it.source.session_id, it.source.workspace);
                 if let Some(cn) = &it.completion_note {
                     println!("完成回填: {cn}");
@@ -757,8 +1041,8 @@ fn run(cli: Cli) -> Result<()> {
                     }
                     if !pb.steps.is_empty() {
                         println!("\n--- 分步清单 ---");
-                        for st in &pb.steps {
-                            println!("  [{}] {}", if st.done { "x" } else { " " }, st.text);
+                        for (idx, st) in pb.steps.iter().enumerate() {
+                            println!("  {}. [{}] {}", idx + 1, if st.done { "x" } else { " " }, st.text);
                         }
                     }
                     if !pb.links.is_empty() {
@@ -771,97 +1055,148 @@ fn run(cli: Cli) -> Result<()> {
                 }
             }
         }
-        Cmd::Add {
-            title, kind, priority, start, end, due, minutes, daily, weekdays, remind,
-            remind_before, tags, project, workspace, detail, detail_file, detail_stdin,
-            steps, links, paths, snippets, cost, materials,
-        } => {
-            let mut summary_md = detail.unwrap_or_default();
-            if let Some(fp) = detail_file {
-                summary_md = std::fs::read_to_string(fp)?;
-            } else if detail_stdin {
-                let mut buf = String::new();
-                std::io::stdin().read_to_string(&mut buf)?;
-                summary_md = buf;
-            }
-            let pb = ActionPlaybook {
-                summary_md,
-                steps: steps.into_iter().map(|t| ChecklistStep { id: new_id(), text: t, done: false }).collect(),
-                links: links.into_iter().map(|raw| {
-                    if let Some((l, u)) = raw.split_once('|') {
-                        AnchorLink { label: l.trim().to_string(), url: u.trim().to_string() }
-                    } else {
-                        AnchorLink { label: raw.trim().to_string(), url: raw.trim().to_string() }
-                    }
-                }).collect(),
-                local_paths: paths,
-                copy_snippets: snippets.into_iter().map(|raw| {
-                    if let Some((l, c)) = raw.split_once('|') {
-                        CopySnippet { label: l.trim().to_string(), content: c.to_string() }
-                    } else {
-                        CopySnippet { label: "命令".to_string(), content: raw }
-                    }
-                }).collect(),
-                cost_note: cost,
-                materials,
+        Cmd::Add(args) => handle_add(*args, &mut store, &data_dir, &cli.agent, cli.session.clone(), &actor, cli.json)?,
+        Cmd::Edit(args) => handle_edit(*args, &mut store, &data_dir, &cli.agent, &actor, cli.json)?,
+        Cmd::Step { cmd } => {
+            let updated = match cmd {
+                StepCmd::Add { item_id, text } => {
+                    store.mutate_item_step(&item_id, "add", None, Some(&text), &actor)?
+                }
+                StepCmd::Done { item_id, step } => {
+                    store.mutate_item_step(&item_id, "done", Some(&step), None, &actor)?
+                }
+                StepCmd::Undone { item_id, step } => {
+                    store.mutate_item_step(&item_id, "undone", Some(&step), None, &actor)?
+                }
+                StepCmd::Rm { item_id, step } => {
+                    store.mutate_item_step(&item_id, "rm", Some(&step), None, &actor)?
+                }
             };
-            let start_ms = start.as_deref().map(parse_flexible_dt).transpose()?;
-            let end_ms = end.as_deref().map(parse_flexible_dt).transpose()?;
-            let due_ms = due.as_deref().map(parse_flexible_dt).transpose()?;
-            let rec = if daily || weekdays.is_some() {
-                let mask = match weekdays.as_deref() {
-                    Some(w) => parse_weekday_mask(w)?,
-                    None => 127,
-                };
-                let hhmm = start_ms.map(|ms| {
-                    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
-                        .unwrap()
-                        .with_timezone(&Local)
-                        .format("%H:%M")
-                        .to_string()
-                });
-                Some(RecurrenceRule {
-                    weekday_mask: mask,
-                    start_hhmm: hhmm,
-                    duration_min: minutes,
-                })
-            } else {
-                None
-            };
-            let ws = workspace.or_else(|| std::env::current_dir().ok().map(|p| p.display().to_string()));
-            let created = store.create_item(
-                CreateItemInput {
-                    title,
-                    time_kind: kind.as_deref().map(TimeKind::parse).transpose()?,
-                    priority: priority.as_deref().map(Priority::parse).transpose()?,
-                    tags: Some(tags),
-                    start_at: start_ms,
-                    end_at: end_ms,
-                    due_at: due_ms,
-                    planned_min: minutes,
-                    is_daily: Some(daily || rec.is_some()),
-                    recurrence: rec,
-                    reminder_tier: remind.as_deref().map(ReminderTier::parse).transpose()?,
-                    remind_before_min: remind_before,
-                    source: Some(SourceAnchor {
-                        agent: cli.agent.clone(),
-                        session_id: cli.session.clone(),
-                        workspace: ws,
-                        project,
-                    }),
-                    playbook: if pb.is_empty() { None } else { Some(pb) },
-                    ..Default::default()
-                },
-                &actor,
-            )?;
-            let msg = format!("@{} 新增：{}", created.source.agent, created.title);
-            ipc::try_notify_gui(&data_dir, "db_changed", &cli.agent, Some(msg), Some(created.id.clone()));
+            ipc::try_notify_gui(&data_dir, "db_changed", &cli.agent, None, Some(updated.id.clone()));
             if cli.json {
-                println!("{}", serde_json::to_string(&Envelope { ok: true, data: created })?);
+                println!("{}", serde_json::to_string(&Envelope { ok: true, data: updated })?);
             } else {
-                println!("已创建 {} · {}", &created.id[..8], created.title);
+                println!("已更新步骤 · {}", updated.title);
             }
         }
+        Cmd::Idea { cmd } => match cmd {
+            IdeaCmd::Add { content, tags, pin } => {
+                let created = store.create_idea(
+                    CreateIdeaInput {
+                        content,
+                        tags: if tags.is_empty() { None } else { Some(tags) },
+                        pinned: Some(pin),
+                        source_agent: Some(cli.agent.clone()),
+                    },
+                    &actor,
+                )?;
+                ipc::try_notify_gui(&data_dir, "db_changed", &cli.agent, None, None);
+                if cli.json {
+                    println!("{}", serde_json::to_string(&Envelope { ok: true, data: created })?);
+                } else {
+                    println!("已记录灵感 {} · {}", short_tail_id(&created.id), created.content);
+                }
+            }
+            IdeaCmd::List { search, limit } => {
+                let list = store.list_ideas(search.as_deref(), limit)?;
+                if cli.json {
+                    println!("{}", serde_json::to_string(&Envelope { ok: true, data: list })?);
+                } else {
+                    for x in &list {
+                        let pin_mark = if x.pinned { "*" } else { " " };
+                        println!("{} {}  {}", short_tail_id(&x.id), pin_mark, x.content);
+                    }
+                }
+            }
+            IdeaCmd::Edit { id, content, tags, pin } => {
+                let up = store.update_idea(
+                    &id,
+                    UpdateIdeaInput {
+                        content,
+                        tags: if tags.is_empty() { None } else { Some(tags) },
+                        pinned: pin,
+                    },
+                    &actor,
+                )?;
+                ipc::try_notify_gui(&data_dir, "db_changed", &cli.agent, None, None);
+                if cli.json {
+                    println!("{}", serde_json::to_string(&Envelope { ok: true, data: up })?);
+                } else {
+                    println!("已更新灵感 {} · {}", short_tail_id(&up.id), up.content);
+                }
+            }
+            IdeaCmd::Rm { id } => {
+                let rm = store.delete_idea(&id, &actor)?;
+                ipc::try_notify_gui(&data_dir, "db_changed", &cli.agent, None, None);
+                if cli.json {
+                    println!("{}", serde_json::to_string(&Envelope { ok: true, data: rm })?);
+                } else {
+                    println!("已删除灵感 {}（可用 vb undo 撤回）", short_tail_id(&rm.id));
+                }
+            }
+            IdeaCmd::Promote { id, kind, effort, start, due } => {
+                let start_ms = start.as_deref().map(parse_flexible_dt).transpose()?;
+                let due_ms = due.as_deref().map(parse_flexible_dt).transpose()?;
+                let target_kind = match kind.as_deref() {
+                    Some(k) => TimeKind::parse(k)?,
+                    None if due_ms.is_some() => TimeKind::Todo,
+                    None => TimeKind::Untimed,
+                };
+                let eff = effort.as_deref().map(TaskEffort::parse).transpose()?;
+                let created = store.promote_idea(&id, target_kind, eff, start_ms, due_ms, &actor)?;
+                ipc::try_notify_gui(&data_dir, "db_changed", &cli.agent, None, Some(created.id.clone()));
+                if cli.json {
+                    println!("{}", serde_json::to_string(&Envelope { ok: true, data: created })?);
+                } else {
+                    println!("已将灵感转为任务 {} · {}", short_tail_id(&created.id), created.title);
+                }
+            }
+        },
+        Cmd::Config { cmd } => match cmd {
+            ConfigCmd::Get => {
+                let cfg = store.get_settings()?;
+                if cli.json {
+                    println!("{}", serde_json::to_string(&Envelope { ok: true, data: cfg })?);
+                } else {
+                    println!(
+                        "刷新点: {:02}:{:02} | 主题: {} | 关闭动作: {} | 晚间提醒: {}",
+                        cfg.rollover_hour, cfg.rollover_minute, cfg.theme, cfg.close_action, cfg.evening_checkin_hhmm
+                    );
+                }
+            }
+            ConfigCmd::Set {
+                rollover_hour,
+                rollover_minute,
+                theme,
+                close_action,
+                evening_checkin,
+                glass_blur,
+                bg_opacity,
+            } => {
+                let mut cfg = store.get_settings()?;
+                if let Some(h) = rollover_hour { cfg.rollover_hour = h; }
+                if let Some(m) = rollover_minute { cfg.rollover_minute = m; }
+                if let Some(t) = theme { cfg.theme = t; }
+                if let Some(ca) = close_action {
+                    if !matches!(ca.as_str(), "ask" | "pet" | "tray" | "quit") {
+                        return Err(VetroError::Validation(format!(
+                            "invalid close_action '{ca}' (expected ask|pet|tray|quit)"
+                        )));
+                    }
+                    cfg.close_action = ca;
+                }
+                if let Some(ev) = evening_checkin { cfg.evening_checkin_hhmm = ev; }
+                if let Some(gb) = glass_blur { cfg.glass_blur = gb; }
+                if let Some(bo) = bg_opacity { cfg.bg_opacity = bo; }
+                let saved = store.update_settings(cfg)?;
+                ipc::try_notify_gui(&data_dir, "db_changed", &cli.agent, None, None);
+                if cli.json {
+                    println!("{}", serde_json::to_string(&Envelope { ok: true, data: saved })?);
+                } else {
+                    println!("已更新配置（刷新点 {:02}:{:02} · 主题 {} · 关闭动作 {}）", saved.rollover_hour, saved.rollover_minute, saved.theme, saved.close_action);
+                }
+            }
+        },
         Cmd::Done { id, note, date } => {
             let target = store.get_item(&id)?;
             if target.is_daily {
@@ -1040,14 +1375,43 @@ fn run(cli: Cli) -> Result<()> {
                 println!("已导入 {count} 条日程");
             }
         }
-        Cmd::Notify { message } => {
-            let sent = ipc::try_notify_gui(&data_dir, "notify", &cli.agent, Some(message.clone()), None);
+        Cmd::Notify { message, title, level } => {
+            let clean_level = match level.trim().to_ascii_lowercase().as_str() {
+                "warn" | "warning" => "warn",
+                "critical" | "error" => "critical",
+                _ => "info",
+            };
+            let notice = TransientNotice {
+                id: new_id(),
+                agent: cli.agent.clone(),
+                title: title.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
+                message: message.trim().to_string(),
+                level: clean_level.to_string(),
+                created_at: now,
+            };
+            let sent = ipc::try_notify_gui_with_payload(
+                &data_dir,
+                "notify",
+                &cli.agent,
+                Some(notice.message.clone()),
+                None,
+                serde_json::to_value(&notice).ok(),
+            );
             if cli.json {
-                println!("{}", serde_json::to_string(&Envelope { ok: true, data: serde_json::json!({"delivered": sent}) })?);
+                println!(
+                    "{}",
+                    serde_json::to_string(&Envelope {
+                        ok: true,
+                        data: serde_json::json!({
+                            "delivered": sent,
+                            "notice": notice,
+                        })
+                    })?
+                );
             } else if sent {
-                println!("已推送气泡至 VetroBox 桌宠");
+                println!("已发送非阻塞提醒至 VetroBox");
             } else {
-                println!("VetroBox 桌面端未运行（已跳过气泡推送）");
+                println!("VetroBox 桌面端未运行（已跳过即时提醒，不持久化）");
             }
         }
         Cmd::Skill => {
@@ -1131,160 +1495,6 @@ fn run(cli: Cli) -> Result<()> {
                         sig.hit_count,
                         sig.title
                     );
-                }
-            }
-            SignalCmd::Ask {
-                module,
-                title,
-                summary,
-                severity,
-                dedup,
-                ttl,
-                actions,
-                timeout,
-                poll_ms,
-                fail_on_timeout,
-                wait_offline,
-            } => {
-                let eff_module = match module {
-                    Some(m) if !m.trim().is_empty() => m.trim().to_string(),
-                    _ => {
-                        let rec = store.ensure_agent_gate_module()?;
-                        rec.id
-                    }
-                };
-                let parsed_actions = if actions.is_empty() {
-                    vec![
-                        SignalAction {
-                            id: "approve".to_string(),
-                            label: "确认放行".to_string(),
-                            style: "primary".to_string(),
-                            action_type: SignalActionType::Enqueue,
-                            target: None,
-                            minutes: None,
-                            payload: None,
-                        },
-                        SignalAction {
-                            id: "reject".to_string(),
-                            label: "暂不执行".to_string(),
-                            style: "subtle".to_string(),
-                            action_type: SignalActionType::Dismiss,
-                            target: None,
-                            minutes: None,
-                            payload: None,
-                        },
-                    ]
-                } else {
-                    parse_cli_signal_actions(&actions)?
-                };
-                let label_hint = if eff_module == "agent-gate" && cli.agent != "manual" {
-                    Some(format!("AI · {}", cli.agent))
-                } else {
-                    None
-                };
-                let sig = store.push_signal(PushSignalInput {
-                    module_id: eff_module,
-                    module_label: label_hint,
-                    dedup_key: dedup,
-                    kind: Some(SignalKind::Decision),
-                    severity: Some(SignalSeverity::parse(&severity)?),
-                    route_hint: Some(SignalRouteHint::Pet),
-                    title,
-                    summary,
-                    metric: None,
-                    actions: Some(parsed_actions),
-                    expires_at: None,
-                    ttl_sec: ttl,
-                })?;
-                let delivered = ipc::try_notify_gui_with_payload(
-                    &data_dir,
-                    "signal_arrived",
-                    &format!("mod:{}", sig.module_id),
-                    None,
-                    None,
-                    serde_json::to_value(&sig).ok(),
-                );
-                if !delivered && !wait_offline && timeout > 0 {
-                    let offline = SignalWaitResult {
-                        state: "host_offline".to_string(),
-                        approved: false,
-                        signal_id: sig.id.clone(),
-                        decision: None,
-                        action_id: None,
-                        label: None,
-                        linked_item_id: None,
-                        snoozed_until: None,
-                        waited_ms: 0,
-                        signal: sig,
-                    };
-                    if cli.json {
-                        println!(
-                            "{}",
-                            serde_json::to_string(&Envelope {
-                                ok: true,
-                                data: offline
-                            })?
-                        );
-                    } else {
-                        println!(
-                            "VetroBox 桌面端未运行（state=host_offline），信号 {} 已保留在库中等待下次打开处理",
-                            &offline.signal_id[..8.min(offline.signal_id.len())]
-                        );
-                    }
-                    return Ok(());
-                }
-                let waited =
-                    store.wait_for_signal_decision(&sig.id, timeout.saturating_mul(1000), poll_ms)?;
-                let timed_out = waited.state == "timeout";
-                if cli.json {
-                    println!(
-                        "{}",
-                        serde_json::to_string(&Envelope {
-                            ok: true,
-                            data: waited
-                        })?
-                    );
-                } else {
-                    println!(
-                        "决策结果 [{}] approved={} label={} ({}ms)",
-                        waited.state,
-                        waited.approved,
-                        waited.label.as_deref().unwrap_or("-"),
-                        waited.waited_ms
-                    );
-                }
-                if timed_out && fail_on_timeout {
-                    std::process::exit(124);
-                }
-            }
-            SignalCmd::Wait {
-                id,
-                timeout,
-                poll_ms,
-                fail_on_timeout,
-            } => {
-                let waited =
-                    store.wait_for_signal_decision(&id, timeout.saturating_mul(1000), poll_ms)?;
-                let timed_out = waited.state == "timeout";
-                if cli.json {
-                    println!(
-                        "{}",
-                        serde_json::to_string(&Envelope {
-                            ok: true,
-                            data: waited
-                        })?
-                    );
-                } else {
-                    println!(
-                        "决策结果 [{}] approved={} label={} ({}ms)",
-                        waited.state,
-                        waited.approved,
-                        waited.label.as_deref().unwrap_or("-"),
-                        waited.waited_ms
-                    );
-                }
-                if timed_out && fail_on_timeout {
-                    std::process::exit(124);
                 }
             }
             SignalCmd::Act {
@@ -1375,6 +1585,197 @@ fn run(cli: Cli) -> Result<()> {
             }
         },
         Cmd::Mod { cmd } => handle_mod_cmd(cmd, &mut store, &data_dir, cli.json)?,
+    }
+    Ok(())
+}
+
+fn handle_add(
+    args: AddArgs,
+    store: &mut Store,
+    data_dir: &Path,
+    agent: &str,
+    session: Option<String>,
+    actor: &ActorContext,
+    as_json: bool,
+) -> Result<()> {
+    let mut summary_md = args.detail.unwrap_or_default();
+    if let Some(fp) = args.detail_file {
+        summary_md = std::fs::read_to_string(fp)?;
+    } else if args.detail_stdin {
+        let mut buf = String::new();
+        std::io::stdin().read_to_string(&mut buf)?;
+        summary_md = buf;
+    }
+    let pb = ActionPlaybook {
+        summary_md,
+        steps: args
+            .steps
+            .into_iter()
+            .map(|t| ChecklistStep { id: new_id(), text: t, done: false })
+            .collect(),
+        links: args
+            .links
+            .into_iter()
+            .map(|raw| {
+                if let Some((l, u)) = raw.split_once('|') {
+                    AnchorLink { label: l.trim().to_string(), url: u.trim().to_string() }
+                } else {
+                    AnchorLink { label: raw.trim().to_string(), url: raw.trim().to_string() }
+                }
+            })
+            .collect(),
+        local_paths: args.paths,
+        copy_snippets: args
+            .snippets
+            .into_iter()
+            .map(|raw| {
+                if let Some((l, c)) = raw.split_once('|') {
+                    CopySnippet { label: l.trim().to_string(), content: c.to_string() }
+                } else {
+                    CopySnippet { label: "命令".to_string(), content: raw }
+                }
+            })
+            .collect(),
+        cost_note: args.cost,
+        materials: args.materials,
+    };
+    let start_ms = args.start.as_deref().map(parse_flexible_dt).transpose()?;
+    let end_ms = args.end.as_deref().map(parse_flexible_dt).transpose()?;
+    let due_ms = args.due.as_deref().map(parse_flexible_dt).transpose()?;
+    let raw_kind_lower = args.kind.as_deref().map(|s| s.trim().to_ascii_lowercase());
+    let parsed_kind = args.kind.as_deref().map(TimeKind::parse).transpose()?;
+    let parsed_effort = match args.effort.as_deref() {
+        Some(e) => Some(TaskEffort::parse(e)?),
+        None if raw_kind_lower.as_deref() == Some("ongoing") => Some(TaskEffort::Long),
+        None => None,
+    };
+    let rec = if args.daily || args.weekdays.is_some() {
+        let mask = match args.weekdays.as_deref() {
+            Some(w) => parse_weekday_mask(w)?,
+            None => 127,
+        };
+        let hhmm = start_ms.map(|ms| {
+            chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
+                .unwrap()
+                .with_timezone(&Local)
+                .format("%H:%M")
+                .to_string()
+        });
+        Some(RecurrenceRule {
+            weekday_mask: mask,
+            start_hhmm: hhmm,
+            duration_min: args.minutes,
+        })
+    } else {
+        None
+    };
+    let ws = args
+        .workspace
+        .or_else(|| std::env::current_dir().ok().map(|p| p.display().to_string()));
+    let created = store.create_item(
+        CreateItemInput {
+            title: args.title,
+            time_kind: parsed_kind,
+            effort: parsed_effort,
+            priority: args.priority.as_deref().map(Priority::parse).transpose()?,
+            tags: Some(args.tags),
+            start_at: start_ms,
+            end_at: end_ms,
+            due_at: due_ms,
+            planned_min: args.minutes,
+            is_daily: Some(args.daily || rec.is_some()),
+            recurrence: rec,
+            reminder_tier: args.remind.as_deref().map(ReminderTier::parse).transpose()?,
+            remind_before_min: args.remind_before,
+            source: Some(SourceAnchor {
+                agent: agent.to_string(),
+                session_id: session,
+                workspace: ws,
+                project: args.project,
+            }),
+            playbook: if pb.is_empty() { None } else { Some(pb) },
+            ..Default::default()
+        },
+        actor,
+    )?;
+    let msg = format!("@{} 新增：{}", created.source.agent, created.title);
+    ipc::try_notify_gui(data_dir, "db_changed", agent, Some(msg), Some(created.id.clone()));
+    if as_json {
+        println!("{}", serde_json::to_string(&Envelope { ok: true, data: created })?);
+    } else {
+        println!("已创建 {} · {}", short_tail_id(&created.id), created.title);
+    }
+    Ok(())
+}
+
+fn handle_edit(
+    args: EditArgs,
+    store: &mut Store,
+    data_dir: &Path,
+    agent: &str,
+    actor: &ActorContext,
+    as_json: bool,
+) -> Result<()> {
+    let cur = store.get_item(&args.id)?;
+    let mut patch = UpdateItemInput {
+        title: args.title,
+        time_kind: args.kind.as_deref().map(TimeKind::parse).transpose()?,
+        effort: args.effort.as_deref().map(TaskEffort::parse).transpose()?,
+        status: args.status.as_deref().map(ItemStatus::parse).transpose()?,
+        priority: args.priority.as_deref().map(Priority::parse).transpose()?,
+        start_at: args.start.as_deref().map(parse_flexible_dt).transpose()?.map(Some),
+        due_at: if args.clear_due {
+            Some(None)
+        } else {
+            args.due.as_deref().map(parse_flexible_dt).transpose()?.map(Some)
+        },
+        planned_min: args.minutes.map(Some),
+        completion_note: args.note.map(Some),
+        reminder_tier: args.remind.as_deref().map(ReminderTier::parse).transpose()?,
+        ..Default::default()
+    };
+    if args.clear_tags {
+        patch.tags = Some(Vec::new());
+    } else if !args.tags.is_empty() {
+        patch.tags = Some(args.tags);
+    }
+    if args.daily_start.is_some() || args.weekdays.is_some() {
+        let mut rec = cur.recurrence.clone().unwrap_or(RecurrenceRule {
+            weekday_mask: 127,
+            start_hhmm: None,
+            duration_min: cur.planned_min,
+        });
+        if let Some(ds) = args.daily_start {
+            let trimmed = ds.trim();
+            if trimmed.eq_ignore_ascii_case("none") || trimmed.is_empty() {
+                rec.start_hhmm = None;
+            } else {
+                rec.start_hhmm = Some(trimmed.to_string());
+            }
+        }
+        if let Some(wd) = args.weekdays {
+            rec.weekday_mask = parse_weekday_mask(&wd)?;
+        }
+        patch.recurrence = Some(Some(rec));
+    }
+    if args.detail.is_some() || args.detail_file.is_some() || args.cost.is_some() {
+        let mut pb = cur.playbook.clone().unwrap_or_default();
+        if let Some(fp) = args.detail_file {
+            pb.summary_md = std::fs::read_to_string(fp)?;
+        } else if let Some(d) = args.detail {
+            pb.summary_md = d;
+        }
+        if let Some(c) = args.cost {
+            pb.cost_note = if c.trim().is_empty() { None } else { Some(c) };
+        }
+        patch.playbook = Some(if pb.is_empty() { None } else { Some(pb) });
+    }
+    let up = store.update_item(&cur.id, patch, actor)?;
+    ipc::try_notify_gui(data_dir, "db_changed", agent, None, Some(up.id.clone()));
+    if as_json {
+        println!("{}", serde_json::to_string(&Envelope { ok: true, data: up })?);
+    } else {
+        println!("已更新 {} · {}", short_tail_id(&up.id), up.title);
     }
     Ok(())
 }
