@@ -10,10 +10,11 @@ Use `vetrobox` (short alias `vb`) whenever a conversation hands off a **real-wor
 
 ## Core Rules
 1. **Always pass `--json --compact`** when listing (`today`, `week`, `inbox`, `list`) to keep context token usage small.
-2. **Pass `--agent <your-model>`** (e.g. `claude`, `gemini`, `deepseek`, `gpt`, `codex`, `antigravity`) so the user sees which assistant created the task.
-3. **Include actionable details** (`--detail`, `--step`, `--link "Label|https://..."`, `--path`, `--snippet "Label|cmd"`, `--cost`) so the user can act without reopening this chat.
-4. **Never invent completed status** — run `vb show <id> --json` to read the user's `completion_note` before asking them to redo anything.
-5. **Every task mutation is reversible** via `vb undo`.
+2. **Pass `--agent <your-tool-or-model>`** (any identifier is accepted, e.g. `claude-code`, `grok-build`, `codex`, `trae`, `qoder`, `workbuddy`, `openclaw`, `zcode`, `kimi`, `qwen`, `gemini`, `deepseek`) so the user sees which tool created the item.
+3. **Schedule directly when time is known** — whenever a task has a concrete slot or deadline, pass `--kind fixed --start ... --end ...`, `--kind open_day --start ...`, or `--due "..."` so it lands directly on Today's timeline instead of piling up in backlog. Use `--kind inbox` strictly for undated backlog items.
+4. **Include actionable details** (`--detail`, `--step`, `--link "Label|https://..."`, `--path`, `--snippet "Label|cmd"`, `--cost`) so the user can act without reopening this chat.
+5. **Never invent completed status** — run `vb show <id> --json` to read the user's `completion_note` before asking them to redo anything.
+6. **Every task mutation is reversible** via `vb undo`.
 
 ## Sub-Workbench Discovery Rules
 1. Before calling any module-specific command (`vb mod <id> <cmd>`), run **`vb mod <id> help --json`** to fetch exact flags and types.

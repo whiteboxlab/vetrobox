@@ -20,6 +20,7 @@ import type { ActionPlaybook, Item } from "../lib/types";
 import {
   formatDateShort,
   getAgentStyle,
+  isAiAgent,
   kindLabel,
   priorityLabel,
   statusLabel,
@@ -147,11 +148,20 @@ export function AnchorDrawer({
       <div className="relative z-10 flex items-start justify-between gap-2 shrink-0">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] mb-1.5 flex-wrap">
-            <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)] font-medium">
-              <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: ag.color }} />
-              {ag.label}
-            </span>
-            <span className="opacity-40">/</span>
+            {isAiAgent(item.source.agent) && (
+              <>
+                <Tooltip label={`来源：${ag.label}`} side="top">
+                  <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)] font-medium max-w-[140px]">
+                    <span
+                      className="w-1.5 h-1.5 rounded-full shrink-0"
+                      style={{ background: ag.color }}
+                    />
+                    <span className="truncate">{ag.short}</span>
+                  </span>
+                </Tooltip>
+                <span className="opacity-40">/</span>
+              </>
+            )}
             <span>{kindLabel(item.time_kind)}</span>
             <span className="opacity-40">/</span>
             <span className={item.status === "overdue" ? "text-[var(--danger)] font-medium" : ""}>
@@ -167,16 +177,14 @@ export function AnchorDrawer({
           <h2 className="text-[16px] font-semibold leading-snug text-[var(--text-primary)] m-0 select-text">
             {item.title}
           </h2>
-          {(item.source.session_id || item.source.workspace || item.source.project) && (
+          {(item.source.project || item.source.workspace) && (
             <div className="mt-1 flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] truncate">
               {item.source.project && <span className="truncate">{item.source.project}</span>}
-              {item.source.project && (item.source.session_id || item.source.workspace) && (
+              {item.source.project && item.source.workspace && (
                 <span className="opacity-45 shrink-0">/</span>
               )}
-              {(item.source.session_id || item.source.workspace) && (
-                <span className="font-mono truncate select-text">
-                  {[item.source.session_id, item.source.workspace].filter(Boolean).join(" / ")}
-                </span>
+              {item.source.workspace && (
+                <span className="font-mono truncate select-text">{item.source.workspace}</span>
               )}
             </div>
           )}

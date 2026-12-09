@@ -26,15 +26,15 @@
         "decorations": false,
         "transparent": false,
         "shadow": true,
-        "visible": true,
+        "visible": false,
         "resizable": true
       },
       {
         "label": "pet",
         "title": "VetroBox Companion",
         "url": "pet.html",
-        "width": 360,
-        "height": 416,
+        "width": 440,
+        "height": 380,
         "decorations": false,
         "transparent": true,
         "shadow": false,

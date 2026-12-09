@@ -397,17 +397,28 @@ fn get_skill_md(state: State<'_, AppState>) -> String {
     skill_sync::render_skill_md(None, &modules).0
 }
 
+fn load_modules_and_custom_dirs(
+    store: &Arc<Mutex<Store>>,
+) -> std::result::Result<(Vec<ModuleRecord>, Vec<String>), String> {
+    let s = store.lock().map_err(err_str)?;
+    let modules = s.list_modules(true).map_err(err_str)?;
+    let custom_dirs = s
+        .get_settings()
+        .map(|cfg| cfg.custom_skill_dirs)
+        .unwrap_or_default();
+    Ok((modules, custom_dirs))
+}
+
 #[tauri::command]
 fn get_ai_integration_status(
     state: State<'_, AppState>,
 ) -> std::result::Result<ai_integration::AiIntegrationStatus, String> {
-    let modules = state
-        .store
-        .lock()
-        .map_err(err_str)?
-        .list_modules(true)
-        .map_err(err_str)?;
-    Ok(ai_integration::get_status(&state.data_dir, &modules))
+    let (modules, custom_dirs) = load_modules_and_custom_dirs(&state.store)?;
+    Ok(ai_integration::get_status(
+        &state.data_dir,
+        &modules,
+        &custom_dirs,
+    ))
 }
 
 #[tauri::command]
@@ -416,14 +427,9 @@ async fn install_ai_integration(
     targets: Vec<String>,
 ) -> std::result::Result<ai_integration::AiInstallResult, String> {
     let data_dir = state.data_dir.clone();
-    let modules = state
-        .store
-        .lock()
-        .map_err(err_str)?
-        .list_modules(true)
-        .map_err(err_str)?;
+    let (modules, custom_dirs) = load_modules_and_custom_dirs(&state.store)?;
     tauri::async_runtime::spawn_blocking(move || {
-        ai_integration::install_integration(&data_dir, &targets, &modules)
+        ai_integration::install_integration(&data_dir, &targets, &modules, &custom_dirs)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -434,26 +440,82 @@ fn uninstall_ai_skill(
     state: State<'_, AppState>,
     target_id: String,
 ) -> std::result::Result<ai_integration::AiIntegrationStatus, String> {
-    let modules = state
-        .store
-        .lock()
-        .map_err(err_str)?
-        .list_modules(true)
-        .map_err(err_str)?;
-    ai_integration::uninstall_client_skill(&state.data_dir, &target_id, &modules)
+    let (modules, custom_dirs) = load_modules_and_custom_dirs(&state.store)?;
+    ai_integration::uninstall_client_skill(&state.data_dir, &target_id, &modules, &custom_dirs)
 }
 
 #[tauri::command]
 fn sync_ai_skills(
     state: State<'_, AppState>,
 ) -> std::result::Result<skill_sync::SkillSyncReport, String> {
-    let modules = state
-        .store
-        .lock()
-        .map_err(err_str)?
-        .list_modules(true)
-        .map_err(err_str)?;
-    Ok(skill_sync::sync_all_installed_clients(&modules, None))
+    let (modules, custom_dirs) = load_modules_and_custom_dirs(&state.store)?;
+    Ok(skill_sync::sync_all_installed_clients_with_custom(
+        &modules,
+        None,
+        &custom_dirs,
+    ))
+}
+
+#[tauri::command]
+fn add_custom_ai_skill_dir(
+    state: State<'_, AppState>,
+    dir_path: String,
+) -> std::result::Result<ai_integration::AiIntegrationStatus, String> {
+    let cleaned = dir_path.trim().to_string();
+    let skill_file = skill_sync::resolve_custom_skill_file(&cleaned)?;
+    let (modules, custom_dirs) = {
+        let mut s = state.store.lock().map_err(err_str)?;
+        let mut cfg = s.get_settings().map_err(err_str)?;
+        if !cfg
+            .custom_skill_dirs
+            .iter()
+            .any(|d| d.eq_ignore_ascii_case(&cleaned))
+        {
+            cfg.custom_skill_dirs.push(cleaned.clone());
+            s.update_settings(cfg.clone()).map_err(err_str)?;
+        }
+        let mods = s.list_modules(true).map_err(err_str)?;
+        (mods, cfg.custom_skill_dirs)
+    };
+    let existing = std::fs::read_to_string(&skill_file).ok();
+    let (rendered, _) = skill_sync::render_skill_md(existing.as_deref(), &modules);
+    skill_sync::atomic_write_file(&skill_file, &rendered)
+        .map_err(|e| format!("写入自定义目录技能失败：{e}"))?;
+    Ok(ai_integration::get_status(
+        &state.data_dir,
+        &modules,
+        &custom_dirs,
+    ))
+}
+
+#[tauri::command]
+fn remove_custom_ai_skill_dir(
+    state: State<'_, AppState>,
+    dir_path: String,
+) -> std::result::Result<ai_integration::AiIntegrationStatus, String> {
+    let cleaned = dir_path.trim();
+    if let Ok(skill_file) = skill_sync::resolve_custom_skill_file(cleaned) {
+        if skill_file.exists() {
+            let _ = std::fs::remove_file(&skill_file);
+        }
+        if let Some(parent) = skill_file.parent() {
+            let _ = std::fs::remove_dir(parent);
+        }
+    }
+    let (modules, custom_dirs) = {
+        let mut s = state.store.lock().map_err(err_str)?;
+        let mut cfg = s.get_settings().map_err(err_str)?;
+        cfg.custom_skill_dirs
+            .retain(|d| !d.eq_ignore_ascii_case(cleaned));
+        s.update_settings(cfg.clone()).map_err(err_str)?;
+        let mods = s.list_modules(true).map_err(err_str)?;
+        (mods, cfg.custom_skill_dirs)
+    };
+    Ok(ai_integration::get_status(
+        &state.data_dir,
+        &modules,
+        &custom_dirs,
+    ))
 }
 
 // ============================================================================
@@ -494,7 +556,10 @@ fn link_module(
         let all = s.list_modules(true).map_err(err_str)?;
         (rec, all)
     };
-    let _ = skill_sync::sync_all_installed_clients(&all_mods, None);
+    if let Ok((mods, custom_dirs)) = load_modules_and_custom_dirs(&state.store) {
+        let _ = skill_sync::sync_all_installed_clients_with_custom(&mods, None, &custom_dirs);
+    }
+    let _ = all_mods;
     emit_db_changed(&app, "manual", Some(format!("已接入子工作台「{}」", rec.manifest.name)), None);
     Ok(rec)
 }
@@ -515,7 +580,10 @@ fn set_module_enabled(
         let all = s.list_modules(true).map_err(err_str)?;
         (rec, all)
     };
-    let _ = skill_sync::sync_all_installed_clients(&all_mods, None);
+    if let Ok((mods, custom_dirs)) = load_modules_and_custom_dirs(&state.store) {
+        let _ = skill_sync::sync_all_installed_clients_with_custom(&mods, None, &custom_dirs);
+    }
+    let _ = all_mods;
     emit_db_changed(&app, "manual", None, None);
     Ok(rec)
 }
@@ -531,7 +599,10 @@ fn remove_module(
         s.remove_module(&module_id).map_err(err_str)?;
         s.list_modules(true).map_err(err_str)?
     };
-    let _ = skill_sync::sync_all_installed_clients(&all_mods, None);
+    if let Ok((mods, custom_dirs)) = load_modules_and_custom_dirs(&state.store) {
+        let _ = skill_sync::sync_all_installed_clients_with_custom(&mods, None, &custom_dirs);
+    }
+    let _ = all_mods;
     emit_db_changed(&app, "manual", Some(format!("已移除模块 {module_id}")), None);
     Ok(())
 }
@@ -596,7 +667,10 @@ fn send_test_signal(
         let all = s.list_modules(true).map_err(err_str)?;
         (r, all)
     };
-    let _ = skill_sync::sync_all_installed_clients(&all_mods, None);
+    if let Ok((mods, custom_dirs)) = load_modules_and_custom_dirs(&state.store) {
+        let _ = skill_sync::sync_all_installed_clients_with_custom(&mods, None, &custom_dirs);
+    }
+    let _ = all_mods;
     emit_db_changed(&app, "mod:demo-feed", Some("已发送一条测试通知".into()), None);
     let _ = app.emit("vetrobox://signal-arrived", &res.signal);
     Ok(res)
@@ -987,11 +1061,11 @@ fn position_pet_window(pet_win: &tauri::WebviewWindow, store: &Arc<Mutex<Store>>
     let (win_w, win_h) = pet_win
         .outer_size()
         .map(|sz| (sz.width as i32, sz.height as i32))
-        .unwrap_or(((360.0 * scale) as i32, (416.0 * scale) as i32));
+        .unwrap_or(((440.0 * scale) as i32, (380.0 * scale) as i32));
 
-    // 1. Restore saved position verbatim whenever the companion sits on ANY connected monitor
+    // 1. Restore saved position verbatim whenever the companion body sits on ANY connected monitor
     if cfg.pet_x >= -8000 && cfg.pet_y >= -8000 && !(cfg.pet_x == -1 && cfg.pet_y == -1) {
-        let anchor_x = cfg.pet_x + win_w / 2;
+        let anchor_x = cfg.pet_x + win_w - (82.0 * scale) as i32;
         let anchor_y = cfg.pet_y + win_h - (80.0 * scale) as i32;
         let on_any_monitor = pet_win
             .available_monitors()
@@ -1013,10 +1087,11 @@ fn position_pet_window(pet_win: &tauri::WebviewWindow, store: &Arc<Mutex<Store>>
     }
 
     // 2. Default position: true bottom-right corner resting cleanly above the Windows taskbar
+    //    Pet sits in the bottom-right of the 440x380 transparent window; bubble rises upper-left (zero right clip!)
     if let Ok(Some(mon)) = pet_win.primary_monitor() {
         let wa = mon.work_area();
-        let x = (wa.position.x + wa.size.width as i32 - win_w + (12.0 * scale) as i32).max(wa.position.x);
-        let y = (wa.position.y + wa.size.height as i32 - win_h + (14.0 * scale) as i32).max(wa.position.y);
+        let x = (wa.position.x + wa.size.width as i32 - win_w - (6.0 * scale) as i32).max(wa.position.x);
+        let y = (wa.position.y + wa.size.height as i32 - win_h - (2.0 * scale) as i32).max(wa.position.y);
         let _ = pet_win.set_position(PhysicalPosition::new(x, y));
     }
 }
@@ -1330,10 +1405,12 @@ pub fn run() {
             // Quietly heal installed AI clients' SKILL.md index on startup if modules drifted
             let heal_store = shared_store.clone();
             std::thread::spawn(move || {
-                if let Ok(s) = heal_store.lock() {
-                    if let Ok(mods) = s.list_modules(true) {
-                        let _ = skill_sync::sync_all_installed_clients(&mods, None);
-                    }
+                if let Ok((mods, custom_dirs)) = load_modules_and_custom_dirs(&heal_store) {
+                    let _ = skill_sync::sync_all_installed_clients_with_custom(
+                        &mods,
+                        None,
+                        &custom_dirs,
+                    );
                 }
             });
 
@@ -1354,8 +1431,21 @@ pub fn run() {
                     let _ = pw.show();
                     let _ = pw.emit("vetrobox://pet-visible", true);
                 }
-            } else if let Some(pw) = app.get_webview_window("pet") {
-                let _ = pw.emit("vetrobox://pet-visible", false);
+            } else {
+                if let Some(pw) = app.get_webview_window("pet") {
+                    let _ = pw.emit("vetrobox://pet-visible", false);
+                }
+                // Safety fallback: frontend reveals `main` right after first wallpaper paint;
+                // ensure window never remains hidden if WebView2 init takes unusually long.
+                let app_fallback = handle.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(900));
+                    if let Some(mw) = app_fallback.get_webview_window("main") {
+                        if !mw.is_visible().unwrap_or(true) {
+                            let _ = mw.show();
+                        }
+                    }
+                });
             }
             Ok(())
         })
@@ -1403,6 +1493,8 @@ pub fn run() {
             install_ai_integration,
             uninstall_ai_skill,
             sync_ai_skills,
+            add_custom_ai_skill_dir,
+            remove_custom_ai_skill_dir,
             list_modules,
             link_module,
             set_module_enabled,

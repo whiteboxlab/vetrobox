@@ -4,6 +4,10 @@ import { DEFAULT_PRISM_PACK } from "./lib/demoSeed";
 import { syncLiquidGlassFilters } from "./lib/liquidGlass";
 import { formatOverdueAgo, getCharacterVoice } from "./lib/petDialogue";
 import { isNightSleepHour, PetSignalRouter } from "./lib/signalRouter";
+import {
+  PetNotificationArbiter,
+  type ArbiterPriority,
+} from "./lib/petArbiter";
 import type {
   BootstrapPayload,
   PetMood,
@@ -14,6 +18,7 @@ import type {
 import { PetMedia } from "./components/PetMedia";
 import {
   PetSpeechBubble,
+  type BubblePlacement,
   type PetBubbleState,
   type PetDigestEntry,
 } from "./components/PetSpeechBubble";
@@ -32,6 +37,13 @@ function nextBubbleId(): string {
 export default function PetApp() {
   const [pack, setPack] = useState<PetPack>(DEFAULT_PRISM_PACK);
   const [bubble, setBubble] = useState<PetBubbleState | null>(null);
+  const [bubblePlacement, setBubblePlacement] = useState<BubblePlacement>(() => {
+    if (typeof window !== "undefined") {
+      const qSide = new URLSearchParams(window.location.search).get("side");
+      if (qSide === "left") return "top-right";
+    }
+    return "top-left";
+  });
   const [baseMood, setBaseMood] = useState<PetMood>(() => (isNightSleepHour() ? "sleep" : "idle"));
   const [overrideMood, setOverrideMood] = useState<PetMood | null>(null);
   const [bouncing, setBouncing] = useState(false);
@@ -62,10 +74,47 @@ export default function PetApp() {
   const pokeIndexRef = useRef(0);
   const dragCleanupRef = useRef<(() => void) | null>(null);
 
-  // Pure 4-gate signal router + burst timer + recent signal cache
+  // Unified 5-tier notification arbiter + 4-gate signal router + burst timer
+  const arbiterRef = useRef(
+    new PetNotificationArbiter<{
+      bubble: Omit<PetBubbleState, "id">;
+      moodOverride?: PetMood | null;
+      bounce?: boolean;
+    }>(),
+  );
   const signalRouterRef = useRef(new PetSignalRouter());
   const burstTimerRef = useRef<number | null>(null);
+  const unhoverFlushTimerRef = useRef<number | null>(null);
   const recentSignalsRef = useRef<Map<string, SignalRecord>>(new Map());
+
+  const isShieldedNow = useCallback(
+    () =>
+      Boolean(bootRef.current?.active_focus) ||
+      isNightSleepHour() ||
+      showcaseActiveRef.current,
+    [],
+  );
+
+  const refreshBubblePlacement = useCallback(async () => {
+    if (!isTauri()) return;
+    try {
+      const { getCurrentWindow, currentMonitor } = await import("@tauri-apps/api/window");
+      const win = getCurrentWindow();
+      const [pos, size, mon] = await Promise.all([
+        win.outerPosition(),
+        win.outerSize(),
+        currentMonitor(),
+      ]);
+      if (!mon) return;
+      const wa = mon.workArea;
+      const centerX = pos.x + size.width * 0.5;
+      const relX = (centerX - wa.position.x) / Math.max(1, wa.size.width);
+      // Pet on left 38% of monitor -> flip bubble to upper-right so it never clips left edge
+      setBubblePlacement(relX < 0.38 ? "top-right" : "top-left");
+    } catch {
+      // keep current placement
+    }
+  }, []);
 
   const lastSampleRef = useRef<{
     x: number;
@@ -87,13 +136,39 @@ export default function PetApp() {
     }
   }, []);
 
-  const dismissBubble = useCallback(() => {
-    clearBubbleTimer();
-    pendingHideMsRef.current = null;
-    setBubble(null);
-    setOverrideMood(null);
-    lastSampleRef.current = null;
-  }, [clearBubbleTimer]);
+  const applyArbiterPayloadRef = useRef<
+    (payload: {
+      bubble: Omit<PetBubbleState, "id">;
+      moodOverride?: PetMood | null;
+      bounce?: boolean;
+    }) => void
+  >(() => {});
+
+  const dismissBubble = useCallback(
+    (manual = false) => {
+      clearBubbleTimer();
+      pendingHideMsRef.current = null;
+      const cur = bubbleStateRef.current;
+      if (manual && cur) {
+        const key = cur.dedupKey || cur.signalId || cur.itemId;
+        arbiterRef.current.recordManualDismiss(key);
+      }
+      setBubble(null);
+      setOverrideMood(null);
+      lastSampleRef.current = null;
+
+      // Promote next queued high-priority item (e.g. concurrent P2 scheduled reminder) after brief breath
+      const next = arbiterRef.current.completeActive({ shielded: isShieldedNow() });
+      if (next) {
+        window.setTimeout(() => {
+          if (!bubbleStateRef.current) {
+            applyArbiterPayloadRef.current(next.payload);
+          }
+        }, 260);
+      }
+    },
+    [clearBubbleTimer, isShieldedNow],
+  );
 
   const armAutoDismiss = useCallback(
     (ms?: number) => {
@@ -104,12 +179,10 @@ export default function PetApp() {
       bubbleTimer.current = window.setTimeout(() => {
         bubbleTimer.current = null;
         pendingHideMsRef.current = null;
-        setBubble(null);
-        setOverrideMood(null);
-        lastSampleRef.current = null;
+        dismissBubble(false);
       }, ms);
     },
-    [clearBubbleTimer],
+    [clearBubbleTimer, dismissBubble],
   );
 
   const presentBubble = useCallback(
@@ -125,17 +198,84 @@ export default function PetApp() {
     [armAutoDismiss],
   );
 
+  const submitArbiterBubble = useCallback(
+    (
+      priority: ArbiterPriority,
+      next: Omit<PetBubbleState, "id">,
+      opts?: {
+        moodOverride?: PetMood | null;
+        dedupKey?: string;
+        passiveCollapse?: boolean;
+        bounce?: boolean;
+      },
+    ): boolean => {
+      const id = nextBubbleId();
+      const decision = arbiterRef.current.submit(
+        {
+          id,
+          dedupKey: opts?.dedupKey || next.dedupKey || next.signalId || next.itemId,
+          priority,
+          passiveCollapse: opts?.passiveCollapse,
+          payload: { bubble: next, moodOverride: opts?.moodOverride, bounce: opts?.bounce },
+        },
+        { shielded: isShieldedNow() },
+      );
+      if (decision.action !== "show") return false;
+      if (opts?.bounce) {
+        setBouncing(true);
+        if (bounceTimer.current) window.clearTimeout(bounceTimer.current);
+        bounceTimer.current = window.setTimeout(() => {
+          bounceTimer.current = null;
+          setBouncing(false);
+        }, 430);
+      }
+      presentBubble(decision.candidate.payload.bubble, decision.candidate.payload.moodOverride);
+      return true;
+    },
+    [isShieldedNow, presentBubble],
+  );
+
+  applyArbiterPayloadRef.current = (payload) => {
+    if (payload.bounce) {
+      setBouncing(true);
+      if (bounceTimer.current) window.clearTimeout(bounceTimer.current);
+      bounceTimer.current = window.setTimeout(() => {
+        bounceTimer.current = null;
+        setBouncing(false);
+      }, 430);
+    }
+    presentBubble(payload.bubble, payload.moodOverride);
+  };
+
   const handleBubbleHover = useCallback(
     (hovered: boolean) => {
       bubbleHoveredRef.current = hovered;
+      arbiterRef.current.setHovered(hovered);
+      if (unhoverFlushTimerRef.current !== null) {
+        window.clearTimeout(unhoverFlushTimerRef.current);
+        unhoverFlushTimerRef.current = null;
+      }
       if (hovered) {
         clearBubbleTimer();
-      } else if (pendingHideMsRef.current) {
-        // Give user a smooth 2.4s grace window after moving mouse away
-        armAutoDismiss(Math.min(pendingHideMsRef.current, 2400));
+      } else {
+        // If a higher-priority P1/P2 queued while hovering, promote smoothly after 300ms
+        unhoverFlushTimerRef.current = window.setTimeout(() => {
+          unhoverFlushTimerRef.current = null;
+          if (bubbleHoveredRef.current) return;
+          const promoted = arbiterRef.current.flushHigherAfterUnhover({
+            shielded: isShieldedNow(),
+          });
+          if (promoted) {
+            applyArbiterPayloadRef.current(promoted.payload);
+            return;
+          }
+          if (pendingHideMsRef.current) {
+            armAutoDismiss(Math.min(pendingHideMsRef.current, 2400));
+          }
+        }, 300);
       }
     },
-    [clearBubbleTimer, armAutoDismiss],
+    [clearBubbleTimer, armAutoDismiss, isShieldedNow],
   );
 
   const triggerBounce = useCallback(() => {
@@ -268,8 +408,8 @@ export default function PetApp() {
         const modLabel = sig.module_label || mod?.manifest.name || sig.module_id;
         const voice = getCharacterVoice(packRef.current.id);
         const primaryAct = sig.actions[0];
-        triggerBounce();
-        presentBubble(
+        submitArbiterBubble(
+          1,
           {
             kind: "alert",
             title: sig.title,
@@ -287,7 +427,7 @@ export default function PetApp() {
             secondaryLabel: "静音 30m",
             autoHideMs: undefined, // sticky until user acts, mutes, or closes
           },
-          "remind",
+          { moodOverride: "remind", dedupKey: decision.dedupKey, bounce: true },
         );
         return;
       }
@@ -501,42 +641,32 @@ export default function PetApp() {
           void syncPack(false);
           const msg = ev.payload?.message?.trim();
           if (msg) {
-            const isShielded =
-              Boolean(bootRef.current?.active_focus) ||
-              isNightSleepHour() ||
-              showcaseActiveRef.current;
-            if (isShielded || bubbleStateRef.current?.kind === "alert") return;
-            // Skipping an item triggers a quick tsundere pout!
             if (msg.includes("跳过")) {
               const titleMatch = msg.match(/「(.+?)」/);
               const voice = getCharacterVoice(packRef.current.id);
-              presentBubble(
+              submitArbiterBubble(
+                4,
                 {
                   kind: "pout",
                   message: titleMatch ? voice.skipped(titleMatch[1]) : msg,
                   autoHideMs: 6500,
                 },
-                "pout",
+                { moodOverride: "pout" },
               );
             } else if (ev.payload?.actor !== "manual") {
-              presentBubble({ kind: "chat", message: msg, autoHideMs: 5200 });
+              submitArbiterBubble(4, { kind: "chat", message: msg, autoHideMs: 5200 });
             }
           }
         }),
       );
       unsubs.push(
         await listen<{ message: string }>("vetrobox://pet-bubble", (ev) => {
-          const isShielded =
-            Boolean(bootRef.current?.active_focus) ||
-            isNightSleepHour() ||
-            showcaseActiveRef.current;
-          if (
-            petVisibleRef.current &&
-            !isShielded &&
-            bubbleStateRef.current?.kind !== "alert" &&
-            ev.payload?.message
-          ) {
-            presentBubble({ kind: "chat", message: ev.payload.message, autoHideMs: 5600 });
+          if (petVisibleRef.current && ev.payload?.message) {
+            submitArbiterBubble(4, {
+              kind: "chat",
+              message: ev.payload.message,
+              autoHideMs: 5600,
+            });
           }
         }),
       );
@@ -546,13 +676,12 @@ export default function PetApp() {
             dirtyRef.current = true;
             return;
           }
-          if (bubbleStateRef.current?.kind === "alert") return;
           const payload = ev.payload;
           const voice = getCharacterVoice(packRef.current.id);
-          triggerBounce();
           if (payload.is_overdue) {
             const ago = formatOverdueAgo(payload.due_or_start);
-            presentBubble(
+            submitArbiterBubble(
+              2,
               {
                 kind: "pout",
                 title: payload.title,
@@ -562,10 +691,11 @@ export default function PetApp() {
                 overdueLabel: ago,
                 autoHideMs: 15000,
               },
-              "pout",
+              { moodOverride: "pout", dedupKey: `item:${payload.item_id}`, bounce: true },
             );
           } else {
-            presentBubble(
+            submitArbiterBubble(
+              2,
               {
                 kind: "remind",
                 title: payload.title,
@@ -575,7 +705,7 @@ export default function PetApp() {
                 agent: payload.agent,
                 autoHideMs: 14000,
               },
-              "remind",
+              { moodOverride: "remind", dedupKey: `item:${payload.item_id}`, bounce: true },
             );
           }
         }),
@@ -586,14 +716,16 @@ export default function PetApp() {
           petVisibleRef.current = visible;
           setPetVisible(visible);
           if (!visible) {
-            dismissBubble();
+            dismissBubble(false);
             return;
           }
           setDocHidden(false);
           lastSampleRef.current = null;
+          arbiterRef.current.markCollapsedToPet();
+          void refreshBubblePlacement();
           triggerBounce();
-          // Refresh & surface overdue tsundere pout gently when collapsing to desktop pet
-          void syncPack(true);
+          // Quietly sync mood & pack without nagging the user right after they collapsed the main window
+          void syncPack(false);
         }),
       );
     });
@@ -605,6 +737,7 @@ export default function PetApp() {
       clearBubbleTimer();
       if (bounceTimer.current) window.clearTimeout(bounceTimer.current);
       if (burstTimerRef.current !== null) window.clearTimeout(burstTimerRef.current);
+      if (unhoverFlushTimerRef.current !== null) window.clearTimeout(unhoverFlushTimerRef.current);
       dragCleanupRef.current?.();
       unsubs.forEach((f) => f());
     };
@@ -615,6 +748,8 @@ export default function PetApp() {
     triggerBounce,
     clearBubbleTimer,
     routeIncomingSignal,
+    submitArbiterBubble,
+    refreshBubblePlacement,
   ]);
 
   const setPass = useCallback((ignore: boolean) => {
@@ -995,6 +1130,7 @@ export default function PetApp() {
             .then(async ({ getCurrentWindow }) => {
               await getCurrentWindow().startDragging();
               await api.savePetPosition();
+              await refreshBubblePlacement();
             })
             .catch(() => {})
             .finally(() => {
@@ -1018,15 +1154,27 @@ export default function PetApp() {
     window.addEventListener("blur", cleanup);
   };
 
+  const isLeftEdge = bubblePlacement === "top-right";
+
   return (
-    <div className="w-full h-full flex flex-col items-center justify-end pb-2 px-3 relative overflow-hidden">
-      {/* Liquid-Glass Speech Bubble anchored right above the companion's head */}
+    <div
+      className={`w-full h-full flex flex-col justify-end pb-1.5 px-2 relative overflow-hidden ${
+        isLeftEdge ? "items-start" : "items-end"
+      }`}
+    >
+      {/* Liquid-Glass Speech Bubble: emerges naturally upper-left of bottom-right pet (auto-mirrors on left screen edge) */}
       {bubble && (
-        <div ref={bubbleRef} className="z-20 flex justify-center w-full">
+        <div
+          ref={bubbleRef}
+          className={`z-20 flex w-full ${
+            isLeftEdge ? "justify-end pl-12 pr-1" : "justify-start pl-1 pr-14"
+          }`}
+        >
           <PetSpeechBubble
             bubble={bubble}
             pack={pack}
-            onClose={dismissBubble}
+            placement={bubblePlacement}
+            onClose={() => dismissBubble(true)}
             onClickBody={() => void handleExpand(bubble.itemId)}
             onComplete={(id) => void handleBubbleComplete(id)}
             onSnooze={(id, mins) => void handleBubbleSnooze(id, mins)}
@@ -1039,7 +1187,7 @@ export default function PetApp() {
         </div>
       )}
 
-      {/* Interactive Chibi Character Body: left-click expands, drag moves, right-click pokes directly! */}
+      {/* Interactive Chibi Character Body anchored cleanly in bottom-right (or bottom-left when mirrored) */}
       <div
         ref={mediaBoxRef}
         onMouseDown={handlePointerDown}

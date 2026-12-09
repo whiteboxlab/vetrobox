@@ -751,6 +751,7 @@ export const PetStudioView = memo(function PetStudioView({
                 bubble={previewBubble}
                 pack={activePack}
                 compact
+                placement="top-center"
                 onComplete={() => {
                   triggerBounce();
                   onNotify("预览演示：真实提醒下点「已完成」可直接完结任务");

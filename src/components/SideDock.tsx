@@ -308,13 +308,18 @@ export function SideDock({
           </Tooltip>
         )}
 
-        {/* Solid hairline plug-in button (distinct Blocks icon so it never looks like a duplicate '+') */}
-        <Tooltip label="接入与管理子工作台" side="right">
+        {/* Full-stage Extensions Hub button (Sub-workbenches + 2026 AI Assistants) */}
+        <Tooltip label="扩展与 AI 助手" side="right">
           <button
             type="button"
-            aria-label="接入与管理子工作台"
+            aria-label="扩展与 AI 助手"
+            aria-current={!activeModuleId && activeTab === "extensions" ? "page" : undefined}
             onClick={onOpenModuleDrawer}
-            className="w-9 h-9 rounded-xl border border-[var(--hairline-strong)] bg-[var(--glass-surface-soft)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] inline-flex items-center justify-center transition-colors cursor-pointer shrink-0"
+            className={`w-9 h-9 rounded-xl border inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
+              !activeModuleId && activeTab === "extensions"
+                ? "bg-[var(--glass-active-pill)] border-[var(--hairline-strong)] text-[var(--text-primary)] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]"
+                : "border-[var(--hairline-strong)] bg-[var(--glass-surface-soft)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)]"
+            }`}
           >
             <Blocks className="w-[16px] h-[16px]" />
           </button>

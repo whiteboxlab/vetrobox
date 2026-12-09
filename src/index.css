@@ -72,7 +72,7 @@
   --accent-glow: rgba(255, 255, 255, 0.16);
   --selection-bg: rgba(125, 168, 224, 0.30);
 
-  --now-line: #ff6b57;
+  --now-line: #f4f5f7;
   --ok: #5eead4;
   --ok-soft: rgba(94, 234, 212, 0.13);
   --warn: #f5b951;
@@ -179,7 +179,7 @@
   --accent-glow: rgba(20, 22, 26, 0.12);
   --selection-bg: rgba(56, 114, 206, 0.22);
 
-  --now-line: #d93829;
+  --now-line: #181a1f;
   --ok: #0d9488;
   --ok-soft: rgba(13, 148, 136, 0.11);
   --warn: #9a5406;

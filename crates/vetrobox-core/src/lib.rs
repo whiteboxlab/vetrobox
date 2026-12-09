@@ -697,7 +697,7 @@ mod adversarial_tests {
 
         let report = skill_sync::sync_all_installed_clients(&mods, Some(&tmp));
         assert_eq!(report.synced_clients, vec!["claude".to_string()]);
-        assert!(report.skipped_clients.contains(&"cursor".to_string()));
+        assert!(report.skipped_clients.contains(&"grok-build".to_string()));
         assert!(
             !tmp.join(".cursor").join("skills").join("vetrobox").join("SKILL.md").exists(),
             "must never create SKILL.md in uninstalled client"
@@ -1424,7 +1424,7 @@ mod adversarial_tests {
         std::fs::create_dir_all(tmp.join(".codex")).unwrap();
         let report = skill_sync::sync_all_installed_clients(&[], Some(&tmp));
         assert!(report.synced_clients.is_empty());
-        assert_eq!(report.skipped_clients.len(), 4);
+        assert_eq!(report.skipped_clients.len(), skill_sync::CLIENT_SPECS.len());
         assert!(!tmp.join(".agents").join("skills").exists());
         let _ = std::fs::remove_dir_all(&tmp);
     }

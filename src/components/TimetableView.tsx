@@ -189,9 +189,7 @@ export const TimetableView = memo(function TimetableView({
   onSelectItem,
   onCompleteItem,
   onDeferTomorrow,
-  onUpdatePlaybook,
   onToggleDaily,
-  onSettleYesterdayDaily,
   onQuickAddToday,
   onScheduleDrop,
   onCreateAtSlot,
@@ -363,14 +361,6 @@ export const TimetableView = memo(function TimetableView({
     setAnchorDate(next);
   };
 
-  const handleToggleStep = (it: Item, stepId: string) => {
-    if (!it.playbook) return;
-    const nextSteps = it.playbook.steps.map((s) =>
-      s.id === stepId ? { ...s, done: !s.done } : s,
-    );
-    onUpdatePlaybook(it.id, { ...it.playbook, steps: nextSteps });
-  };
-
   const nextDropTimestamp = (day: Date, now: Date): number => {
     if (sameDay(day, now)) {
       const mins = now.getHours() * 60 + now.getMinutes();
@@ -517,36 +507,31 @@ export const TimetableView = memo(function TimetableView({
             nowInsertIndex = firstAfterNow >= 0 ? firstAfterNow : active.length;
           }
 
-          type TimelineEntry =
-            | { kind: "overdue"; key: string; item: Item }
-            | { kind: "signal"; key: string; signal: SignalRecord }
+          type ClockEntry =
             | { kind: "now"; key: string }
-            | { kind: "scheduled"; key: string; item: Item }
-            | { kind: "flexible"; key: string; item: Item }
-            | { kind: "done"; key: string };
+            | { kind: "scheduled"; key: string; item: Item };
 
-          const timelineEntries: TimelineEntry[] = [];
-          for (const it of overdueItems) {
-            timelineEntries.push({ kind: "overdue", key: `ov-${it.id}`, item: it });
-          }
-          for (const sig of actionableSignals) {
-            timelineEntries.push({ kind: "signal", key: `sig-${sig.id}`, signal: sig });
-          }
+          const clockEntries: ClockEntry[] = [];
           active.forEach((it, idx) => {
             if (isToday && idx === nowInsertIndex) {
-              timelineEntries.push({ kind: "now", key: "now-marker" });
+              clockEntries.push({ kind: "now", key: "now-marker" });
             }
-            timelineEntries.push({ kind: "scheduled", key: `sch-${it.id}`, item: it });
+            clockEntries.push({ kind: "scheduled", key: `sch-${it.id}`, item: it });
           });
           if (isToday && active.length > 0 && nowInsertIndex === active.length) {
-            timelineEntries.push({ kind: "now", key: "now-marker" });
+            clockEntries.push({ kind: "now", key: "now-marker" });
           }
-          for (const it of todayFlexibleItems) {
-            timelineEntries.push({ kind: "flexible", key: `flex-${it.id}`, item: it });
-          }
-          if (todayDoneList.length > 0) {
-            timelineEntries.push({ kind: "done", key: "done-summary" });
-          }
+
+          const hasTopAttention = overdueItems.length > 0 || actionableSignals.length > 0;
+          const hasClockTimeline = clockEntries.length > 0;
+          const hasFlexible = todayFlexibleItems.length > 0;
+          const heroOverdueBadge =
+            !activeFocus &&
+            currentCandidate?.kind === "item" &&
+            currentCandidate.urgent &&
+            currentCandidate.item.due_at
+              ? formatDueRelative(currentCandidate.item.due_at).text
+              : null;
 
           return (
             <div className="relative z-10 flex-1 min-h-0 flex flex-col gap-3">
@@ -578,14 +563,14 @@ export const TimetableView = memo(function TimetableView({
                       <span className="text-[12px] font-semibold text-[var(--text-secondary)]">
                         现在做
                       </span>
-                      {!activeFocus && currentCandidate && (
-                        <span className="text-[11.5px] text-[var(--text-muted)] truncate">
-                          · {currentCandidate.reason}
+                      {heroOverdueBadge && (
+                        <span className="text-[11.5px] font-semibold text-[var(--danger)] tabular whitespace-nowrap">
+                          {heroOverdueBadge}
                         </span>
                       )}
                       {activeFocus && (
                         <span className="text-[11.5px] text-[var(--text-muted)]">
-                          · {focusPaused ? "已暂停" : "专注计时中"}
+                          {focusPaused ? "已暂停" : "计时中"}
                         </span>
                       )}
                     </div>
@@ -700,33 +685,20 @@ export const TimetableView = memo(function TimetableView({
 
                       {currentCandidate.item.playbook &&
                         currentCandidate.item.playbook.steps.length > 0 && (
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            {currentCandidate.item.playbook.steps
-                              .slice(0, hasPlugins ? 2 : 3)
-                              .map((st) => (
-                                <button
-                                  key={st.id}
-                                  type="button"
-                                  onClick={() => handleToggleStep(currentCandidate.item, st.id)}
-                                  className={`h-6.5 px-2.5 rounded-lg text-[11.5px] border inline-flex items-center gap-1.5 max-w-[220px] cursor-pointer transition-colors ${
-                                    st.done
-                                      ? "bg-[var(--glass-surface-soft)] border-[var(--hairline)] text-[var(--text-muted)] line-through"
-                                      : "bg-[var(--glass-sub-bg)] border-[var(--hairline-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                                  }`}
-                                >
-                                  <span
-                                    className={`w-3.5 h-3.5 rounded-full border flex items-center justify-center shrink-0 ${
-                                      st.done
-                                        ? "bg-[var(--accent)] border-[var(--accent)] text-[var(--text-on-accent)]"
-                                        : "border-[var(--text-muted)]"
-                                    }`}
-                                  >
-                                    {st.done && <Check className="w-2.5 h-2.5 stroke-[3]" />}
-                                  </span>
-                                  <span className="truncate">{st.text}</span>
-                                </button>
-                              ))}
-                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onSelectItem(currentCandidate.item.id)}
+                            className="self-start text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] inline-flex items-center gap-1.5 cursor-pointer tabular transition-colors"
+                          >
+                            <span>
+                              {
+                                currentCandidate.item.playbook.steps.filter((s) => s.done).length
+                              }
+                              /{currentCandidate.item.playbook.steps.length} 步
+                            </span>
+                            <span className="opacity-45">·</span>
+                            <span>查看详情</span>
+                          </button>
                         )}
                     </div>
                   ) : currentCandidate?.kind === "daily" ? (
@@ -849,8 +821,15 @@ export const TimetableView = memo(function TimetableView({
                           检测到本机{" "}
                           {detectedAiClients
                             .slice(0, 2)
-                            .map((c) => c.name.split(" /")[0])
+                            .map((c) =>
+                              c.id === "antigravity"
+                                ? "Antigravity"
+                                : c.name.split(" (")[0].split(" /")[0],
+                            )
                             .join("、")}
+                          {detectedAiClients.length > 2
+                            ? ` 等 ${detectedAiClients.length} 个 AI`
+                            : ""}
                         </span>
                         <button
                           type="button"
@@ -986,236 +965,147 @@ export const TimetableView = memo(function TimetableView({
                         {todayOpenActionCount} 项
                       </span>
                     </div>
-                    {hiddenBacklogCount > 0 && (
-                      <button
-                        type="button"
-                        onClick={onOpenPlanBacklog}
-                        className="text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                      >
-                        全部待办 ({todayFeed.allUnscheduledInboxCount})
-                        <ArrowRight className="w-3 h-3" />
-                      </button>
-                    )}
+                    <div className="flex items-center gap-2.5">
+                      {todayDoneList.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setDoneExpanded((v) => !v)}
+                          className="inline-flex items-center gap-1 text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer whitespace-nowrap"
+                        >
+                          <Check className="w-3 h-3 text-[var(--ok)] stroke-[2.5]" />
+                          <span className="tabular">已完成 {todayDoneList.length}</span>
+                          <ChevronDown
+                            className={`w-3 h-3 transition-transform ${
+                              doneExpanded ? "rotate-180" : ""
+                            }`}
+                          />
+                        </button>
+                      )}
+                      {hiddenBacklogCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={onOpenPlanBacklog}
+                          className="text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                        >
+                          全部待办 ({todayFeed.allUnscheduledInboxCount})
+                          <ArrowRight className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
                   </div>
 
-                  {/* Unified continuous vertical timeline: EVERY row shares [64px time/status | 18px centered rail+node | 1fr aligned card], ZERO left vertical bars */}
-                  <div className="flex-1 min-h-[200px] overflow-y-auto glass-scroll pr-0.5 flex flex-col">
-                    {timelineEntries.length === 0 ? (
+                  {/* Cleanly layered Today list:
+                      Zone A: Overdue & Sub-Workbench attention cards (only when present, NOT mixed onto the clock axis)
+                      Zone B: Pure Clock Timeline [60px time | 18px centered rail | 1fr card] strictly for real clock times + calm Now marker
+                      Zone C: Flexible today items (undated) in clean cards with quiet right-hand due meta */}
+                  <div className="flex-1 min-h-[200px] overflow-y-auto glass-scroll pr-0.5 flex flex-col gap-2.5">
+                    {!hasTopAttention && !hasClockTimeline && !hasFlexible ? (
                       <div className="flex-1 flex flex-col items-center justify-center text-center py-8 gap-1.5">
                         <div className="text-[13.5px] font-semibold text-[var(--text-primary)]">
-                          今天还没有安排事项
+                          {todayDoneList.length > 0
+                            ? "今天的安排已全部完成"
+                            : "今天还没有安排事项"}
                         </div>
                         <div className="text-[12px] text-[var(--text-muted)]">
                           在下方直接输入回车，或点右上角「新建」安排时间
                         </div>
                       </div>
                     ) : (
-                      <div className="flex flex-col">
-                        {todayOpenActionCount === 0 && todayDoneList.length > 0 && (
-                          <div className="mb-3 rounded-2xl px-4 py-4 text-center bg-[var(--glass-surface-soft)] border border-[var(--hairline)]">
-                            <div className="text-[13.5px] font-semibold text-[var(--text-primary)]">
-                              今天的安排已全部完成
-                            </div>
-                            <div className="mt-1 text-[12px] text-[var(--text-muted)]">
-                              在下方直接输入回车，或点右上角「新建」继续安排
-                            </div>
-                          </div>
-                        )}
-
-                        {timelineEntries.map((entry, rowIdx) => {
-                          const isFirst = rowIdx === 0;
-                          const isLast = rowIdx === timelineEntries.length - 1;
-                          const topRailClass = isFirst
-                            ? "bg-transparent"
-                            : "bg-[var(--hairline-strong)]";
-                          const bottomRailClass = isLast
-                            ? "bg-transparent"
-                            : "bg-[var(--hairline-strong)]";
-
-                          if (entry.kind === "now") {
-                            return (
-                              <div
-                                key={entry.key}
-                                className="shrink-0 grid grid-cols-[64px_18px_1fr] gap-x-1.5 items-stretch select-none"
-                              >
-                                <div className="text-right pr-0.5 pt-[3px]">
-                                  <span className="tabular font-mono text-[11px] font-semibold text-[var(--now-line)] leading-tight">
-                                    {formatHM(nowMs)}
-                                  </span>
-                                </div>
-                                <div className="flex flex-col items-center">
-                                  <span
-                                    aria-hidden="true"
-                                    className={`w-px h-[4px] shrink-0 ${topRailClass}`}
-                                  />
-                                  <span
-                                    aria-hidden="true"
-                                    className="my-[3px] w-2 h-2 rounded-full shrink-0"
-                                    style={{
-                                      background: "var(--now-line)",
-                                      boxShadow:
-                                        "0 0 0 3px color-mix(in srgb, var(--now-line) 18%, transparent)",
-                                    }}
-                                  />
-                                  <span
-                                    aria-hidden="true"
-                                    className={`w-px flex-1 min-h-[4px] ${bottomRailClass}`}
-                                  />
-                                </div>
+                      <>
+                        {/* ZONE A: Overdue + External Actionable Signals */}
+                        {hasTopAttention && (
+                          <div className="flex flex-col gap-1.5 shrink-0">
+                            {overdueItems.map((it) => {
+                              const due = it.due_at ? formatDueRelative(it.due_at) : null;
+                              const isSel = selectedId === it.id;
+                              const isHeroNow = it.id === heroItemId;
+                              const ag = getAgentStyle(it.source.agent);
+                              const showAg = isAiAgent(it.source.agent);
+                              return (
                                 <div
-                                  className={`flex items-center gap-2 pt-[2px] ${
-                                    isLast ? "" : "pb-1.5"
+                                  key={`ov-${it.id}`}
+                                  onClick={() => onSelectItem(it.id)}
+                                  className={`rounded-2xl px-3.5 py-[8px] border transition-colors cursor-pointer flex items-center justify-between gap-2.5 flex-wrap min-w-0 ${
+                                    isSel
+                                      ? "bg-[var(--glass-active-pill)] border-[var(--text-primary)]"
+                                      : "lg-sub hover:bg-[var(--glass-surface-hover)]"
                                   }`}
                                 >
-                                  <span className="text-[11px] font-semibold text-[var(--now-line)] shrink-0">
-                                    现在
-                                  </span>
-                                  <span
-                                    className="flex-1 h-px"
-                                    style={{
-                                      background:
-                                        "linear-gradient(90deg, var(--now-line) 0%, transparent 100%)",
-                                      opacity: 0.42,
-                                    }}
-                                  />
-                                </div>
-                              </div>
-                            );
-                          }
-
-                          if (entry.kind === "overdue") {
-                            const it = entry.item;
-                            const due = it.due_at ? formatDueRelative(it.due_at) : null;
-                            const isSel = selectedId === it.id;
-                            const isHeroNow = it.id === heroItemId;
-                            const ag = getAgentStyle(it.source.agent);
-                            const showAg = isAiAgent(it.source.agent);
-                            return (
-                              <div
-                                key={entry.key}
-                                className="shrink-0 grid grid-cols-[64px_18px_1fr] gap-x-1.5 items-stretch"
-                              >
-                                <div className="text-right select-none pr-0.5 pt-[8px] min-w-0">
-                                  <div className="text-[11.5px] font-semibold text-[var(--danger)] leading-tight tabular whitespace-nowrap">
-                                    {due ? due.text : "已逾期"}
-                                  </div>
-                                </div>
-                                <div className="flex flex-col items-center">
-                                  <span
-                                    aria-hidden="true"
-                                    className={`w-px h-[9px] shrink-0 ${topRailClass}`}
-                                  />
-                                  <span
-                                    aria-hidden="true"
-                                    className="my-[3px] w-2 h-2 rounded-full shrink-0 bg-[var(--danger)]"
-                                  />
-                                  <span
-                                    aria-hidden="true"
-                                    className={`w-px flex-1 min-h-[6px] ${bottomRailClass}`}
-                                  />
-                                </div>
-                                <div className={`min-w-0 ${isLast ? "" : "pb-1.5"}`}>
-                                  <div
-                                    onClick={() => onSelectItem(it.id)}
-                                    className={`rounded-2xl px-3.5 py-[7px] border transition-colors cursor-pointer flex items-center justify-between gap-2.5 flex-wrap min-w-0 ${
-                                      isSel
-                                        ? "bg-[var(--glass-active-pill)] border-[var(--text-primary)]"
-                                        : "lg-sub hover:bg-[var(--glass-surface-hover)]"
-                                    }`}
-                                  >
+                                  <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                                    <span
+                                      aria-hidden="true"
+                                      className="mt-[6px] w-2 h-2 rounded-full bg-[var(--danger)] shrink-0"
+                                    />
                                     <div className="min-w-0 flex-1">
                                       <div className="text-[13px] font-semibold leading-[1.38] text-[var(--text-primary)] truncate">
                                         {it.title}
                                       </div>
-                                      {showAg && (
-                                        <div className="mt-0.5 text-[11px] font-mono text-[var(--text-muted)]">
-                                          {ag.short}
-                                        </div>
-                                      )}
-                                    </div>
-                                    <div className="flex items-center gap-1.5 shrink-0">
-                                      {isHeroNow ? (
-                                        <span className="h-7 px-2.5 rounded-xl text-[11.5px] font-medium bg-[var(--glass-surface-soft)] border border-[var(--hairline)] text-[var(--text-secondary)] inline-flex items-center whitespace-nowrap">
-                                          当前焦点
+                                      <div className="mt-0.5 flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
+                                        <span className="font-semibold text-[var(--danger)] tabular">
+                                          {due ? due.text : "已逾期"}
                                         </span>
-                                      ) : (
-                                        <button
-                                          type="button"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            onCompleteItem(it.id);
-                                          }}
-                                          className="h-7 px-2.5 rounded-xl text-[11.5px] font-semibold bg-[var(--accent)] text-[var(--text-on-accent)] hover:opacity-90 cursor-pointer whitespace-nowrap"
-                                        >
-                                          已完成
-                                        </button>
-                                      )}
+                                        {showAg && <span className="font-mono">{ag.short}</span>}
+                                      </div>
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    {isHeroNow ? (
+                                      <span className="h-7 px-2.5 rounded-xl text-[11.5px] font-medium bg-[var(--glass-surface-soft)] border border-[var(--hairline)] text-[var(--text-secondary)] inline-flex items-center whitespace-nowrap">
+                                        当前焦点
+                                      </span>
+                                    ) : (
                                       <button
                                         type="button"
                                         onClick={(e) => {
                                           e.stopPropagation();
-                                          onDeferTomorrow(it.id);
+                                          onCompleteItem(it.id);
                                         }}
-                                        className="h-7 px-2.5 rounded-xl text-[11.5px] font-medium bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer whitespace-nowrap"
+                                        className="h-7 px-2.5 rounded-xl text-[11.5px] font-semibold bg-[var(--accent)] text-[var(--text-on-accent)] hover:opacity-90 cursor-pointer whitespace-nowrap"
                                       >
-                                        顺延明天
+                                        已完成
                                       </button>
-                                    </div>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onDeferTomorrow(it.id);
+                                      }}
+                                      className="h-7 px-2.5 rounded-xl text-[11.5px] font-medium bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer whitespace-nowrap"
+                                    >
+                                      顺延明天
+                                    </button>
                                   </div>
                                 </div>
-                              </div>
-                            );
-                          }
+                              );
+                            })}
 
-                          if (entry.kind === "signal") {
-                            const sig = entry.signal;
-                            const isCrit = sig.severity === "critical";
-                            const dotColor = isCrit
-                              ? "var(--danger)"
-                              : sig.severity === "warn"
-                                ? "var(--warn)"
-                                : "var(--ok)";
-                            const hasDismiss = sig.actions.some((a) => a.type === "dismiss");
-                            const leftTag = sig.metric?.value || (isCrit ? "紧急" : "提醒");
-                            return (
-                              <div
-                                key={entry.key}
-                                className="shrink-0 grid grid-cols-[64px_18px_1fr] gap-x-1.5 items-stretch"
-                              >
-                                <div className="text-right select-none pr-0.5 pt-[8px] min-w-0">
-                                  <div
-                                    className="text-[11.5px] font-mono font-semibold leading-tight truncate tabular"
-                                    style={{
-                                      color: isCrit ? "var(--danger)" : "var(--text-secondary)",
-                                    }}
-                                  >
-                                    {leftTag}
-                                  </div>
-                                  <div className="mt-0.5 text-[11px] text-[var(--text-muted)] truncate">
-                                    {sig.module_label || sig.module_id}
-                                  </div>
-                                </div>
-                                <div className="flex flex-col items-center">
-                                  <span
-                                    aria-hidden="true"
-                                    className={`w-px h-[9px] shrink-0 ${topRailClass}`}
-                                  />
-                                  <span
-                                    aria-hidden="true"
-                                    className="my-[3px] w-2 h-2 rounded-full shrink-0"
-                                    style={{ background: dotColor }}
-                                  />
-                                  <span
-                                    aria-hidden="true"
-                                    className={`w-px flex-1 min-h-[6px] ${bottomRailClass}`}
-                                  />
-                                </div>
-                                <div className={`min-w-0 ${isLast ? "" : "pb-1.5"}`}>
-                                  <div className="lg-sub rounded-2xl px-3.5 py-[7px] flex items-center justify-between gap-2.5 flex-wrap min-w-0">
+                            {actionableSignals.map((sig) => {
+                              const isCrit = sig.severity === "critical";
+                              const dotColor = isCrit
+                                ? "var(--danger)"
+                                : sig.severity === "warn"
+                                  ? "var(--warn)"
+                                  : "var(--ok)";
+                              const hasDismiss = sig.actions.some((a) => a.type === "dismiss");
+                              return (
+                                <div
+                                  key={`sig-${sig.id}`}
+                                  className="lg-sub rounded-2xl px-3.5 py-[8px] flex items-center justify-between gap-2.5 flex-wrap min-w-0"
+                                >
+                                  <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                                    <span
+                                      aria-hidden="true"
+                                      className="mt-[6px] w-2 h-2 rounded-full shrink-0"
+                                      style={{ background: dotColor }}
+                                    />
                                     <div className="min-w-0 flex-1">
                                       <div className="flex items-center gap-1.5 min-w-0">
                                         <span className="text-[13px] font-semibold leading-[1.38] text-[var(--text-primary)] truncate">
                                           {sig.title}
+                                        </span>
+                                        <span className="text-[11px] text-[var(--text-muted)] shrink-0">
+                                          {sig.module_label || sig.module_id}
                                         </span>
                                         {sig.hit_count > 1 && (
                                           <span className="font-mono tabular text-[11px] text-[var(--text-secondary)] shrink-0">
@@ -1229,368 +1119,358 @@ export const TimetableView = memo(function TimetableView({
                                         </div>
                                       )}
                                     </div>
-                                    <div className="flex items-center gap-1.5 shrink-0">
-                                      {sig.actions.slice(0, 2).map((act, idx) => (
-                                        <button
-                                          key={act.id}
-                                          type="button"
-                                          onClick={() => onActSignal(sig.id, act)}
-                                          className={`h-7 px-2.5 rounded-xl text-[11.5px] font-semibold cursor-pointer whitespace-nowrap transition-opacity ${
-                                            idx === 0 || act.style === "primary"
-                                              ? "bg-[var(--accent)] text-[var(--text-on-accent)] hover:opacity-90"
-                                              : "bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                                          }`}
-                                        >
-                                          {formatSignalActionLabel(act)}
-                                        </button>
-                                      ))}
-                                      {!hasDismiss && (
-                                        <Tooltip label="先放一边" side="top">
-                                          <button
-                                            type="button"
-                                            aria-label={`忽略 ${sig.title}`}
-                                            onClick={() =>
-                                              onActSignal(sig.id, {
-                                                id: "dismiss",
-                                                label: "忽略",
-                                                type: "dismiss",
-                                              })
-                                            }
-                                            className="h-7 w-7 rounded-xl text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] inline-flex items-center justify-center cursor-pointer"
-                                          >
-                                            <X className="w-3.5 h-3.5" />
-                                          </button>
-                                        </Tooltip>
-                                      )}
-                                    </div>
                                   </div>
-                                </div>
-                              </div>
-                            );
-                          }
-
-                          if (entry.kind === "scheduled") {
-                            const it = entry.item;
-                            const isOpen = it.time_kind === "open_day";
-                            const slotIdx = getEventPaletteSlot(it.id);
-                            const ag = getAgentStyle(it.source.agent);
-                            const showAg = isAiAgent(it.source.agent);
-                            const isSel = selectedId === it.id;
-                            const liveNow = isLiveItem(it, nowMs);
-                            const steps = it.playbook?.steps ?? [];
-                            const doneSteps = steps.filter((s) => s.done).length;
-                            const expandInlineSteps =
-                              steps.length > 0 &&
-                              it.id !== heroItemId &&
-                              todayOpenActionCount < 5;
-
-                            return (
-                              <div
-                                key={entry.key}
-                                className="shrink-0 grid grid-cols-[64px_18px_1fr] gap-x-1.5 items-stretch"
-                              >
-                                <div className="text-right select-none pr-0.5 pt-[8px] min-w-0">
-                                  <div className="tabular font-mono text-[12px] font-semibold text-[var(--text-primary)] leading-tight">
-                                    {formatHM(it.start_at!)}
-                                  </div>
-                                  {isOpen ? (
-                                    <div className="mt-0.5 text-[11px] font-medium text-[var(--text-muted)] whitespace-nowrap">
-                                      不限时长
-                                    </div>
-                                  ) : (
-                                    <div className="mt-0.5 tabular font-mono text-[11px] text-[var(--text-muted)] whitespace-nowrap">
-                                      至{" "}
-                                      {formatHM(
-                                        it.end_at ??
-                                          it.start_at! + (it.planned_min ?? 60) * 60_000,
-                                      )}
-                                    </div>
-                                  )}
-                                </div>
-
-                                <div className="flex flex-col items-center">
-                                  <span
-                                    aria-hidden="true"
-                                    className={`w-px h-[9px] shrink-0 ${topRailClass}`}
-                                  />
-                                  <span
-                                    aria-hidden="true"
-                                    className={`my-[3px] w-2 h-2 rounded-full shrink-0 ${
-                                      liveNow ? "open-pulse" : ""
-                                    }`}
-                                    style={{
-                                      background: liveNow ? "var(--ok)" : "var(--text-secondary)",
-                                    }}
-                                  />
-                                  <span
-                                    aria-hidden="true"
-                                    className={`w-px flex-1 min-h-[6px] ${bottomRailClass}`}
-                                  />
-                                </div>
-
-                                <div className={`min-w-0 ${isLast ? "" : "pb-1.5"}`}>
-                                  <div
-                                    data-block="true"
-                                    draggable
-                                    onDragStart={(e) => {
-                                      e.dataTransfer.setData("text/vetrobox-item", it.id);
-                                      e.dataTransfer.effectAllowed = "move";
-                                    }}
-                                    onClick={() => onSelectItem(it.id)}
-                                    className={`group rounded-2xl px-3.5 py-[7px] cursor-pointer transition-[box-shadow,background-color] duration-150 select-none min-w-0 ${
-                                      isOpen ? "rounded-b-[10px]" : ""
-                                    }`}
-                                    style={{
-                                      background: isSel
-                                        ? `var(--ev-${slotIdx}-hover)`
-                                        : `var(--ev-${slotIdx}-bg)`,
-                                      color: `var(--ev-${slotIdx}-fg)`,
-                                      borderTop: `1px solid var(--ev-${slotIdx}-bdr)`,
-                                      borderRight: `1px solid var(--ev-${slotIdx}-bdr)`,
-                                      borderLeft: `1px solid var(--ev-${slotIdx}-bdr)`,
-                                      borderBottom: isOpen
-                                        ? `1px dashed var(--ev-${slotIdx}-bdr)`
-                                        : `1px solid var(--ev-${slotIdx}-bdr)`,
-                                      boxShadow: isSel
-                                        ? "0 0 0 1.5px var(--text-primary)"
-                                        : "var(--shadow-card)",
-                                    }}
-                                  >
-                                    <div className="flex items-start justify-between gap-2 min-w-0">
-                                      <div className="flex items-start gap-2 min-w-0 flex-1">
-                                        <Tooltip label="标记完成" side="top">
-                                          <button
-                                            type="button"
-                                            aria-label={`完成 ${it.title}`}
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              onCompleteItem(it.id);
-                                            }}
-                                            className="group/ck mt-[2px] w-4 h-4 rounded-full border border-current/45 hover:border-[var(--ok)] hover:bg-[var(--ok-soft)] flex items-center justify-center shrink-0 transition-colors cursor-pointer"
-                                          >
-                                            <Check className="w-2.5 h-2.5 opacity-0 group-hover/ck:opacity-100 text-[var(--ok)] stroke-[2.5] transition-opacity" />
-                                          </button>
-                                        </Tooltip>
-
-                                        <div className="min-w-0 flex-1">
-                                          <div
-                                            className="text-[13px] font-semibold leading-[1.38] truncate"
-                                            style={{ color: `var(--ev-${slotIdx}-fg)` }}
-                                          >
-                                            {it.title}
-                                          </div>
-                                          <div
-                                            className="mt-0.5 flex items-center gap-2 flex-wrap text-[11.5px]"
-                                            style={{ color: `var(--ev-${slotIdx}-sub)` }}
-                                          >
-                                            {liveNow && (
-                                              <span className="inline-flex items-center gap-1.5 font-medium">
-                                                <span
-                                                  aria-label="进行中"
-                                                  className="open-pulse w-1.5 h-1.5 rounded-full inline-block shrink-0"
-                                                  style={{ background: "var(--ok)" }}
-                                                />
-                                                进行中
-                                              </span>
-                                            )}
-                                            <span className="tabular font-mono">
-                                              {isOpen
-                                                ? "不限时长"
-                                                : formatDurationBadge(
-                                                    it.start_at!,
-                                                    it.end_at ?? null,
-                                                    it.planned_min,
-                                                  )}
-                                            </span>
-                                            {steps.length > 0 && !expandInlineSteps && (
-                                              <span className="tabular font-mono">
-                                                · {doneSteps}/{steps.length} 步
-                                              </span>
-                                            )}
-                                            {showAg && (
-                                              <span className="font-mono">{ag.short}</span>
-                                            )}
-                                            {it.has_detail && steps.length === 0 && (
-                                              <FileText className="w-3 h-3 shrink-0" />
-                                            )}
-                                          </div>
-                                        </div>
-                                      </div>
-
-                                      <Tooltip label="开始计时" side="top">
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    {sig.actions.slice(0, 2).map((act, idx) => (
+                                      <button
+                                        key={act.id}
+                                        type="button"
+                                        onClick={() => onActSignal(sig.id, act)}
+                                        className={`h-7 px-2.5 rounded-xl text-[11.5px] font-semibold cursor-pointer whitespace-nowrap transition-opacity ${
+                                          idx === 0 && act.type !== "promote_to_item"
+                                            ? "bg-[var(--accent)] text-[var(--text-on-accent)] hover:opacity-90"
+                                            : "bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                        }`}
+                                      >
+                                        {formatSignalActionLabel(act)}
+                                      </button>
+                                    ))}
+                                    {!hasDismiss && (
+                                      <Tooltip label="先放一边" side="top">
                                         <button
                                           type="button"
-                                          aria-label={`开始计时 ${it.title}`}
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            onStartFocus(it.id);
-                                          }}
-                                          className="opacity-0 group-hover:opacity-100 w-6.5 h-6.5 rounded-full bg-[var(--glass-popover)] border border-[var(--hairline-strong)] flex items-center justify-center shrink-0 transition-opacity cursor-pointer"
+                                          aria-label={`忽略 ${sig.title}`}
+                                          onClick={() =>
+                                            onActSignal(sig.id, {
+                                              id: "dismiss",
+                                              label: "忽略",
+                                              type: "dismiss",
+                                            })
+                                          }
+                                          className="h-7 w-7 rounded-xl text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] inline-flex items-center justify-center cursor-pointer"
                                         >
-                                          <Play className="w-3 h-3 ml-0.5 text-[var(--text-primary)]" />
+                                          <X className="w-3.5 h-3.5" />
                                         </button>
                                       </Tooltip>
-                                    </div>
-
-                                    {expandInlineSteps && (
-                                      <div
-                                        className="mt-1.5 pt-1.5 border-t flex flex-col gap-1"
-                                        style={{ borderColor: `var(--ev-${slotIdx}-bdr)` }}
-                                      >
-                                        {steps.slice(0, 3).map((st) => (
-                                          <button
-                                            key={st.id}
-                                            type="button"
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              handleToggleStep(it, st.id);
-                                            }}
-                                            className="flex items-center gap-2 text-left text-[12px] leading-snug cursor-pointer"
-                                            style={{
-                                              color: st.done
-                                                ? `var(--ev-${slotIdx}-sub)`
-                                                : `var(--ev-${slotIdx}-fg)`,
-                                            }}
-                                          >
-                                            <span
-                                              className={`w-3.5 h-3.5 rounded-full border flex items-center justify-center shrink-0 ${
-                                                st.done
-                                                  ? "border-[var(--ok)] bg-[var(--ok-soft)] text-[var(--ok)]"
-                                                  : "border-current/45"
-                                              }`}
-                                            >
-                                              {st.done && (
-                                                <Check className="w-2.5 h-2.5 stroke-[2.5]" />
-                                              )}
-                                            </span>
-                                            <span
-                                              className={`truncate ${
-                                                st.done ? "line-through" : ""
-                                              }`}
-                                            >
-                                              {st.text}
-                                            </span>
-                                          </button>
-                                        ))}
-                                      </div>
                                     )}
                                   </div>
                                 </div>
-                              </div>
-                            );
-                          }
+                              );
+                            })}
+                          </div>
+                        )}
 
-                          if (entry.kind === "flexible") {
-                            const it = entry.item;
-                            const ag = getAgentStyle(it.source.agent);
-                            const showAg = isAiAgent(it.source.agent);
-                            const due = it.due_at ? formatDueRelative(it.due_at) : null;
-                            const steps = it.playbook?.steps ?? [];
-                            const doneSteps = steps.filter((s) => s.done).length;
-                            const isSel = selectedId === it.id;
-                            const dotTone = getFlexibleDotTone(it, due?.state);
+                        {/* ZONE B: Pure Clock Timeline (strictly real clock times + calm neutral Now marker) */}
+                        {hasClockTimeline && (
+                          <div className="flex flex-col shrink-0">
+                            {clockEntries.map((entry, rowIdx) => {
+                              const isFirst = rowIdx === 0;
+                              const isLast = rowIdx === clockEntries.length - 1;
+                              const topRailClass = isFirst
+                                ? "bg-transparent"
+                                : "bg-[var(--hairline-strong)]";
+                              const bottomRailClass = isLast
+                                ? "bg-transparent"
+                                : "bg-[var(--hairline-strong)]";
 
-                            return (
-                              <div
-                                key={entry.key}
-                                className="shrink-0 grid grid-cols-[64px_18px_1fr] gap-x-1.5 items-stretch"
-                              >
-                                <div className="text-right select-none pr-0.5 pt-[8px] min-w-0">
+                              if (entry.kind === "now") {
+                                return (
                                   <div
-                                    className="text-[11.5px] leading-tight truncate tabular whitespace-nowrap"
-                                    style={{
-                                      color:
-                                        dotTone === "danger"
-                                          ? "var(--danger)"
-                                          : dotTone === "warn"
-                                            ? "var(--warn)"
-                                            : "var(--text-muted)",
-                                      fontWeight: dotTone ? 600 : 500,
-                                    }}
+                                    key={entry.key}
+                                    className="shrink-0 grid grid-cols-[58px_18px_1fr] gap-x-1.5 items-stretch select-none"
                                   >
-                                    {due ? due.text : "今天内"}
-                                  </div>
-                                  {due && (
-                                    <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                                      截止
+                                    <div className="text-right pr-0.5 pt-[3px]">
+                                      <span className="tabular font-mono text-[11px] font-semibold text-[var(--now-line)] leading-tight">
+                                        {formatHM(nowMs)}
+                                      </span>
                                     </div>
-                                  )}
-                                </div>
+                                    <div className="flex flex-col items-center">
+                                      <span
+                                        aria-hidden="true"
+                                        className={`w-px h-[4px] shrink-0 ${topRailClass}`}
+                                      />
+                                      <span
+                                        aria-hidden="true"
+                                        className="my-[3px] w-2 h-2 rounded-full shrink-0"
+                                        style={{
+                                          background: "var(--now-line)",
+                                          boxShadow:
+                                            "0 0 0 3px color-mix(in srgb, var(--now-line) 16%, transparent)",
+                                        }}
+                                      />
+                                      <span
+                                        aria-hidden="true"
+                                        className={`w-px flex-1 min-h-[4px] ${bottomRailClass}`}
+                                      />
+                                    </div>
+                                    <div
+                                      className={`flex items-center gap-2 pt-[2px] ${
+                                        isLast ? "" : "pb-1.5"
+                                      }`}
+                                    >
+                                      <span className="text-[11px] font-semibold text-[var(--now-line)] shrink-0">
+                                        现在
+                                      </span>
+                                      <span
+                                        className="flex-1 h-px"
+                                        style={{
+                                          background:
+                                            "linear-gradient(90deg, var(--now-line) 0%, transparent 100%)",
+                                          opacity: 0.28,
+                                        }}
+                                      />
+                                    </div>
+                                  </div>
+                                );
+                              }
 
-                                <div className="flex flex-col items-center">
-                                  <span
-                                    aria-hidden="true"
-                                    className={`w-px h-[9px] shrink-0 ${topRailClass}`}
-                                  />
-                                  {dotTone ? (
-                                    <span
-                                      aria-hidden="true"
-                                      className="my-[3px] w-2 h-2 rounded-full shrink-0"
-                                      style={{
-                                        background:
-                                          dotTone === "danger" ? "var(--danger)" : "var(--warn)",
-                                      }}
-                                    />
-                                  ) : (
-                                    <span
-                                      aria-hidden="true"
-                                      className="my-[3px] w-2 h-2 rounded-full shrink-0 border-[1.5px] border-[var(--text-muted)] bg-transparent"
-                                    />
-                                  )}
-                                  <span
-                                    aria-hidden="true"
-                                    className={`w-px flex-1 min-h-[6px] ${bottomRailClass}`}
-                                  />
-                                </div>
+                              const it = entry.item;
+                              const isOpen = it.time_kind === "open_day";
+                              const slotIdx = getEventPaletteSlot(it.id);
+                              const ag = getAgentStyle(it.source.agent);
+                              const showAg = isAiAgent(it.source.agent);
+                              const isSel = selectedId === it.id;
+                              const liveNow = isLiveItem(it, nowMs);
+                              const steps = it.playbook?.steps ?? [];
+                              const doneSteps = steps.filter((s) => s.done).length;
 
-                                <div className={`min-w-0 ${isLast ? "" : "pb-1.5"}`}>
-                                  <div
-                                    draggable
-                                    onDragStart={(e) => {
-                                      e.dataTransfer.setData("text/vetrobox-item", it.id);
-                                      e.dataTransfer.effectAllowed = "move";
-                                    }}
-                                    onClick={() => onSelectItem(it.id)}
-                                    className={`group rounded-2xl px-3.5 py-[7px] border transition-colors cursor-pointer select-none flex items-center justify-between gap-2.5 min-w-0 ${
-                                      isSel
-                                        ? "bg-[var(--glass-active-pill)] border-[var(--text-primary)]"
-                                        : "lg-sub hover:bg-[var(--glass-surface-hover)]"
-                                    }`}
-                                  >
-                                    <div className="flex items-start gap-2 min-w-0 flex-1">
-                                      <Tooltip label="标记完成" side="top">
-                                        <button
-                                          type="button"
-                                          aria-label={`完成 ${it.title}`}
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            onCompleteItem(it.id);
-                                          }}
-                                          className="group/chk mt-[2px] w-4 h-4 rounded-full border border-[var(--text-muted)] hover:border-[var(--ok)] hover:bg-[var(--ok-soft)] flex items-center justify-center shrink-0 transition-colors cursor-pointer"
-                                        >
-                                          <Check className="w-2.5 h-2.5 opacity-0 group-hover/chk:opacity-100 text-[var(--ok)] stroke-[2.5] transition-opacity" />
-                                        </button>
-                                      </Tooltip>
-
-                                      <div className="min-w-0 flex-1">
-                                        <div className="text-[13px] font-medium leading-[1.38] text-[var(--text-primary)] truncate">
-                                          {it.title}
-                                        </div>
-                                        {(steps.length > 0 || showAg) && (
-                                          <div className="mt-0.5 flex items-center gap-2 text-[11.5px] text-[var(--text-muted)]">
-                                            {steps.length > 0 && (
-                                              <span className="tabular">
-                                                {doneSteps}/{steps.length} 步
-                                              </span>
-                                            )}
-                                            {showAg && (
-                                              <span className="font-mono">{ag.short}</span>
-                                            )}
-                                          </div>
+                              return (
+                                <div
+                                  key={entry.key}
+                                  className="shrink-0 grid grid-cols-[58px_18px_1fr] gap-x-1.5 items-stretch"
+                                >
+                                  <div className="text-right select-none pr-0.5 pt-[8px] min-w-0">
+                                    <div className="tabular font-mono text-[12px] font-semibold text-[var(--text-primary)] leading-tight">
+                                      {formatHM(it.start_at!)}
+                                    </div>
+                                    {isOpen ? (
+                                      <div className="mt-0.5 text-[11px] text-[var(--text-muted)] whitespace-nowrap">
+                                        不限时长
+                                      </div>
+                                    ) : (
+                                      <div className="mt-0.5 tabular font-mono text-[11px] text-[var(--text-muted)] whitespace-nowrap">
+                                        至{" "}
+                                        {formatHM(
+                                          it.end_at ??
+                                            it.start_at! + (it.planned_min ?? 60) * 60_000,
                                         )}
                                       </div>
-                                    </div>
+                                    )}
+                                  </div>
 
+                                  <div className="flex flex-col items-center">
+                                    <span
+                                      aria-hidden="true"
+                                      className={`w-px h-[9px] shrink-0 ${topRailClass}`}
+                                    />
+                                    <span
+                                      aria-hidden="true"
+                                      className={`my-[3px] w-2 h-2 rounded-full shrink-0 ${
+                                        liveNow ? "open-pulse" : ""
+                                      }`}
+                                      style={{
+                                        background: liveNow
+                                          ? "var(--ok)"
+                                          : "var(--text-secondary)",
+                                      }}
+                                    />
+                                    <span
+                                      aria-hidden="true"
+                                      className={`w-px flex-1 min-h-[6px] ${bottomRailClass}`}
+                                    />
+                                  </div>
+
+                                  <div className={`min-w-0 ${isLast ? "" : "pb-1.5"}`}>
+                                    <div
+                                      data-block="true"
+                                      draggable
+                                      onDragStart={(e) => {
+                                        e.dataTransfer.setData("text/vetrobox-item", it.id);
+                                        e.dataTransfer.effectAllowed = "move";
+                                      }}
+                                      onClick={() => onSelectItem(it.id)}
+                                      className="group rounded-2xl px-3.5 py-[8px] cursor-pointer transition-[box-shadow,background-color] duration-150 select-none min-w-0"
+                                      style={{
+                                        background: isSel
+                                          ? `var(--ev-${slotIdx}-hover)`
+                                          : `var(--ev-${slotIdx}-bg)`,
+                                        color: `var(--ev-${slotIdx}-fg)`,
+                                        border: `1px solid var(--ev-${slotIdx}-bdr)`,
+                                        boxShadow: isSel
+                                          ? "0 0 0 1.5px var(--text-primary)"
+                                          : "var(--shadow-card)",
+                                      }}
+                                    >
+                                      <div className="flex items-start justify-between gap-2 min-w-0">
+                                        <div className="flex items-start gap-2 min-w-0 flex-1">
+                                          <Tooltip label="标记完成" side="top">
+                                            <button
+                                              type="button"
+                                              aria-label={`完成 ${it.title}`}
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                onCompleteItem(it.id);
+                                              }}
+                                              className="group/ck mt-[2px] w-4 h-4 rounded-full border border-current/45 hover:border-[var(--ok)] hover:bg-[var(--ok-soft)] flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                                            >
+                                              <Check className="w-2.5 h-2.5 opacity-0 group-hover/ck:opacity-100 text-[var(--ok)] stroke-[2.5] transition-opacity" />
+                                            </button>
+                                          </Tooltip>
+
+                                          <div className="min-w-0 flex-1">
+                                            <div
+                                              className="text-[13px] font-semibold leading-[1.38] truncate"
+                                              style={{ color: `var(--ev-${slotIdx}-fg)` }}
+                                            >
+                                              {it.title}
+                                            </div>
+                                            <div
+                                              className="mt-0.5 flex items-center gap-2 flex-wrap text-[11.5px]"
+                                              style={{ color: `var(--ev-${slotIdx}-sub)` }}
+                                            >
+                                              {liveNow && (
+                                                <span className="inline-flex items-center gap-1.5 font-medium">
+                                                  <span
+                                                    aria-label="进行中"
+                                                    className="open-pulse w-1.5 h-1.5 rounded-full inline-block shrink-0"
+                                                    style={{ background: "var(--ok)" }}
+                                                  />
+                                                  进行中
+                                                </span>
+                                              )}
+                                              <span className="tabular font-mono">
+                                                {isOpen
+                                                  ? "不限时长"
+                                                  : formatDurationBadge(
+                                                      it.start_at!,
+                                                      it.end_at ?? null,
+                                                      it.planned_min,
+                                                    )}
+                                              </span>
+                                              {steps.length > 0 && (
+                                                <span className="tabular font-mono">
+                                                  {doneSteps}/{steps.length} 步
+                                                </span>
+                                              )}
+                                              {showAg && (
+                                                <span className="font-mono">{ag.short}</span>
+                                              )}
+                                              {it.has_detail && steps.length === 0 && (
+                                                <FileText className="w-3 h-3 shrink-0" />
+                                              )}
+                                            </div>
+                                          </div>
+                                        </div>
+
+                                        <Tooltip label="开始计时" side="top">
+                                          <button
+                                            type="button"
+                                            aria-label={`开始计时 ${it.title}`}
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              onStartFocus(it.id);
+                                            }}
+                                            className="opacity-0 group-hover:opacity-100 w-6.5 h-6.5 rounded-full bg-[var(--glass-popover)] border border-[var(--hairline-strong)] flex items-center justify-center shrink-0 transition-opacity cursor-pointer"
+                                          >
+                                            <Play className="w-3 h-3 ml-0.5 text-[var(--text-primary)]" />
+                                          </button>
+                                        </Tooltip>
+                                      </div>
+                                    </div>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        {/* ZONE C: Flexible Today Items (undated, clean full-width list with quiet right due meta) */}
+                        {hasFlexible && (
+                          <div className="flex flex-col gap-1.5 shrink-0">
+                            {(hasTopAttention || hasClockTimeline) && (
+                              <div className="flex items-center gap-2 px-1 pt-0.5 select-none">
+                                <span className="text-[11px] font-medium text-[var(--text-muted)] shrink-0">
+                                  今天内
+                                </span>
+                                <span className="flex-1 h-px bg-[var(--hairline)]" />
+                              </div>
+                            )}
+
+                            {todayFlexibleItems.map((it) => {
+                              const ag = getAgentStyle(it.source.agent);
+                              const showAg = isAiAgent(it.source.agent);
+                              const due = it.due_at ? formatDueRelative(it.due_at) : null;
+                              const steps = it.playbook?.steps ?? [];
+                              const doneSteps = steps.filter((s) => s.done).length;
+                              const isSel = selectedId === it.id;
+                              const dotTone = getFlexibleDotTone(it, due?.state);
+
+                              return (
+                                <div
+                                  key={`flex-${it.id}`}
+                                  draggable
+                                  onDragStart={(e) => {
+                                    e.dataTransfer.setData("text/vetrobox-item", it.id);
+                                    e.dataTransfer.effectAllowed = "move";
+                                  }}
+                                  onClick={() => onSelectItem(it.id)}
+                                  className={`group rounded-2xl px-3.5 py-[8px] border transition-colors cursor-pointer select-none flex items-center justify-between gap-2.5 min-w-0 ${
+                                    isSel
+                                      ? "bg-[var(--glass-active-pill)] border-[var(--text-primary)]"
+                                      : "lg-sub hover:bg-[var(--glass-surface-hover)]"
+                                  }`}
+                                >
+                                  <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                                    <Tooltip label="标记完成" side="top">
+                                      <button
+                                        type="button"
+                                        aria-label={`完成 ${it.title}`}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          onCompleteItem(it.id);
+                                        }}
+                                        className="group/chk mt-[2px] w-4 h-4 rounded-full border border-[var(--text-muted)] hover:border-[var(--ok)] hover:bg-[var(--ok-soft)] flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                                      >
+                                        <Check className="w-2.5 h-2.5 opacity-0 group-hover/chk:opacity-100 text-[var(--ok)] stroke-[2.5] transition-opacity" />
+                                      </button>
+                                    </Tooltip>
+
+                                    <div className="min-w-0 flex-1">
+                                      <div className="text-[13px] font-medium leading-[1.38] text-[var(--text-primary)] truncate">
+                                        {it.title}
+                                      </div>
+                                      {(steps.length > 0 || showAg) && (
+                                        <div className="mt-0.5 flex items-center gap-2 text-[11.5px] text-[var(--text-muted)]">
+                                          {steps.length > 0 && (
+                                            <span className="tabular">
+                                              {doneSteps}/{steps.length} 步
+                                            </span>
+                                          )}
+                                          {showAg && (
+                                            <span className="font-mono">{ag.short}</span>
+                                          )}
+                                        </div>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    {due && (
+                                      <span
+                                        className="text-[11.5px] tabular whitespace-nowrap"
+                                        style={{
+                                          color:
+                                            dotTone === "danger"
+                                              ? "var(--danger)"
+                                              : dotTone === "warn"
+                                                ? "var(--warn)"
+                                                : "var(--text-muted)",
+                                          fontWeight: dotTone ? 600 : 400,
+                                        }}
+                                      >
+                                        {due.text}截止
+                                      </span>
+                                    )}
                                     <Tooltip label="开始计时" side="top">
                                       <button
                                         type="button"
@@ -1606,74 +1486,40 @@ export const TimetableView = memo(function TimetableView({
                                     </Tooltip>
                                   </div>
                                 </div>
-                              </div>
-                            );
-                          }
+                              );
+                            })}
+                          </div>
+                        )}
+                      </>
+                    )}
 
-                          // Collapsible completed summary row
-                          return (
-                            <div
-                              key={entry.key}
-                              className="shrink-0 grid grid-cols-[64px_18px_1fr] gap-x-1.5 items-stretch"
-                            >
-                              <div className="text-right text-[11px] text-[var(--text-muted)] pt-[6px] pr-0.5 select-none whitespace-nowrap">
-                                已完成
-                              </div>
-                              <div className="flex flex-col items-center">
-                                <span
-                                  aria-hidden="true"
-                                  className={`w-px h-[7px] shrink-0 ${topRailClass}`}
-                                />
-                                <span
-                                  aria-hidden="true"
-                                  className="my-[3px] w-2 h-2 rounded-full shrink-0 bg-[var(--ok)]"
-                                />
-                                <span
-                                  aria-hidden="true"
-                                  className={`w-px flex-1 min-h-[4px] ${bottomRailClass}`}
-                                />
-                              </div>
-                              <div className="min-w-0 pb-1">
-                                <button
-                                  type="button"
-                                  onClick={() => setDoneExpanded((v) => !v)}
-                                  className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-full text-[11.5px] font-medium bg-[var(--glass-surface-soft)] border border-[var(--hairline)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-                                >
-                                  <Check className="w-3 h-3 text-[var(--ok)] stroke-[2.5]" />
-                                  <span>已完成 {todayDoneList.length} 项</span>
-                                  <ChevronDown
-                                    className={`w-3 h-3 transition-transform ${
-                                      doneExpanded ? "rotate-180" : ""
-                                    }`}
-                                  />
-                                </button>
-
-                                {doneExpanded && (
-                                  <div className="mt-1.5 flex flex-col gap-1">
-                                    {todayDoneList.map((it) => (
-                                      <button
-                                        key={it.id}
-                                        type="button"
-                                        onClick={() => onSelectItem(it.id)}
-                                        className="w-full rounded-xl px-3 py-1.5 text-left bg-[var(--glass-surface-soft)] border border-[var(--hairline)] hover:bg-[var(--glass-surface-hover)] flex items-center gap-2 cursor-pointer"
-                                      >
-                                        <Check className="w-3.5 h-3.5 text-[var(--ok)] shrink-0 stroke-[2.5]" />
-                                        {it.start_at && (
-                                          <span className="tabular font-mono text-[11.5px] text-[var(--text-muted)] shrink-0">
-                                            {formatHM(it.start_at)}
-                                          </span>
-                                        )}
-                                        <span className="text-[12.5px] text-[var(--text-secondary)] line-through truncate">
-                                          {it.title}
-                                        </span>
-                                      </button>
-                                    ))}
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })}
+                    {/* Collapsible Completed List (toggled cleanly from header, never masquerading as a timeline dot) */}
+                    {doneExpanded && todayDoneList.length > 0 && (
+                      <div className="flex flex-col gap-1 pt-1 pb-1 shrink-0">
+                        <div className="flex items-center gap-2 px-1 select-none">
+                          <span className="text-[11px] font-medium text-[var(--text-muted)] shrink-0">
+                            已完成
+                          </span>
+                          <span className="flex-1 h-px bg-[var(--hairline)]" />
+                        </div>
+                        {todayDoneList.map((it) => (
+                          <button
+                            key={it.id}
+                            type="button"
+                            onClick={() => onSelectItem(it.id)}
+                            className="w-full rounded-xl px-3 py-1.5 text-left bg-[var(--glass-surface-soft)] border border-[var(--hairline)] hover:bg-[var(--glass-surface-hover)] flex items-center gap-2 cursor-pointer"
+                          >
+                            <Check className="w-3.5 h-3.5 text-[var(--ok)] shrink-0 stroke-[2.5]" />
+                            {it.start_at && (
+                              <span className="tabular font-mono text-[11.5px] text-[var(--text-muted)] shrink-0">
+                                {formatHM(it.start_at)}
+                              </span>
+                            )}
+                            <span className="text-[12.5px] text-[var(--text-secondary)] line-through truncate">
+                              {it.title}
+                            </span>
+                          </button>
+                        ))}
                       </div>
                     )}
                   </div>
@@ -1718,48 +1564,23 @@ export const TimetableView = memo(function TimetableView({
                       </button>
                     </div>
 
-                    {/* Natural inline yesterday unsettled prompt (disappears immediately once settled) */}
+                    {/* Quiet non-leading yesterday unsettled hint -> jumps straight to 14-day Habits matrix */}
                     {firstUnsettled && (
-                      <div className="lg-sub rounded-xl px-3 py-2 flex items-center justify-between gap-2 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={onOpenPlanHabits}
+                        className="w-full lg-sub rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-[var(--glass-surface-hover)] cursor-pointer transition-colors"
+                      >
                         <div className="flex items-center gap-2 min-w-0 flex-1">
                           <span className="w-1.5 h-1.5 rounded-full bg-[var(--warn)] shrink-0" />
-                          <span className="text-[12px] text-[var(--text-primary)] truncate">
-                            昨晚「{firstUnsettled.item_title}」未打卡
-                            {rollover.unsettled_occurrences.length > 1
-                              ? ` 等 ${rollover.unsettled_occurrences.length} 项`
-                              : ""}
+                          <span className="text-[12px] text-[var(--text-secondary)] truncate">
+                            昨日有 {rollover.unsettled_occurrences.length} 项习惯待确认
                           </span>
                         </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onSettleYesterdayDaily(
-                                firstUnsettled.occurrence.item_id,
-                                firstUnsettled.occurrence.logical_date,
-                                "completed",
-                              )
-                            }
-                            className="h-6.5 px-2.5 rounded-lg text-[11.5px] font-semibold bg-[var(--accent)] text-[var(--text-on-accent)] hover:opacity-90 cursor-pointer whitespace-nowrap"
-                          >
-                            补卡
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onSettleYesterdayDaily(
-                                firstUnsettled.occurrence.item_id,
-                                firstUnsettled.occurrence.logical_date,
-                                "skipped",
-                                "优先级调整",
-                              )
-                            }
-                            className="h-6.5 px-2 rounded-lg text-[11.5px] font-medium bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer whitespace-nowrap"
-                          >
-                            跳过
-                          </button>
-                        </div>
-                      </div>
+                        <span className="text-[11.5px] font-medium text-[var(--text-primary)] inline-flex items-center gap-1 shrink-0 whitespace-nowrap">
+                          去处理 <ArrowRight className="w-3 h-3" />
+                        </span>
+                      </button>
                     )}
 
                     {dailies.length === 0 ? (
@@ -2015,20 +1836,13 @@ export const TimetableView = memo(function TimetableView({
                           e.dataTransfer.effectAllowed = "move";
                         }}
                         onClick={() => onSelectItem(it.id)}
-                        className={`group rounded-xl px-3 py-2 cursor-pointer transition-[box-shadow,background-color] duration-150 select-none ${
-                          isOpen ? "rounded-b-[6px]" : ""
-                        }`}
+                        className="group rounded-xl px-3 py-2 cursor-pointer transition-[box-shadow,background-color] duration-150 select-none"
                         style={{
                           background: isSel
                             ? `var(--ev-${slotIdx}-hover)`
                             : `var(--ev-${slotIdx}-bg)`,
                           color: `var(--ev-${slotIdx}-fg)`,
-                          borderTop: `1px solid var(--ev-${slotIdx}-bdr)`,
-                          borderRight: `1px solid var(--ev-${slotIdx}-bdr)`,
-                          borderLeft: `1px solid var(--ev-${slotIdx}-bdr)`,
-                          borderBottom: isOpen
-                            ? `1px dashed var(--ev-${slotIdx}-bdr)`
-                            : `1px solid var(--ev-${slotIdx}-bdr)`,
+                          border: `1px solid var(--ev-${slotIdx}-bdr)`,
                           boxShadow: isSel
                             ? "0 0 0 1.5px var(--text-primary)"
                             : "var(--shadow-card)",

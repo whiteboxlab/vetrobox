@@ -11,6 +11,8 @@ interface WallpaperStageProps {
   playVideo: boolean;
   theme: "obsidian" | "daylight";
   glassBlurPx: number;
+  expectingMedia?: boolean;
+  onFirstFrameReady?: () => void;
 }
 
 interface VideoFrameMeta {
@@ -127,6 +129,8 @@ export const WallpaperStage = memo(function WallpaperStage({
   playVideo,
   theme,
   glassBlurPx,
+  expectingMedia = false,
+  onFirstFrameReady,
 }: WallpaperStageProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const glRendererRef = useRef<WebGLWallpaperRenderer | null>(null);
@@ -135,6 +139,7 @@ export const WallpaperStage = memo(function WallpaperStage({
   const imgRef = useRef<HTMLImageElement | null>(null);
   const activeSlotRef = useRef<ActiveVideoSlot | null>(null);
   const hasPaintedVideoRef = useRef(false);
+  const firstFrameFiredRef = useRef(false);
   const dirtyRef = useRef(true);
   const regionsRef = useRef<GlassRect[]>([]);
   const singleRafRef = useRef<number | null>(null);
@@ -146,6 +151,8 @@ export const WallpaperStage = memo(function WallpaperStage({
     playVideo,
     theme,
     glassBlurPx,
+    expectingMedia,
+    onFirstFrameReady,
   });
   propsRef.current = {
     objectPosition,
@@ -154,6 +161,17 @@ export const WallpaperStage = memo(function WallpaperStage({
     playVideo,
     theme,
     glassBlurPx,
+    expectingMedia,
+    onFirstFrameReady,
+  };
+
+  const notifyFirstFrame = (hasVisualMedia: boolean) => {
+    if (firstFrameFiredRef.current) return;
+    const p = propsRef.current;
+    if (hasVisualMedia || p.pureMode || !p.expectingMedia) {
+      firstFrameFiredRef.current = true;
+      p.onFirstFrameReady?.();
+    }
   };
 
   // Lifecycle & context-loss recovery for the WebGL2 renderer
@@ -251,6 +269,9 @@ export const WallpaperStage = memo(function WallpaperStage({
       if (ok && videoValid) {
         hasPaintedVideoRef.current = true;
       }
+      if (ok) {
+        notifyFirstFrame(src !== null);
+      }
       return ok;
     }
 
@@ -270,10 +291,12 @@ export const WallpaperStage = memo(function WallpaperStage({
 
     if (p.pureMode || !src) {
       drawPureBackdrop2D(ctx, cssW, cssH, p.theme);
+      notifyFirstFrame(false);
       return true;
     }
     drawCover2D(ctx, src, srcW, srcH, cssW, cssH, posX, posY);
     if (videoValid) hasPaintedVideoRef.current = true;
+    notifyFirstFrame(true);
     if (p.showcaseMode) return true;
     drawDirectionalVeil2D(ctx, cssW, cssH, p.theme);
 

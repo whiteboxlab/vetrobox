@@ -1660,7 +1660,8 @@ fn handle_mod_cmd(cmd: ModCmd, store: &mut Store, data_dir: &Path, as_json: bool
         ModCmd::Link { path_or_url } => {
             let rec = store.link_module_from_path_or_url(&path_or_url)?;
             let all_mods = store.list_modules(true)?;
-            let sync_report = skill_sync::sync_all_installed_clients(&all_mods, None);
+            let custom_dirs = store.get_settings().map(|s| s.custom_skill_dirs).unwrap_or_default();
+            let sync_report = skill_sync::sync_all_installed_clients_with_custom(&all_mods, None, &custom_dirs);
             let gui_notified = ipc::try_notify_gui(
                 data_dir,
                 "modules_changed",

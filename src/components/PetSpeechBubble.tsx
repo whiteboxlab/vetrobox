@@ -50,11 +50,15 @@ export interface PetBubbleState {
   autoHideMs?: number;
 }
 
+export type BubblePlacement = "top-left" | "top-right" | "top-center";
+
 interface PetSpeechBubbleProps {
   bubble: PetBubbleState;
   pack: PetPack;
   /** Compact mode for narrower preview cards */
   compact?: boolean;
+  /** Speech bubble emergence direction relative to companion (default: "top-left" for bottom-right pet) */
+  placement?: BubblePlacement;
   onClose?: () => void;
   onClickBody?: () => void;
   onComplete?: (itemId: string) => void;
@@ -79,6 +83,7 @@ export function PetSpeechBubble({
   bubble,
   pack,
   compact = false,
+  placement = "top-left",
   onClose,
   onClickBody,
   onComplete,
@@ -147,11 +152,11 @@ export function PetSpeechBubble({
 
   const widthClass = isChat
     ? compact
-      ? "max-w-[268px]"
-      : "max-w-[292px]"
+      ? "max-w-[264px]"
+      : "max-w-[286px]"
     : compact
-      ? "w-[292px] max-w-full"
-      : "w-[324px] max-w-[340px]";
+      ? "w-[286px] max-w-full"
+      : "w-[304px] max-w-[316px]";
 
   return (
     <div
@@ -607,28 +612,54 @@ export function PetSpeechBubble({
         )}
       </div>
 
-      {/* Seamless curved SVG speech pointer tail anchored centered at bottom */}
-      <svg
-        aria-hidden="true"
-        width="26"
-        height="12"
-        viewBox="0 0 26 12"
-        className="pointer-events-none block mx-auto -mt-[2px] relative z-10"
-      >
-        <path d="M 2.5 0.5 L 23.5 0.5 L 23.5 2.4 L 2.5 2.4 Z" style={{ fill: "var(--bubble-bg)" }} />
-        <path
-          d="M 2.2 1.6 C 7.6 1.6, 10.4 5.8, 13 11 C 15.6 5.8, 18.4 1.6, 23.8 1.6 Z"
-          style={{ fill: "var(--bubble-bg)" }}
-        />
-        <path
-          d="M 1.6 1.5 C 7.4 1.5, 10.4 5.8, 13 11 C 15.6 5.8, 18.6 1.5, 24.4 1.5"
-          fill="none"
-          strokeWidth="1.15"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          style={{ stroke: "var(--bubble-border)" }}
-        />
-      </svg>
+      {/* Seamless curved SVG speech pointer tail — sweeps diagonally toward companion */}
+      {placement === "top-center" ? (
+        <svg
+          aria-hidden="true"
+          width="26"
+          height="12"
+          viewBox="0 0 26 12"
+          className="pointer-events-none block mx-auto -mt-[2px] relative z-10"
+        >
+          <path d="M 2.5 0.5 L 23.5 0.5 L 23.5 2.4 L 2.5 2.4 Z" style={{ fill: "var(--bubble-bg)" }} />
+          <path
+            d="M 2.2 1.6 C 7.6 1.6, 10.4 5.8, 13 11 C 15.6 5.8, 18.4 1.6, 23.8 1.6 Z"
+            style={{ fill: "var(--bubble-bg)" }}
+          />
+          <path
+            d="M 1.6 1.5 C 7.4 1.5, 10.4 5.8, 13 11 C 15.6 5.8, 18.6 1.5, 24.4 1.5"
+            fill="none"
+            strokeWidth="1.15"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            style={{ stroke: "var(--bubble-border)" }}
+          />
+        </svg>
+      ) : (
+        <svg
+          aria-hidden="true"
+          width="28"
+          height="14"
+          viewBox="0 0 28 14"
+          className={`pointer-events-none block -mt-[2px] relative z-10 ${
+            placement === "top-left" ? "ml-auto mr-5" : "mr-auto ml-5 -scale-x-100"
+          }`}
+        >
+          <path d="M 1.5 0.5 L 23.5 0.5 L 23.5 2.4 L 1.5 2.4 Z" style={{ fill: "var(--bubble-bg)" }} />
+          <path
+            d="M 2.0 1.6 C 9.2 1.8, 16.5 5.4, 24.5 12.6 C 21.6 7.8, 20.6 4.2, 22.8 1.6 Z"
+            style={{ fill: "var(--bubble-bg)" }}
+          />
+          <path
+            d="M 1.5 1.5 C 9.0 1.8, 16.5 5.4, 24.5 12.6 C 21.6 7.8, 20.6 4.2, 22.9 1.5"
+            fill="none"
+            strokeWidth="1.15"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            style={{ stroke: "var(--bubble-border)" }}
+          />
+        </svg>
+      )}
     </div>
   );
 }

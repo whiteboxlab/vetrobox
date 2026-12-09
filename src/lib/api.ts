@@ -745,7 +745,9 @@ export const api = {
         clients: [
           {
             id: "antigravity",
-            name: "Antigravity / 通用 Agent",
+            name: "通用标准 (~/.agents) · Antigravity",
+            category: "universal",
+            custom: false,
             detected: true,
             installed: false,
             up_to_date: false,
@@ -754,6 +756,8 @@ export const api = {
           {
             id: "claude",
             name: "Claude Code",
+            category: "global",
+            custom: false,
             detected: true,
             installed: false,
             up_to_date: false,
@@ -761,19 +765,153 @@ export const api = {
           },
           {
             id: "codex",
-            name: "Codex",
+            name: "OpenAI Codex",
+            category: "global",
+            custom: false,
             detected: true,
             installed: false,
             up_to_date: false,
             skill_path: "~/.codex/skills/vetrobox/SKILL.md",
           },
           {
-            id: "cursor",
-            name: "Cursor",
+            id: "grok-build",
+            name: "Grok Build (原 Cursor)",
+            category: "global",
+            custom: false,
             detected: false,
             installed: false,
             up_to_date: false,
             skill_path: "~/.cursor/skills/vetrobox/SKILL.md",
+          },
+          {
+            id: "windsurf",
+            name: "Windsurf",
+            category: "global",
+            custom: false,
+            detected: false,
+            installed: false,
+            up_to_date: false,
+            skill_path: "~/.codeium/windsurf/skills/vetrobox/SKILL.md",
+          },
+          {
+            id: "copilot",
+            name: "GitHub Copilot",
+            category: "global",
+            custom: false,
+            detected: false,
+            installed: false,
+            up_to_date: false,
+            skill_path: "~/.copilot/skills/vetrobox/SKILL.md",
+          },
+          {
+            id: "gemini-cli",
+            name: "Gemini CLI",
+            category: "global",
+            custom: false,
+            detected: false,
+            installed: false,
+            up_to_date: false,
+            skill_path: "~/.gemini/skills/vetrobox/SKILL.md",
+          },
+          {
+            id: "kiro",
+            name: "Kiro",
+            category: "global",
+            custom: false,
+            detected: false,
+            installed: false,
+            up_to_date: false,
+            skill_path: "~/.kiro/skills/vetrobox/SKILL.md",
+          },
+          {
+            id: "opencode",
+            name: "OpenCode",
+            category: "global",
+            custom: false,
+            detected: false,
+            installed: false,
+            up_to_date: false,
+            skill_path: "~/.config/opencode/skills/vetrobox/SKILL.md",
+          },
+          {
+            id: "openclaw",
+            name: "OpenClaw",
+            category: "global",
+            custom: false,
+            detected: false,
+            installed: false,
+            up_to_date: false,
+            skill_path: "~/.openclaw/skills/vetrobox/SKILL.md",
+          },
+          {
+            id: "trae",
+            name: "Trae / Trae CN",
+            category: "domestic",
+            custom: false,
+            detected: true,
+            installed: false,
+            up_to_date: false,
+            skill_path: "~/.trae/skills/vetrobox/SKILL.md",
+          },
+          {
+            id: "qoder",
+            name: "Qoder / QoderWork",
+            category: "domestic",
+            custom: false,
+            detected: false,
+            installed: false,
+            up_to_date: false,
+            skill_path: "~/.qoder/skills/vetrobox/SKILL.md",
+          },
+          {
+            id: "workbuddy",
+            name: "WorkBuddy",
+            category: "domestic",
+            custom: false,
+            detected: true,
+            installed: false,
+            up_to_date: false,
+            skill_path: "~/.workbuddy/skills/vetrobox/SKILL.md",
+          },
+          {
+            id: "codebuddy",
+            name: "CodeBuddy",
+            category: "domestic",
+            custom: false,
+            detected: false,
+            installed: false,
+            up_to_date: false,
+            skill_path: "~/.codebuddy/skills/vetrobox/SKILL.md",
+          },
+          {
+            id: "zcode",
+            name: "ZCode (智谱)",
+            category: "domestic",
+            custom: false,
+            detected: false,
+            installed: false,
+            up_to_date: false,
+            skill_path: "~/.zcode/skills/vetrobox/SKILL.md",
+          },
+          {
+            id: "qwen",
+            name: "通义灵码 / Qwen Code",
+            category: "domestic",
+            custom: false,
+            detected: false,
+            installed: false,
+            up_to_date: false,
+            skill_path: "~/.qwen/skills/vetrobox/SKILL.md",
+          },
+          {
+            id: "kimi",
+            name: "Kimi Code CLI",
+            category: "domestic",
+            custom: false,
+            detected: false,
+            installed: false,
+            up_to_date: false,
+            skill_path: "~/.kimi/skills/vetrobox/SKILL.md",
           },
         ],
       };
@@ -819,6 +957,42 @@ export const api = {
       skipped_clients: skipped,
       warnings: [],
     };
+  },
+
+  async addCustomAiSkillDir(dirPath: string): Promise<AiIntegrationStatus> {
+    if (isTauri()) {
+      return tauriInvoke<AiIntegrationStatus>("add_custom_ai_skill_dir", { dirPath });
+    }
+    const clean = dirPath.trim();
+    if (!clean) throw new Error("目录路径不能为空");
+    const st = await this.getAiIntegrationStatus();
+    const id = `custom:${clean}`;
+    if (!st.clients.some((c) => c.id === id)) {
+      const folder = clean.split(/[\\/]/).filter(Boolean).pop() || "自定义目录";
+      st.clients.push({
+        id,
+        name: `自定义 · ${folder}`,
+        category: "custom",
+        custom: true,
+        detected: true,
+        installed: true,
+        up_to_date: true,
+        skill_path: `${clean.replace(/[\\/]+$/, "")}/vetrobox/SKILL.md`,
+      });
+    }
+    previewAiStatus = cloneState(st);
+    return st;
+  },
+
+  async removeCustomAiSkillDir(dirPath: string): Promise<AiIntegrationStatus> {
+    if (isTauri()) {
+      return tauriInvoke<AiIntegrationStatus>("remove_custom_ai_skill_dir", { dirPath });
+    }
+    const id = `custom:${dirPath.trim()}`;
+    const st = await this.getAiIntegrationStatus();
+    st.clients = st.clients.filter((c) => c.id !== id);
+    previewAiStatus = cloneState(st);
+    return st;
   },
 
   async fetchPackRegistry(registryUrl?: string): Promise<RegistryManifest> {

@@ -27,7 +27,7 @@ import { AnalyticsView } from "./components/AnalyticsView";
 import { PetStudioView } from "./components/PetStudioView";
 import { SubWorkbenchStage } from "./components/SubWorkbenchStage";
 import { AnchorDrawer } from "./components/AnchorDrawer";
-import { ModuleConnectDrawer } from "./components/ModuleConnectDrawer";
+import { ExtensionsView, type ExtensionsSubTab } from "./components/ExtensionsView";
 import { CreateModal } from "./components/CreateModal";
 import { FocusWidget } from "./components/FocusWidget";
 import { ReminderCard } from "./components/ReminderCard";
@@ -46,25 +46,68 @@ function formatElapsedHuman(totalSec: number): string {
   return m > 0 ? `${h} 小时 ${m} 分钟` : `${h} 小时`;
 }
 
-function parseInitialTab(): { tab: ActiveTab; planSub: PlanSubTab } {
-  const q = new URLSearchParams(window.location.search).get("tab");
-  if (q === "daily") return { tab: "plan", planSub: "habits" };
-  if (q === "plan") return { tab: "plan", planSub: "habits" };
-  if (q === "analytics" || q === "studio" || q === "timetable") {
-    return { tab: q, planSub: "habits" };
+interface CachedBootWallpaper {
+  imageUrl: string | null;
+  videoUrl: string | null;
+  objectPosition: string;
+  pureMode: boolean;
+  theme: "obsidian" | "daylight";
+}
+
+const BOOT_WALLPAPER_CACHE_KEY = "vb_boot_wallpaper_v1";
+
+function loadCachedBootWallpaper(): CachedBootWallpaper | null {
+  try {
+    const raw = window.localStorage.getItem(BOOT_WALLPAPER_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedBootWallpaper>;
+    return {
+      imageUrl: typeof parsed.imageUrl === "string" ? parsed.imageUrl : null,
+      videoUrl: typeof parsed.videoUrl === "string" ? parsed.videoUrl : null,
+      objectPosition:
+        typeof parsed.objectPosition === "string" && parsed.objectPosition
+          ? parsed.objectPosition
+          : "72% center",
+      pureMode: Boolean(parsed.pureMode),
+      theme: parsed.theme === "daylight" ? "daylight" : "obsidian",
+    };
+  } catch {
+    return null;
   }
-  return { tab: "timetable", planSub: "habits" };
+}
+
+function parseInitialTab(): {
+  tab: ActiveTab;
+  planSub: PlanSubTab;
+  extSub: ExtensionsSubTab;
+} {
+  const params = new URLSearchParams(window.location.search);
+  const q = params.get("tab");
+  const sub = params.get("sub");
+  if (q === "daily") return { tab: "plan", planSub: "habits", extSub: "modules" };
+  if (q === "plan") return { tab: "plan", planSub: "habits", extSub: "modules" };
+  if (q === "extensions") {
+    return { tab: "extensions", planSub: "habits", extSub: sub === "ai" ? "ai" : "modules" };
+  }
+  if (q === "analytics" || q === "studio" || q === "timetable") {
+    return { tab: q, planSub: "habits", extSub: "modules" };
+  }
+  return { tab: "timetable", planSub: "habits", extSub: "modules" };
 }
 
 export default function App() {
   const initialRoute = useMemo(() => parseInitialTab(), []);
+  const cachedBootWp = useMemo(() => loadCachedBootWallpaper(), []);
+  const mainShownRef = useRef(false);
   const [boot, setBoot] = useState<BootstrapPayload | null>(null);
   const [packs, setPacks] = useState<PetPack[]>([DEFAULT_PRISM_PACK]);
+  const [packsLoaded, setPacksLoaded] = useState(false);
   const [aiStatus, setAiStatus] = useState<AiIntegrationStatus | null>(null);
   const [aiInstalling, setAiInstalling] = useState(false);
 
   const [activeTab, setActiveTab] = useState<ActiveTab>(initialRoute.tab);
   const [planSubTab, setPlanSubTab] = useState<PlanSubTab>(initialRoute.planSub);
+  const [extSubTab, setExtSubTab] = useState<ExtensionsSubTab>(initialRoute.extSub);
   const [visitedTabs, setVisitedTabs] = useState<Set<ActiveTab>>(
     () => new Set([initialRoute.tab]),
   );
@@ -76,7 +119,6 @@ export default function App() {
   });
   const [activeModuleRoute, setActiveModuleRoute] = useState<string | null>(null);
   const [activeModuleSignalId, setActiveModuleSignalId] = useState<string | null>(null);
-  const [moduleDrawerOpen, setModuleDrawerOpen] = useState(false);
 
   const selectTab = useCallback((next: ActiveTab) => {
     setActiveModuleId(null);
@@ -88,6 +130,34 @@ export default function App() {
       return copy;
     });
   }, []);
+
+  const openExtensions = useCallback(
+    (sub: ExtensionsSubTab = "modules") => {
+      setSelectedId(null);
+      setExtSubTab(sub);
+      selectTab("extensions");
+    },
+    [selectTab],
+  );
+
+  const revealMainWindow = useCallback(() => {
+    if (mainShownRef.current || !isTauri()) return;
+    mainShownRef.current = true;
+    import("@tauri-apps/api/window")
+      .then(({ getCurrentWindow }) => getCurrentWindow().show())
+      .catch(() => {});
+  }, []);
+
+  // Fast 380ms safety reveal so window never stays hidden on cold start even if a wallpaper asset is missing
+  useEffect(() => {
+    if (!isTauri()) return;
+    const t = window.setTimeout(() => {
+      if (!settingsRef.current.start_minimized_to_pet) {
+        revealMainWindow();
+      }
+    }, 380);
+    return () => window.clearTimeout(t);
+  }, [revealMainWindow]);
 
   const [selectedId, setSelectedId] = useState<string | null>(
     () => new URLSearchParams(window.location.search).get("open"),
@@ -192,6 +262,7 @@ export default function App() {
     void refreshAiStatus();
     api.listPacks().then((list) => {
       setPacks(list);
+      setPacksLoaded(true);
       const params = new URLSearchParams(window.location.search);
       const qPack = params.get("pack");
       const qTheme = params.get("theme");
@@ -203,7 +274,7 @@ export default function App() {
       if (qTab === "daily") {
         setPlanSubTab("habits");
         selectTab("plan");
-      } else if (qTab === "timetable" || qTab === "plan" || qTab === "analytics" || qTab === "studio") {
+      } else if (qTab === "timetable" || qTab === "plan" || qTab === "analytics" || qTab === "extensions" || qTab === "studio") {
         selectTab(qTab);
       }
       if (qOpen) setSelectedId(qOpen);
@@ -260,7 +331,6 @@ export default function App() {
   const handleOpenModule = useCallback(
     (moduleId: string, route?: string | null, signalId?: string | null) => {
       setSelectedId(null);
-      setModuleDrawerOpen(false);
       setActiveModuleId(moduleId);
       setActiveModuleRoute(route ?? null);
       setActiveModuleSignalId(signalId ?? null);
@@ -322,7 +392,6 @@ export default function App() {
           if (id) {
             setActiveModuleId(null);
             selectTab("timetable");
-            setModuleDrawerOpen(false);
             setSelectedId(id);
           }
         }),
@@ -351,7 +420,6 @@ export default function App() {
       const s = shortcut.toLowerCase();
       if (s === "escape") {
         if (showcaseMode) setShowcaseMode(false);
-        else if (moduleDrawerOpen) setModuleDrawerOpen(false);
         else if (selectedId) setSelectedId(null);
         else if (activeModuleId) setActiveModuleId(null);
         return;
@@ -373,7 +441,7 @@ export default function App() {
         }
       }
     },
-    [showcaseMode, moduleDrawerOpen, selectedId, activeModuleId, selectTab, handleOpenModule],
+    [showcaseMode, selectedId, activeModuleId, selectTab, handleOpenModule],
   );
 
   // Global keyboard shortcuts (Esc, N, Ctrl+1..8)
@@ -383,9 +451,6 @@ export default function App() {
         if (showcaseMode) {
           e.preventDefault();
           setShowcaseMode(false);
-        } else if (moduleDrawerOpen) {
-          e.preventDefault();
-          setModuleDrawerOpen(false);
         } else if (selectedId) {
           e.preventDefault();
           setSelectedId(null);
@@ -423,7 +488,7 @@ export default function App() {
       window.removeEventListener("keydown", onKey);
       document.removeEventListener("visibilitychange", onVis);
     };
-  }, [showcaseMode, moduleDrawerOpen, selectedId, handleForwardHotkey]);
+  }, [showcaseMode, selectedId, handleForwardHotkey]);
 
   const settings = boot?.settings ?? DEFAULT_SETTINGS;
   settingsRef.current = settings;
@@ -442,6 +507,7 @@ export default function App() {
   const effectiveTheme: "obsidian" | "daylight" = (() => {
     const qTheme = new URLSearchParams(window.location.search).get("theme");
     if (!boot && (qTheme === "daylight" || qTheme === "obsidian")) return qTheme;
+    if (!boot && cachedBootWp) return cachedBootWp.theme;
     return settings.theme === "system"
       ? window.matchMedia?.("(prefers-color-scheme: light)").matches
         ? "daylight"
@@ -843,23 +909,78 @@ export default function App() {
     }
   }, [markLocalMutation, refresh, pushToast]);
 
+  const handleInstallAiTargets = useCallback(
+    async (targets: string[] = []) => {
+      setAiInstalling(true);
+      try {
+        const res = await api.installAiIntegration(targets);
+        setAiStatus(res.status);
+        pushToast(
+          "success",
+          res.installed_clients.length > 0
+            ? `已接入 ${res.installed_clients.length} 个 AI 助手`
+            : "AI 助手已是最新配置",
+        );
+      } catch (err) {
+        pushToast("error", `接入 AI 失败：${String(err)}`);
+      } finally {
+        setAiInstalling(false);
+      }
+    },
+    [pushToast],
+  );
+
+  const handleUninstallAiClient = useCallback(
+    async (targetId: string) => {
+      setAiInstalling(true);
+      try {
+        const st = await api.uninstallAiSkill(targetId);
+        setAiStatus(st);
+        pushToast("info", "已移除该客户端的 VetroBox 技能文件");
+      } catch (err) {
+        pushToast("error", `移除失败：${String(err)}`);
+      } finally {
+        setAiInstalling(false);
+      }
+    },
+    [pushToast],
+  );
+
+  const handleAddCustomAiDir = useCallback(
+    async (dirPath: string) => {
+      setAiInstalling(true);
+      try {
+        const st = await api.addCustomAiSkillDir(dirPath);
+        setAiStatus(st);
+        pushToast("success", "已添加自定义 Skills 目录并完成同步");
+      } catch (err) {
+        pushToast("error", `添加目录失败：${String(err)}`);
+      } finally {
+        setAiInstalling(false);
+      }
+    },
+    [pushToast],
+  );
+
+  const handleRemoveCustomAiDir = useCallback(
+    async (dirPath: string) => {
+      setAiInstalling(true);
+      try {
+        const st = await api.removeCustomAiSkillDir(dirPath);
+        setAiStatus(st);
+        pushToast("info", "已移除自定义 Skills 目录");
+      } catch (err) {
+        pushToast("error", `移除目录失败：${String(err)}`);
+      } finally {
+        setAiInstalling(false);
+      }
+    },
+    [pushToast],
+  );
+
   const handleQuickInstallAi = useCallback(async () => {
-    setAiInstalling(true);
-    try {
-      const res = await api.installAiIntegration();
-      setAiStatus(res.status);
-      pushToast(
-        "success",
-        res.installed_clients.length > 0
-          ? `已接入 ${res.installed_clients.length} 个本机 AI 助手`
-          : "本机 AI 助手已是最新配置",
-      );
-    } catch (err) {
-      pushToast("error", `接入 AI 失败：${String(err)}`);
-    } finally {
-      setAiInstalling(false);
-    }
-  }, [pushToast]);
+    await handleInstallAiTargets([]);
+  }, [handleInstallAiTargets]);
 
   const handleSeedDemo = useCallback(async () => {
     setDemoBusy(true);
@@ -920,12 +1041,10 @@ export default function App() {
   );
 
   const handleToggleSelectItem = useCallback((id: string) => {
-    setModuleDrawerOpen(false);
     setSelectedId((cur) => (cur === id ? null : id));
   }, []);
 
   const handleSelectItemDirect = useCallback((id: string) => {
-    setModuleDrawerOpen(false);
     setSelectedId(id);
   }, []);
 
@@ -1048,17 +1167,44 @@ export default function App() {
     );
   }, [settings.pure_mode, settings.active_bg_id, activePack]);
 
+  const usingBootCache = (!boot || !packsLoaded) && Boolean(cachedBootWp);
+  const resolvedPureMode = usingBootCache ? Boolean(cachedBootWp?.pureMode) : settings.pure_mode;
   const activeBgUrl = useMemo(() => {
-    if (settings.pure_mode) return null;
+    if (resolvedPureMode) return null;
+    if (usingBootCache) return cachedBootWp?.imageUrl ?? null;
     return activeBg?.url ?? sysWallpaper ?? null;
-  }, [settings.pure_mode, activeBg, sysWallpaper]);
+  }, [resolvedPureMode, usingBootCache, cachedBootWp, activeBg, sysWallpaper]);
 
   const activeBgVideoUrl = useMemo(() => {
-    if (settings.pure_mode || settings.breath_mode === "off") return null;
+    if (resolvedPureMode) return null;
+    if (usingBootCache) return cachedBootWp?.videoUrl ?? null;
+    if (settings.breath_mode === "off") return null;
     return activeBg?.videoUrl ?? null;
-  }, [settings.pure_mode, settings.breath_mode, activeBg]);
+  }, [resolvedPureMode, usingBootCache, cachedBootWp, settings.breath_mode, activeBg]);
 
-  const activeBgPosition = activeBg?.objectPosition || "72% center";
+  const activeBgPosition = usingBootCache
+    ? cachedBootWp?.objectPosition || "72% center"
+    : activeBg?.objectPosition || "72% center";
+
+  // Persist last active wallpaper metadata so cold start paints frame 0 immediately without waiting for boot IPC
+  useEffect(() => {
+    if (!boot || !packsLoaded) return;
+    try {
+      const payload: CachedBootWallpaper = {
+        imageUrl: settings.pure_mode ? null : activeBg?.url ?? null,
+        videoUrl:
+          settings.pure_mode || settings.breath_mode === "off"
+            ? null
+            : activeBg?.videoUrl ?? null,
+        objectPosition: activeBg?.objectPosition || "72% center",
+        pureMode: settings.pure_mode,
+        theme: effectiveTheme,
+      };
+      window.localStorage.setItem(BOOT_WALLPAPER_CACHE_KEY, JSON.stringify(payload));
+    } catch {
+      // ignore storage errors
+    }
+  }, [boot, packsLoaded, settings.pure_mode, settings.breath_mode, activeBg, effectiveTheme]);
 
   useEffect(() => {
     if (settings.pure_mode || settings.breath_mode === "off" || packs.length <= 1) return;
@@ -1172,11 +1318,17 @@ export default function App() {
           imageUrl={activeBgUrl}
           videoUrl={activeBgVideoUrl}
           objectPosition={activeBgPosition}
-          pureMode={settings.pure_mode}
+          pureMode={resolvedPureMode}
           showcaseMode={showcaseMode}
           playVideo={allowBgVideoPlay}
           theme={effectiveTheme}
           glassBlurPx={effectiveGlassBlur}
+          expectingMedia={Boolean(activeBgUrl || activeBgVideoUrl)}
+          onFirstFrameReady={() => {
+            if (!settingsRef.current.start_minimized_to_pet) {
+              revealMainWindow();
+            }
+          }}
         />
       </div>
 
@@ -1235,7 +1387,6 @@ export default function App() {
             onOpenItem={(id) => {
               setActiveModuleId(null);
               selectTab("timetable");
-              setModuleDrawerOpen(false);
               setSelectedId(id);
             }}
           />
@@ -1273,10 +1424,7 @@ export default function App() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      setSelectedId(null);
-                      setModuleDrawerOpen(true);
-                    }}
+                    onClick={() => openExtensions("modules")}
                     className="h-7 px-3 rounded-full text-[12px] font-medium bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                   >
                     <Radio className="w-3 h-3" />
@@ -1294,10 +1442,7 @@ export default function App() {
               activeModuleId={activeModuleId}
               onTabChange={selectTab}
               onSelectModule={(modId) => handleOpenModule(modId)}
-              onOpenModuleDrawer={() => {
-                setSelectedId(null);
-                setModuleDrawerOpen((v) => !v);
-              }}
+              onOpenModuleDrawer={() => openExtensions("modules")}
               modules={boot?.modules ?? []}
               pulseWidgets={boot?.pulse_widgets ?? []}
               signals={boot?.signals ?? []}
@@ -1380,10 +1525,7 @@ export default function App() {
                         setPlanSubTab("backlog");
                         selectTab("plan");
                       }}
-                      onOpenModuleDrawer={() => {
-                        setSelectedId(null);
-                        setModuleDrawerOpen(true);
-                      }}
+                      onOpenModuleDrawer={() => openExtensions("modules")}
                       onQuickInstallAi={() => void handleQuickInstallAi()}
                       onOpenModule={(modId, route) => handleOpenModule(modId, route)}
                       onActSignal={handleActSignalObj}
@@ -1442,6 +1584,35 @@ export default function App() {
                   </div>
                 )}
 
+                {/* Core Tab 4: 扩展 (Full-Stage Sub-Workbenches + 2026 AI Assistants Hub) */}
+                {visitedTabs.has("extensions") && (
+                  <div
+                    className={
+                      !activeModuleId && activeTab === "extensions"
+                        ? "tab-pane flex-1 min-w-0 min-h-0 flex"
+                        : "hidden"
+                    }
+                  >
+                    <ExtensionsView
+                      initialSubTab={extSubTab}
+                      modules={boot.modules}
+                      aiStatus={aiStatus}
+                      aiInstalling={aiInstalling}
+                      onLinkModule={handleLinkModule}
+                      onToggleModule={handleToggleModule}
+                      onRemoveModule={handleRemoveModule}
+                      onOpenModule={(modId) => handleOpenModule(modId)}
+                      onSendTestSignal={handleSendTestSignal}
+                      onInstallAiTargets={handleInstallAiTargets}
+                      onUninstallAiClient={handleUninstallAiClient}
+                      onSyncAiSkills={handleSyncAiSkills}
+                      onAddCustomAiDir={handleAddCustomAiDir}
+                      onRemoveCustomAiDir={handleRemoveCustomAiDir}
+                      onNotify={(msg) => pushToast("info", msg)}
+                    />
+                  </div>
+                )}
+
                 {/* Bottom Settings: 外观、桌宠与设置 */}
                 {visitedTabs.has("studio") && (
                   <div
@@ -1490,53 +1661,35 @@ export default function App() {
                   onError={(m) => pushToast("error", m)}
                 />
 
-                {/* Right Slide-in Drawers (mutually exclusive) */}
-                {moduleDrawerOpen ? (
-                  <ModuleConnectDrawer
-                    open={moduleDrawerOpen}
-                    modules={boot.modules}
-                    aiStatus={aiStatus}
-                    aiInstalling={aiInstalling}
-                    onClose={() => setModuleDrawerOpen(false)}
-                    onLinkModule={handleLinkModule}
-                    onToggleModule={handleToggleModule}
-                    onRemoveModule={handleRemoveModule}
-                    onOpenModule={(modId) => handleOpenModule(modId)}
-                    onSendTestSignal={handleSendTestSignal}
-                    onInstallAi={handleQuickInstallAi}
-                    onSyncAiSkills={handleSyncAiSkills}
-                    onNotify={(msg) => pushToast("info", msg)}
-                  />
-                ) : (
-                  <AnchorDrawer
-                    item={selectedItem}
-                    activeFocusItemId={boot.active_focus?.item_id ?? null}
-                    focusPaused={
-                      Boolean(boot.active_focus) &&
-                      focusPause.sessionId === boot.active_focus?.id &&
-                      focusPause.paused
-                    }
-                    onClose={() => setSelectedId(null)}
-                    onUpdatePlaybook={handleUpdatePlaybook}
-                    onComplete={handleComplete}
-                    onReopen={async (id) => {
-                      markLocalMutation();
-                      await api.updateItem(id, { status: "pending" });
-                      await refresh();
-                    }}
-                    onSkip={handleSkip}
-                    onDelete={handleDelete}
-                    onSaveNote={async (id, note) => {
-                      markLocalMutation();
-                      await api.updateItem(id, { completion_note: note });
-                      await refresh();
-                      pushToast("success", "已保存备注");
-                    }}
-                    onStartFocus={(id) => handleStartFocus(id)}
-                    onToggleFocusPause={handleToggleFocusPause}
-                    onCopySuccess={(msg) => pushToast("info", msg)}
-                  />
-                )}
+                {/* Right Slide-in Item Detail Drawer */}
+                <AnchorDrawer
+                  item={selectedItem}
+                  activeFocusItemId={boot.active_focus?.item_id ?? null}
+                  focusPaused={
+                    Boolean(boot.active_focus) &&
+                    focusPause.sessionId === boot.active_focus?.id &&
+                    focusPause.paused
+                  }
+                  onClose={() => setSelectedId(null)}
+                  onUpdatePlaybook={handleUpdatePlaybook}
+                  onComplete={handleComplete}
+                  onReopen={async (id) => {
+                    markLocalMutation();
+                    await api.updateItem(id, { status: "pending" });
+                    await refresh();
+                  }}
+                  onSkip={handleSkip}
+                  onDelete={handleDelete}
+                  onSaveNote={async (id, note) => {
+                    markLocalMutation();
+                    await api.updateItem(id, { completion_note: note });
+                    await refresh();
+                    pushToast("success", "已保存备注");
+                  }}
+                  onStartFocus={(id) => handleStartFocus(id)}
+                  onToggleFocusPause={handleToggleFocusPause}
+                  onCopySuccess={(msg) => pushToast("info", msg)}
+                />
               </>
             )}
           </main>
@@ -1585,7 +1738,6 @@ export default function App() {
             onOpenDetail={(id) => {
               setActiveModuleId(null);
               selectTab("timetable");
-              setModuleDrawerOpen(false);
               setSelectedId(id);
             }}
           />

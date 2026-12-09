@@ -204,6 +204,7 @@ export interface AppSettings {
   pet_y: number;
   pet_scale: number;
   evening_checkin_hhmm: string;
+  custom_skill_dirs?: string[];
 }
 
 export interface PackBackground {
@@ -516,6 +517,8 @@ export interface ReminderPayload {
 export interface AiClientStatus {
   id: string;
   name: string;
+  category?: "universal" | "global" | "domestic" | "custom" | string;
+  custom?: boolean;
   detected: boolean;
   installed: boolean;
   up_to_date: boolean;
@@ -568,4 +571,4 @@ export interface DemoSeedResult {
   cleared_previous: number;
 }
 
-export type ActiveTab = "timetable" | "plan" | "analytics" | "studio";
+export type ActiveTab = "timetable" | "plan" | "analytics" | "extensions" | "studio";

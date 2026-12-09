@@ -183,7 +183,7 @@ export const DailyMatrixView = memo(function DailyMatrixView({
             每日习惯
           </h1>
           <p className="text-[12px] text-[var(--text-muted)] m-0 mt-1 tabular">
-            每天 <strong className="text-[var(--text-primary)]">{rolloverHhmm}</strong> 重置 · 今日点击直接打卡，历史日期点击可补卡或修改
+            每天 <strong className="text-[var(--text-primary)]">{rolloverHhmm}</strong> 重置 · 今日点击直接打卡，历史日期点击可补打卡或修改
           </p>
         </div>
 
@@ -308,10 +308,10 @@ export const DailyMatrixView = memo(function DailyMatrixView({
                           : st === "skipped"
                             ? `${d.date} 已跳过${occ?.skip_reason ? `（${occ.skip_reason}）` : ""}（点击修改）`
                             : st === "unsettled"
-                              ? `${d.date} 待确认（点击补卡或跳过）`
+                              ? `${d.date} 待确认（点击补打卡或跳过）`
                               : st === "missed"
                                 ? `${d.date} 未完成（点击修改）`
-                                : `${d.date} 未打卡（点击补卡）`;
+                                : `${d.date} 未打卡（点击补打卡）`;
                       return (
                         <td
                           key={d.date}
@@ -398,11 +398,11 @@ export const DailyMatrixView = memo(function DailyMatrixView({
           <div
             ref={menuRef}
             role="menu"
-            className="lg-popover anim-fade-up fixed w-[228px] rounded-2xl p-2 flex flex-col gap-1 z-[1600]"
+            className="lg-popover anim-fade-up fixed w-[236px] rounded-2xl p-2.5 flex flex-col gap-1 z-[1600]"
             style={{ left: menuPos.left, top: menuPos.top }}
           >
-            <div className="px-2 pt-1 pb-1.5 border-b border-[var(--hairline)]">
-              <div className="text-[12px] font-semibold text-[var(--text-primary)] truncate">
+            <div className="px-2.5 pt-1 pb-2 border-b border-[var(--hairline)]">
+              <div className="text-[12.5px] font-semibold text-[var(--text-primary)] truncate">
                 {menu.title}
               </div>
               <div className="text-[11px] text-[var(--text-muted)] tabular mt-0.5">
@@ -411,90 +411,106 @@ export const DailyMatrixView = memo(function DailyMatrixView({
               </div>
             </div>
 
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => applyStatus("completed")}
-              className={`h-8 px-2.5 rounded-xl text-[12px] flex items-center justify-between gap-2 cursor-pointer transition-colors ${
-                menu.status === "completed"
-                  ? "bg-[var(--ok-soft)] text-[var(--ok)] font-medium"
-                  : "text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)]"
-              }`}
-            >
-              <span className="inline-flex items-center gap-2">
-                <Check className="w-3.5 h-3.5 text-[var(--ok)] stroke-[2.5]" />
-                {menu.isToday ? "标记完成" : "补卡完成"}
-              </span>
-              {menu.status === "completed" && <span className="text-[11px]">当前</span>}
-            </button>
+            <div className="flex flex-col gap-1 pt-0.5">
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => applyStatus("completed")}
+                className={`w-full h-8 px-2.5 rounded-xl text-[12px] flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                  menu.status === "completed"
+                    ? "bg-[var(--ok-soft)] text-[var(--ok)] font-medium"
+                    : "text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)]"
+                }`}
+              >
+                <span className="inline-flex items-center gap-2.5 min-w-0">
+                  <span className="w-4 h-4 flex items-center justify-center shrink-0">
+                    <Check className="w-3.5 h-3.5 text-[var(--ok)] stroke-[2.5]" />
+                  </span>
+                  <span className="truncate">{menu.isToday ? "标记完成" : "补打卡"}</span>
+                </span>
+                {menu.status === "completed" && (
+                  <span className="text-[11px] shrink-0">当前</span>
+                )}
+              </button>
 
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => setShowSkipReasons((v) => !v)}
-              className={`h-8 px-2.5 rounded-xl text-[12px] flex items-center justify-between gap-2 cursor-pointer transition-colors ${
-                menu.status === "skipped"
-                  ? "bg-[var(--glass-active-pill)] text-[var(--text-primary)] font-medium"
-                  : "text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)]"
-              }`}
-            >
-              <span className="inline-flex items-center gap-2">
-                <FastForward className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
-                跳过（不中断连续）
-              </span>
-              {menu.status === "skipped" && <span className="text-[11px] text-[var(--text-muted)]">当前</span>}
-            </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => setShowSkipReasons((v) => !v)}
+                className={`w-full h-8 px-2.5 rounded-xl text-[12px] flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                  menu.status === "skipped"
+                    ? "bg-[var(--glass-active-pill)] text-[var(--text-primary)] font-medium"
+                    : "text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)]"
+                }`}
+              >
+                <span className="inline-flex items-center gap-2.5 min-w-0">
+                  <span className="w-4 h-4 flex items-center justify-center shrink-0">
+                    <FastForward className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                  </span>
+                  <span className="truncate">跳过（不中断连续）</span>
+                </span>
+                {menu.status === "skipped" && (
+                  <span className="text-[11px] text-[var(--text-muted)] shrink-0">当前</span>
+                )}
+              </button>
 
-            {showSkipReasons && (
-              <div className="px-2 py-1.5 rounded-xl bg-[var(--glass-surface-soft)] border border-[var(--hairline)] flex flex-wrap gap-1">
-                {SKIP_REASONS.map((r) => (
+              {showSkipReasons && (
+                <div className="mx-1 px-2 py-1.5 rounded-xl bg-[var(--glass-surface-soft)] border border-[var(--hairline)] flex flex-wrap gap-1">
+                  {SKIP_REASONS.map((r) => (
+                    <button
+                      key={r}
+                      type="button"
+                      onClick={() => applyStatus("skipped", r)}
+                      className="px-2 py-0.5 rounded-md text-[11px] bg-[var(--glass-surface)] border border-[var(--hairline)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer"
+                    >
+                      {r}
+                    </button>
+                  ))}
                   <button
-                    key={r}
                     type="button"
-                    onClick={() => applyStatus("skipped", r)}
-                    className="px-2 py-0.5 rounded-md text-[11px] bg-[var(--glass-surface)] border border-[var(--hairline)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer"
+                    onClick={() => applyStatus("skipped")}
+                    className="px-2 py-0.5 rounded-md text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
                   >
-                    {r}
+                    直接跳过
                   </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => applyStatus("skipped")}
-                  className="px-2 py-0.5 rounded-md text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-                >
-                  直接跳过
-                </button>
-              </div>
-            )}
+                </div>
+              )}
 
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => applyStatus("missed")}
-              className={`h-8 px-2.5 rounded-xl text-[12px] flex items-center justify-between gap-2 cursor-pointer transition-colors ${
-                menu.status === "missed"
-                  ? "bg-[var(--danger-soft)] text-[var(--danger)] font-medium"
-                  : "text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)]"
-              }`}
-            >
-              <span className="inline-flex items-center gap-2">
-                <X className="w-3.5 h-3.5 text-[var(--danger)]" />
-                记为未完成
-              </span>
-              {menu.status === "missed" && <span className="text-[11px]">当前</span>}
-            </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => applyStatus("missed")}
+                className={`w-full h-8 px-2.5 rounded-xl text-[12px] flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                  menu.status === "missed"
+                    ? "bg-[var(--danger-soft)] text-[var(--danger)] font-medium"
+                    : "text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)]"
+                }`}
+              >
+                <span className="inline-flex items-center gap-2.5 min-w-0">
+                  <span className="w-4 h-4 flex items-center justify-center shrink-0">
+                    <X className="w-3.5 h-3.5 text-[var(--danger)]" />
+                  </span>
+                  <span className="truncate">记为未完成</span>
+                </span>
+                {menu.status === "missed" && (
+                  <span className="text-[11px] shrink-0">当前</span>
+                )}
+              </button>
+            </div>
 
             {menu.status !== "pending" && (
               <>
-                <div className="h-px bg-[var(--hairline)] my-0.5" />
+                <div className="mx-2 h-px bg-[var(--hairline)] my-0.5" />
                 <button
                   type="button"
                   role="menuitem"
                   onClick={() => applyStatus("pending")}
-                  className="h-8 px-2.5 rounded-xl text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] flex items-center gap-2 cursor-pointer transition-colors"
+                  className="w-full h-8 px-2.5 rounded-xl text-[12px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] flex items-center gap-2.5 cursor-pointer transition-colors"
                 >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  清除状态
+                  <span className="w-4 h-4 flex items-center justify-center shrink-0">
+                    <RotateCcw className="w-3.5 h-3.5" />
+                  </span>
+                  <span>清除状态</span>
                 </button>
               </>
             )}

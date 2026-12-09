@@ -521,7 +521,7 @@ export function TopBar({
                                   }
                                   className="h-7 px-2.5 rounded-lg text-[11.5px] font-medium inline-flex items-center gap-1 bg-[var(--ok-soft)] text-[var(--ok)] hover:brightness-110 cursor-pointer whitespace-nowrap"
                                 >
-                                  <Check className="w-3 h-3" /> 补卡
+                                  <Check className="w-3 h-3" /> 补打卡
                                 </button>
                               )}
                               {onSkipDaily && (

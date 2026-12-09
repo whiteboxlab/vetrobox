@@ -158,7 +158,7 @@ export function RolloverPill({
                                 }
                                 className="h-7 px-2.5 rounded-lg text-[12px] font-medium inline-flex items-center gap-1 bg-[var(--ok-soft)] text-[var(--ok)] hover:brightness-110 cursor-pointer whitespace-nowrap"
                               >
-                                <Check className="w-3 h-3" /> 补卡
+                                <Check className="w-3 h-3" /> 补打卡
                               </button>
                               <button
                                 type="button"

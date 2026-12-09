@@ -359,6 +359,8 @@ pub struct AppSettings {
     pub pet_y: i32,
     pub pet_scale: f64,
     pub evening_checkin_hhmm: String,
+    #[serde(default)]
+    pub custom_skill_dirs: Vec<String>,
 }
 
 impl Default for AppSettings {
@@ -382,6 +384,7 @@ impl Default for AppSettings {
             pet_y: -1,
             pet_scale: 1.0,
             evening_checkin_hhmm: "22:00".to_string(),
+            custom_skill_dirs: Vec::new(),
         }
     }
 }
