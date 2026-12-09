@@ -39,9 +39,11 @@ export interface PetBubbleState {
   hitCount?: number;
   /** Coalesced digest items (when kind === "digest") */
   digestItems?: PetDigestEntry[];
-  /** Custom inline button labels for signal actions */
+  /** Custom inline button labels & semantic action types for signal actions */
   primaryLabel?: string;
   secondaryLabel?: string;
+  primaryActionType?: string;
+  secondaryActionType?: string;
   /** Origin AI agent key (claude / gemini / deepseek / gpt / manual) */
   agent?: string;
   /** Compact overdue duration pill (e.g. "2小时") */
@@ -158,6 +160,32 @@ export function PetSpeechBubble({
       ? "w-[286px] max-w-full"
       : "w-[304px] max-w-[316px]";
 
+  const displayModuleLabel = (() => {
+    const raw = bubble.moduleLabel?.trim();
+    if (!raw) return null;
+    const aiPref = raw.match(/^AI\s*[·:]\s*(.+)$/i);
+    if (aiPref) {
+      return `AI 确认 · ${getAgentStyle(aiPref[1]).label}`;
+    }
+    return raw;
+  })();
+
+  const renderActionIcon = (actionType?: string, isSecondary = false) => {
+    if (actionType === "enqueue" || actionType === "promote_to_item" || actionType === "webhook") {
+      return <Check className="w-3.5 h-3.5 stroke-[2.4]" />;
+    }
+    if (actionType === "dismiss") {
+      return <X className="w-3.5 h-3.5" />;
+    }
+    if (actionType === "snooze") {
+      return <Clock className="w-3 h-3" />;
+    }
+    if (actionType === "open_url" || actionType === "navigate_module") {
+      return <ExternalLink className="w-3 h-3" />;
+    }
+    return isSecondary ? <Clock className="w-3 h-3" /> : <ExternalLink className="w-3 h-3" />;
+  };
+
   return (
     <div
       key={bubble.id}
@@ -238,8 +266,8 @@ export function PetSpeechBubble({
                 )}
                 {renderToneDot(bubble.tone ?? (bubble.signalId ? "warn" : undefined))}
                 <span className="text-[11.5px] font-semibold text-[var(--text-primary)] truncate">
-                  {bubble.moduleLabel
-                    ? bubble.moduleLabel
+                  {displayModuleLabel
+                    ? displayModuleLabel
                     : isPrism
                       ? "日程提醒"
                       : pack.name}
@@ -295,7 +323,7 @@ export function PetSpeechBubble({
                     onClick={() => onSignalPrimary(bubble)}
                     className="flex-1 h-7.5 px-3 rounded-xl text-[11.5px] font-semibold inline-flex items-center justify-center gap-1 bg-[var(--text-primary)] text-[var(--bg-base)] hover:opacity-90 cursor-pointer whitespace-nowrap transition-opacity"
                   >
-                    <ExternalLink className="w-3 h-3" />
+                    {renderActionIcon(bubble.primaryActionType, false)}
                     {bubble.primaryLabel || "去处理"}
                   </button>
                   {onSignalMute && (
@@ -304,7 +332,7 @@ export function PetSpeechBubble({
                       onClick={() => onSignalMute(bubble, 15)}
                       className="h-7.5 px-2.5 rounded-xl text-[11.5px] font-medium inline-flex items-center justify-center gap-1 bg-[var(--bubble-inset-bg)] border border-[var(--hairline)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer whitespace-nowrap tabular-nums"
                     >
-                      <Clock className="w-3 h-3" />
+                      {renderActionIcon(bubble.secondaryActionType, true)}
                       {bubble.secondaryLabel || "15m"}
                     </button>
                   )}
@@ -441,7 +469,7 @@ export function PetSpeechBubble({
                   style={{ background: "var(--danger)" }}
                 />
                 <span className="text-[11.5px] font-semibold text-[var(--text-primary)] truncate">
-                  {bubble.moduleLabel || "系统告警"}
+                  {displayModuleLabel || "系统告警"}
                 </span>
                 <span
                   className="text-[11px] font-semibold shrink-0"

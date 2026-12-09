@@ -338,6 +338,8 @@ export default function PetApp() {
             hitCount: sig.hit_count,
             primaryLabel: primaryAct?.label || "去处理",
             secondaryLabel: secondaryAct?.label || "15m",
+            primaryActionType: primaryAct?.type,
+            secondaryActionType: secondaryAct?.type,
             autoHideMs: 14000,
           },
           "remind",
@@ -424,7 +426,9 @@ export default function PetApp() {
             metricDelta: sig.metric?.delta ?? undefined,
             hitCount: sig.hit_count,
             primaryLabel: primaryAct?.label || "立即排查",
-            secondaryLabel: "静音 30m",
+            secondaryLabel: sig.actions[1]?.label || "静音 30m",
+            primaryActionType: primaryAct?.type,
+            secondaryActionType: sig.actions[1]?.type ?? "snooze",
             autoHideMs: undefined, // sticky until user acts, mutes, or closes
           },
           { moodOverride: "remind", dedupKey: decision.dedupKey, bounce: true },
@@ -1219,8 +1223,8 @@ export default function PetApp() {
       {bubble && (
         <div
           ref={bubbleRef}
-          className={`z-20 flex w-full ${
-            isLeftEdge ? "justify-end pl-12 pr-1" : "justify-start pl-1 pr-14"
+          className={`z-20 flex w-full -mb-3 ${
+            isLeftEdge ? "justify-end pl-9 pr-1" : "justify-start pl-1 pr-9"
           }`}
         >
           <PetSpeechBubble

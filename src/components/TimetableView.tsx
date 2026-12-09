@@ -1243,11 +1243,7 @@ export const TimetableView = memo(function TimetableView({
                                     <div className="tabular font-mono text-[12px] font-semibold text-[var(--text-primary)] leading-tight">
                                       {formatHM(it.start_at!)}
                                     </div>
-                                    {isOpen ? (
-                                      <div className="mt-0.5 text-[11px] text-[var(--text-muted)] whitespace-nowrap">
-                                        不限时长
-                                      </div>
-                                    ) : (
+                                    {!isOpen && (
                                       <div className="mt-0.5 tabular font-mono text-[11px] text-[var(--text-muted)] whitespace-nowrap">
                                         至{" "}
                                         {formatHM(
