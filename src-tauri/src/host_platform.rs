@@ -2077,4 +2077,135 @@ mod tests {
             let _ = std::fs::remove_dir_all(&root);
         });
     }
+
+    #[test]
+    fn dual_ipc_50_concurrent_notify_burst_with_bad_tokens_and_oversized_garbage() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let root = std::env::temp_dir().join(format!("vb-ipc-burst-{}", uuid::Uuid::now_v7()));
+            std::fs::create_dir_all(&root).unwrap();
+            let store = Arc::new(Mutex::new(Store::open_dir(&root).unwrap()));
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<HostNotify>();
+            let cb: NotifyCallback = Arc::new(move |ev| {
+                let _ = tx.send(ev);
+            });
+            let ep = start_dual_ipc_server(root.clone(), store, cb).await.unwrap();
+            let port = ep.port;
+            let good_token = ep.token.clone();
+
+            let mut tasks = Vec::new();
+            // 50 concurrent legitimate notify clients
+            for i in 0..50usize {
+                let tok = good_token.clone();
+                tasks.push(tokio::spawn(async move {
+                    let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port))
+                        .await
+                        .expect("connect valid client");
+                    let notice = TransientNotice {
+                        id: format!("burst-{i}"),
+                        agent: "stress-agent".to_string(),
+                        title: Some(format!("T{i}")),
+                        message: format!("第 {i} 条并发提醒"),
+                        level: "info".to_string(),
+                        created_at: i as i64,
+                    };
+                    let msg = vetrobox_core::ipc::IpcEvent {
+                        token: tok,
+                        event: "notify".to_string(),
+                        actor: "stress-agent".to_string(),
+                        message: Some(notice.message.clone()),
+                        item_id: None,
+                        payload: Some(serde_json::to_value(&notice).unwrap()),
+                    };
+                    let mut line = serde_json::to_string(&msg).unwrap();
+                    line.push('\n');
+                    s.write_all(line.as_bytes()).await.unwrap();
+                    let _ = s.shutdown().await;
+                }));
+            }
+            // 12 forged-token spoofing attempts
+            for i in 0..12usize {
+                tasks.push(tokio::spawn(async move {
+                    if let Ok(mut s) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
+                        let spoof = vetrobox_core::ipc::IpcEvent {
+                            token: format!("forged-token-{i}"),
+                            event: "notify".to_string(),
+                            actor: "attacker".to_string(),
+                            message: Some("SPOOF".to_string()),
+                            item_id: None,
+                            payload: Some(serde_json::json!({
+                                "id": format!("spoof-{i}"),
+                                "agent": "attacker",
+                                "message": "SPOOF",
+                                "level": "critical",
+                                "created_at": 1
+                            })),
+                        };
+                        let mut line = serde_json::to_string(&spoof).unwrap();
+                        line.push('\n');
+                        let _ = s.write_all(line.as_bytes()).await;
+                    }
+                }));
+            }
+            // Malformed JSON + oversized >80KB garbage + empty EOF clients
+            for bad_bytes in [
+                b"not valid json at all\n".to_vec(),
+                b"{}\n".to_vec(),
+                Vec::new(),
+                [vec![b'X'; 82_000], vec![b'\n']].concat(),
+            ] {
+                tasks.push(tokio::spawn(async move {
+                    if let Ok(mut s) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await {
+                        let _ = s.write_all(&bad_bytes).await;
+                        let _ = s.shutdown().await;
+                    }
+                }));
+            }
+
+            for t in tasks {
+                t.await.unwrap();
+            }
+
+            let mut received = std::collections::HashSet::new();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+            while received.len() < 50 && tokio::time::Instant::now() < deadline {
+                match tokio::time::timeout(Duration::from_millis(400), rx.recv()).await {
+                    Ok(Some(HostNotify::Notice(n))) => {
+                        assert_ne!(n.agent, "attacker", "forged token notice must never pass!");
+                        received.insert(n.id);
+                    }
+                    Ok(Some(_)) => {}
+                    _ => break,
+                }
+            }
+            assert_eq!(received.len(), 50, "expected all 50 valid notices delivered");
+
+            // Confirm server remains responsive immediately after attack burst
+            let ok = vetrobox_core::ipc::try_notify_gui_with_payload(
+                &root,
+                "notify",
+                "post-check",
+                Some("alive".to_string()),
+                None,
+                Some(serde_json::json!({
+                    "id": "post-alive",
+                    "agent": "post-check",
+                    "message": "alive",
+                    "level": "info",
+                    "created_at": 999
+                })),
+            );
+            assert!(ok, "IPC server must remain responsive after burst");
+            let post = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            match post {
+                HostNotify::Notice(n) => assert_eq!(n.id, "post-alive"),
+                other => panic!("expected post-alive Notice, got {other:?}"),
+            }
+
+            let _ = std::fs::remove_dir_all(&root);
+        });
+    }
 }

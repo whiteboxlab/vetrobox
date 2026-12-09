@@ -12,6 +12,12 @@ import {
   type CreateFormState,
 } from "../workbenchLogic";
 import { formatSmartTime } from "../agentMeta";
+import {
+  defaultTodayDueMs,
+  formatRelativeAgo,
+  startOfWeekMon,
+  toLocalDateTimeInput,
+} from "../dateUtils";
 import type {
   DailyItemView,
   FocusSession,
@@ -350,5 +356,268 @@ describe("Now candidates, pulse tiles & helpers", () => {
       nowMs: BASE_NOW,
     });
     expect(sigFeed.actionableSignals.map((s) => s.id)).toEqual(["s-live"]);
+  });
+});
+
+describe("Adversarial stress, year-boundary & edge-case guarantees", () => {
+  it("handles 500 mixed items with strict sorting, zero cross-bucket overlap, zero leaks and <25ms latency", () => {
+    const items: Item[] = [];
+    for (let i = 0; i < 500; i++) {
+      const bucket = i % 10;
+      if (bucket === 0) {
+        // Overdue todo
+        items.push(
+          makeItem({
+            id: `ov-${i}`,
+            status: "overdue",
+            start_at: BASE_NOW - (i + 10) * 60_000,
+            due_at: BASE_NOW - (i + 1) * 60_000,
+          }),
+        );
+      } else if (bucket === 1 || bucket === 2) {
+        // Started near-term todo (within 7 days)
+        items.push(
+          makeItem({
+            id: `near-${i}`,
+            start_at: BASE_NOW - 10_000,
+            due_at: BASE_NOW + ((i * 7919) % (6 * 86_400_000)) + 60_000,
+          }),
+        );
+      } else if (bucket === 3) {
+        // Started far-term todo (>7 days)
+        items.push(
+          makeItem({
+            id: `far-${i}`,
+            start_at: BASE_NOW - 10_000,
+            due_at: BASE_NOW + (8 + (i % 30)) * 86_400_000,
+          }),
+        );
+      } else if (bucket === 4) {
+        // Upcoming todo (future start_at)
+        const s = BASE_NOW + ((i * 3571) % (14 * 86_400_000)) + 120_000;
+        items.push(makeItem({ id: `up-${i}`, start_at: s, due_at: s + 3_600_000 }));
+      } else if (bucket === 5) {
+        // Untimed long
+        items.push(
+          makeItem({
+            id: `ul-${i}`,
+            time_kind: "untimed",
+            effort: "long",
+            due_at: null,
+            created_at: BASE_NOW - i * 1_000,
+          }),
+        );
+      } else if (bucket === 6) {
+        // Untimed short
+        items.push(
+          makeItem({
+            id: `us-${i}`,
+            time_kind: "untimed",
+            effort: "short",
+            due_at: null,
+            created_at: BASE_NOW - i * 1_000,
+          }),
+        );
+      } else if (bucket === 7) {
+        // Completed today or 10 days ago
+        items.push(
+          makeItem({
+            id: `done-${i}`,
+            status: "completed",
+            completed_at: i % 20 === 7 ? BASE_NOW - 300_000 : BASE_NOW - 10 * 86_400_000,
+          }),
+        );
+      } else if (bucket === 8) {
+        // Archived / skipped / soft-deleted (MUST NEVER LEAK)
+        items.push(
+          makeItem({
+            id: `leak-${i}`,
+            status: i % 3 === 0 ? "archived" : "skipped",
+            deleted_at: i % 3 === 1 ? BASE_NOW - 1000 : null,
+          }),
+        );
+      } else {
+        // Daily item (MUST NOT appear in todo/untimed buckets)
+        items.push(makeItem({ id: `daily-${i}`, time_kind: "untimed", is_daily: true, due_at: null }));
+      }
+    }
+
+    const t0 = performance.now();
+    const feed = buildUnifiedTodayFeed({
+      items,
+      modules: [],
+      signals: [],
+      anchorDate: new Date(BASE_NOW),
+      nowMs: BASE_NOW,
+    });
+    const elapsedMs = performance.now() - t0;
+    expect(elapsedMs).toBeLessThan(25);
+
+    // Zero cross-bucket overlap
+    const allIds = [
+      ...feed.startedNearTodos.map((i) => i.id),
+      ...feed.startedFarTodos.map((i) => i.id),
+      ...feed.upcomingTodos.map((i) => i.id),
+      ...feed.untimedItems.map((i) => i.id),
+      ...feed.completedToday.map((i) => i.id),
+    ];
+    expect(new Set(allIds).size).toBe(allIds.length);
+
+    // Zero leaked archived/skipped/deleted/daily items
+    for (const id of allIds) {
+      expect(id.startsWith("leak-")).toBe(false);
+      expect(id.startsWith("daily-")).toBe(false);
+    }
+
+    // Strict monotonic due_at ordering for startedNearTodos and startedFarTodos
+    for (let i = 1; i < feed.startedNearTodos.length; i++) {
+      expect(feed.startedNearTodos[i].due_at!).toBeGreaterThanOrEqual(
+        feed.startedNearTodos[i - 1].due_at!,
+      );
+    }
+    for (let i = 1; i < feed.startedFarTodos.length; i++) {
+      expect(feed.startedFarTodos[i].due_at!).toBeGreaterThanOrEqual(
+        feed.startedFarTodos[i - 1].due_at!,
+      );
+    }
+    // Strict monotonic start_at ordering for upcomingTodos
+    for (let i = 1; i < feed.upcomingTodos.length; i++) {
+      expect(feed.upcomingTodos[i].start_at!).toBeGreaterThanOrEqual(
+        feed.upcomingTodos[i - 1].start_at!,
+      );
+    }
+    // Untimed strictly groups all `long` before all `short`
+    const firstShortIdx = feed.untimedItems.findIndex((i) => i.effort !== "long");
+    const lastLongIdx = feed.untimedItems.map((i) => i.effort).lastIndexOf("long");
+    expect(lastLongIdx).toBeLessThan(firstShortIdx);
+    expect(feed.startedNearTodos.length).toBe(150);
+    expect(feed.startedFarTodos.length).toBe(50);
+    expect(feed.upcomingTodos.length).toBe(50);
+    expect(feed.untimedItems.length).toBe(100);
+    expect(feed.completedToday.length).toBe(25);
+  });
+
+  it("handles Dec 31 -> Jan 1 year boundary and dateUtils edge cases cleanly", () => {
+    const dec31 = new Date(2026, 11, 31, 23, 50, 0).getTime();
+    const jan1 = new Date(2027, 0, 1, 0, 15, 0).getTime();
+    const jan5 = new Date(2027, 0, 5, 9, 30, 0).getTime();
+
+    expect(formatSmartTime(jan1, dec31)).toBe("明天 00:15");
+    expect(formatSmartTime(jan5, dec31)).toBe("2027/1/5 09:30");
+
+    // defaultTodayDueMs falls back to +4h when within 20 minutes of 23:59
+    const dueNearMidnight = defaultTodayDueMs(dec31);
+    expect(dueNearMidnight).toBe(dec31 + 4 * 3_600_000);
+    const dueMorning = defaultTodayDueMs(new Date(2026, 11, 10, 10, 0, 0).getTime());
+    expect(new Date(dueMorning).getHours()).toBe(23);
+    expect(new Date(dueMorning).getMinutes()).toBe(59);
+
+    // toLocalDateTimeInput round-trip
+    const rtStr = toLocalDateTimeInput(jan5);
+    expect(rtStr).toBe("2027-01-05T09:30");
+    expect(new Date(rtStr).getTime()).toBe(jan5);
+
+    // formatRelativeAgo handles future clocks safely without negative strings
+    expect(formatRelativeAgo(dec31 + 60_000, dec31)).toBe("刚刚");
+    expect(formatRelativeAgo(dec31 - 5 * 60_000, dec31)).toBe("5m 前");
+    expect(formatRelativeAgo(dec31 - 3 * 3_600_000, dec31)).toBe("3h 前");
+    expect(formatRelativeAgo(dec31 - 2 * 86_400_000, dec31)).toBe("2天前");
+
+    // startOfWeekMon maps Sunday back to previous Monday (2026-12-13 Sun -> 2026-12-07 Mon)
+    const sun = new Date(2026, 11, 13, 21, 0, 0);
+    const mon = startOfWeekMon(sun);
+    expect(mon.getFullYear()).toBe(2026);
+    expect(mon.getMonth()).toBe(11);
+    expect(mon.getDate()).toBe(7);
+    expect(mon.getDay()).toBe(1);
+  });
+
+  it("sorts daily routines strictly across rollover hours 0, 3, 6, and 12", () => {
+    const list = [
+      makeDaily("d0030", "00:30", "00:30"),
+      makeDaily("d0559", "05:59", "05:59"),
+      makeDaily("d0600", "06:00", "06:00"),
+      makeDaily("d1200", "12:00", "12:00"),
+      makeDaily("d2330", "23:30", "23:30"),
+      makeDaily("dfree", "随时", null),
+    ];
+
+    expect(sortDailyViews(list, 0).map((d) => d.item.id)).toEqual([
+      "d0030",
+      "d0559",
+      "d0600",
+      "d1200",
+      "d2330",
+      "dfree",
+    ]);
+    expect(sortDailyViews(list, 6).map((d) => d.item.id)).toEqual([
+      "d0600",
+      "d1200",
+      "d2330",
+      "d0030",
+      "d0559",
+      "dfree",
+    ]);
+    expect(sortDailyViews(list, 12).map((d) => d.item.id)).toEqual([
+      "d1200",
+      "d2330",
+      "d0030",
+      "d0559",
+      "d0600",
+      "dfree",
+    ]);
+  });
+
+  it("rejects adversarial CreateModal edge inputs cleanly and sanitizes tags/durations", () => {
+    const form = (patch: Partial<CreateFormState> = {}): CreateFormState => ({
+      title: "合法标题",
+      bucket: "todo",
+      customStart: false,
+      startStr: "2026-12-10T10:00",
+      dueStr: "2026-12-10T18:00",
+      dailyHhmm: "",
+      dailyMin: "30",
+      effort: "short",
+      priority: "normal",
+      remind: "bubble",
+      tagsStr: "",
+      summaryMd: "",
+      stepsText: "",
+      linkText: "",
+      costNote: "",
+      ...patch,
+    });
+
+    expect(deriveCreateInput(form({ title: "   \t " }), BASE_NOW).ok).toBe(false);
+    expect(deriveCreateInput(form({ dueStr: "not-a-date" }), BASE_NOW).ok).toBe(false);
+    expect(
+      deriveCreateInput(form({ customStart: true, startStr: "bogus" }), BASE_NOW).ok,
+    ).toBe(false);
+    // customStart=false must ignore stale past/invalid startStr and anchor on BASE_NOW
+    const okAuto = deriveCreateInput(
+      form({ customStart: false, startStr: "bogus", tagsStr: "#tag1,  #tag2 , , tag3" }),
+      BASE_NOW,
+    );
+    expect(okAuto.ok).toBe(true);
+    if (okAuto.ok) {
+      expect(okAuto.input.start_at).toBe(BASE_NOW);
+      expect(okAuto.input.tags).toEqual(["tag1", "tag2", "tag3"]);
+    }
+    // Daily duration clamps negative/huge values safely and defaults NaN to 30
+    const dailyNegMin = deriveCreateInput(form({ bucket: "daily", dailyMin: "-99" }), BASE_NOW);
+    expect(dailyNegMin.ok).toBe(true);
+    if (dailyNegMin.ok) {
+      expect(dailyNegMin.input.recurrence?.duration_min).toBe(5);
+    }
+    const dailyHugeMin = deriveCreateInput(form({ bucket: "daily", dailyMin: "9999" }), BASE_NOW);
+    expect(dailyHugeMin.ok).toBe(true);
+    if (dailyHugeMin.ok) {
+      expect(dailyHugeMin.input.recurrence?.duration_min).toBe(480);
+    }
+    const dailyNanMin = deriveCreateInput(form({ bucket: "daily", dailyMin: "abc" }), BASE_NOW);
+    expect(dailyNanMin.ok).toBe(true);
+    if (dailyNanMin.ok) {
+      expect(dailyNanMin.input.recurrence?.duration_min).toBe(30);
+    }
   });
 });

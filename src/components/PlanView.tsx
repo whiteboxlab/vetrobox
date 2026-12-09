@@ -19,7 +19,8 @@ import {
   getEventPaletteSlot,
   isAiAgent,
 } from "../lib/agentMeta";
-import { resolveCalendarAnchorMs } from "../lib/workbenchLogic";
+import { resolveCalendarAnchorMs, sameLocalDay } from "../lib/workbenchLogic";
+import { WD_NAMES, startOfWeekMon } from "../lib/dateUtils";
 import { DailyMatrixView } from "./DailyMatrixView";
 import { Tooltip } from "./Tooltip";
 
@@ -47,24 +48,6 @@ interface PlanViewProps {
   onOpenCreateDaily: () => void;
   onOpenCreateOngoing: () => void;
   onCreateAtSlot: (startMs: number, endMs: number) => void;
-}
-
-const WD_NAMES = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
-
-function startOfWeekMon(base: Date): Date {
-  const d = new Date(base.getFullYear(), base.getMonth(), base.getDate());
-  const day = d.getDay();
-  const diff = day === 0 ? -6 : 1 - day;
-  d.setDate(d.getDate() + diff);
-  return d;
-}
-
-function sameDay(a: Date, b: Date): boolean {
-  return (
-    a.getFullYear() === b.getFullYear() &&
-    a.getMonth() === b.getMonth() &&
-    a.getDate() === b.getDate()
-  );
 }
 
 export const PlanView = memo(function PlanView({
@@ -376,12 +359,12 @@ export const PlanView = memo(function PlanView({
       {subTab === "week" && (
         <div className="relative z-10 flex-1 min-h-0 overflow-x-auto glass-scroll grid grid-cols-7 min-w-[780px] gap-2.5">
           {weekDays.map((day) => {
-            const isToday = sameDay(day, todayDate);
+            const isToday = sameLocalDay(day, todayDate);
             const wd = WD_NAMES[(day.getDay() + 6) % 7];
             const list = scheduled
               .filter((i) => {
                 const a = resolveCalendarAnchorMs(i);
-                return a != null && sameDay(new Date(a), day);
+                return a != null && sameLocalDay(new Date(a), day);
               })
               .sort((a, b) => (resolveCalendarAnchorMs(a) ?? 0) - (resolveCalendarAnchorMs(b) ?? 0));
 

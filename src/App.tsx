@@ -23,6 +23,7 @@ import type {
   TransientNotice,
 } from "./lib/types";
 import { getAgentStyle } from "./lib/agentMeta";
+import { defaultTodayDueMs } from "./lib/dateUtils";
 import { TopBar } from "./components/TopBar";
 import { SideDock } from "./components/SideDock";
 import { TimetableView } from "./components/TimetableView";
@@ -1188,15 +1189,12 @@ export default function App() {
 
   const handleQuickAddTodo = useCallback(
     (title: string) => {
-      const d = new Date();
-      d.setHours(23, 59, 0, 0);
       const now = Date.now();
-      const dueAt = d.getTime() > now + 20 * 60_000 ? d.getTime() : now + 4 * 3_600_000;
       void handleCreate({
         title,
         time_kind: "todo",
         start_at: now,
-        due_at: dueAt,
+        due_at: defaultTodayDueMs(now),
         source: { agent: "manual" },
       });
     },
@@ -1300,13 +1298,10 @@ export default function App() {
       try {
         markLocalMutation();
         const now = Date.now();
-        const d = new Date();
-        d.setHours(23, 59, 0, 0);
-        const dueAt = d.getTime() > now + 20 * 60_000 ? d.getTime() : now + 4 * 3_600_000;
         await api.updateItem(item.id, {
           time_kind: "todo",
           start_at: now,
-          due_at: dueAt,
+          due_at: defaultTodayDueMs(now),
         });
         await refresh();
         pushToast("success", `已转为今日待办「${item.title}」`);

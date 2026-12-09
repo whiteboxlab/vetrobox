@@ -19,6 +19,24 @@ use vetrobox_core::*;
 
 const MAX_MISSED_NOTICES: usize = 10;
 
+/// Push an ephemeral `vb notify` into the tray in-memory ring buffer, evicting oldest entries
+/// strictly above `cap` and returning the resulting queue length.
+fn push_missed_notice(
+    queue: &mut VecDeque<TransientNotice>,
+    notice: TransientNotice,
+    cap: usize,
+) -> usize {
+    if cap == 0 {
+        queue.clear();
+        return 0;
+    }
+    while queue.len() >= cap {
+        queue.pop_front();
+    }
+    queue.push_back(notice);
+    queue.len()
+}
+
 struct AppState {
     store: Arc<Mutex<Store>>,
     data_dir: PathBuf,
@@ -1255,7 +1273,7 @@ fn hide_to_tray(app: AppHandle, state: State<'_, AppState>) -> std::result::Resu
     Ok(())
 }
 
-/// Cleanly exit VetroBox and remove ipc.json so CLI `vb signal ask` immediately detects host_offline.
+/// Cleanly exit VetroBox and remove ipc.json so CLI immediately sees desktop offline.
 #[tauri::command]
 fn quit_app(app: AppHandle, state: State<'_, AppState>) -> std::result::Result<(), String> {
     if let Some(pet_win) = app.get_webview_window("pet") {
@@ -1336,11 +1354,7 @@ fn spawn_ipc_server(
             } else {
                 // Minimized to tray: strictly ZERO Windows native OS notifications; buffer ephemerally in RAM only
                 if let Ok(mut q) = missed_cb.lock() {
-                    while q.len() >= MAX_MISSED_NOTICES {
-                        q.pop_front();
-                    }
-                    q.push_back(notice);
-                    let count = q.len();
+                    let count = push_missed_notice(&mut q, notice, MAX_MISSED_NOTICES);
                     let _ = app_cb.emit("vetrobox://missed-notices-updated", count);
                 }
             }
@@ -1690,5 +1704,43 @@ mod tests {
         assert_eq!(percent_decode_segment("bg%20v4.mp4").unwrap(), "bg v4.mp4");
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn missed_notices_ring_buffer_evicts_oldest_strictly_at_cap_10_and_handles_zero_cap() {
+        let mut q: VecDeque<TransientNotice> = VecDeque::new();
+        for i in 1..=25 {
+            let n = TransientNotice {
+                id: format!("n-{i}"),
+                agent: "claude".to_string(),
+                title: Some(format!("提醒 #{i}")),
+                message: format!("消息体 {i}"),
+                level: if i % 5 == 0 { "warn" } else { "info" }.to_string(),
+                created_at: i as i64 * 1000,
+            };
+            let len = push_missed_notice(&mut q, n, MAX_MISSED_NOTICES);
+            assert_eq!(len, i.min(MAX_MISSED_NOTICES));
+        }
+        assert_eq!(q.len(), 10);
+        let ids: Vec<String> = q.drain(..).map(|n| n.id).collect();
+        let expected: Vec<String> = (16..=25).map(|i| format!("n-{i}")).collect();
+        assert_eq!(ids, expected);
+        assert!(q.is_empty());
+
+        // Zero cap never retains any notice
+        let len0 = push_missed_notice(
+            &mut q,
+            TransientNotice {
+                id: "n-zero".to_string(),
+                agent: "codex".to_string(),
+                title: None,
+                message: "drop".to_string(),
+                level: "info".to_string(),
+                created_at: 1,
+            },
+            0,
+        );
+        assert_eq!(len0, 0);
+        assert!(q.is_empty());
     }
 }

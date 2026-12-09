@@ -1901,4 +1901,526 @@ mod adversarial_tests {
         let deferred = s.defer_item(&it.id[..8], None, Some(now + 4 * 3_600_000), &a).unwrap();
         assert_eq!(deferred.status, ItemStatus::Pending);
     }
+
+    #[test]
+    fn concurrent_8_threads_mixed_items_ideas_steps_and_dailies_zero_corruption() {
+        let dir = std::env::temp_dir().join(format!("vb-conc8-{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Pre-initialize schema + WAL mode cleanly once
+        {
+            let _ = Store::open_dir(&dir).unwrap();
+        }
+        let barrier = Arc::new(Barrier::new(8));
+        let mut handles = Vec::new();
+        for tid in 0..8usize {
+            let d = dir.clone();
+            let b = barrier.clone();
+            handles.push(thread::spawn(move || {
+                let mut st = Store::open_dir(&d).expect("open_dir in worker thread");
+                let act = agent(&format!("worker-{tid}"));
+                let now = time_util::now_ms();
+                b.wait();
+
+                // 1. Time-bounded todo + step mutations
+                let todo = st
+                    .create_item(
+                        CreateItemInput {
+                            title: format!("并发待办-{tid}"),
+                            time_kind: Some(TimeKind::Todo),
+                            start_at: Some(now),
+                            due_at: Some(now + (tid as i64 + 1) * 3_600_000),
+                            ..Default::default()
+                        },
+                        &act,
+                    )
+                    .expect("create todo under concurrency");
+                st.mutate_item_step(&todo.id, "add", None, Some("步骤一"), &act)
+                    .expect("add step");
+                st.mutate_item_step(&todo.id, "done", Some("1"), None, &act)
+                    .expect("done step");
+
+                // 2. Untimed task (alternating long/short)
+                st.create_item(
+                    CreateItemInput {
+                        title: format!("并发不限时-{tid}"),
+                        time_kind: Some(TimeKind::Untimed),
+                        effort: Some(if tid % 2 == 0 {
+                            TaskEffort::Long
+                        } else {
+                            TaskEffort::Short
+                        }),
+                        ..Default::default()
+                    },
+                    &act,
+                )
+                .expect("create untimed under concurrency");
+
+                // 3. Daily routine + settlement
+                let daily = st
+                    .create_item(
+                        CreateItemInput {
+                            title: format!("并发每日-{tid}"),
+                            time_kind: Some(TimeKind::Untimed),
+                            is_daily: Some(true),
+                            recurrence: Some(RecurrenceRule {
+                                weekday_mask: 127,
+                                start_hhmm: Some(format!("{:02}:15", 7 + tid)),
+                                duration_min: Some(20),
+                            }),
+                            ..Default::default()
+                        },
+                        &act,
+                    )
+                    .expect("create daily under concurrency");
+                st.settle_daily_occurrence(
+                    &daily.id,
+                    "2026-12-10",
+                    ItemStatus::Completed,
+                    Some("完成".into()),
+                    None,
+                    &act,
+                )
+                .expect("settle daily under concurrency");
+
+                // 4. Two ideas: keep one, promote one to untimed task
+                st.create_idea(
+                    CreateIdeaInput {
+                        content: format!("保留灵感-{tid}"),
+                        tags: Some(vec!["conc".into()]),
+                        pinned: Some(tid % 2 == 0),
+                        ..Default::default()
+                    },
+                    &act,
+                )
+                .expect("create kept idea");
+                let temp_idea = st
+                    .create_idea(
+                        CreateIdeaInput {
+                            content: format!("晋升灵感-{tid}"),
+                            ..Default::default()
+                        },
+                        &act,
+                    )
+                    .expect("create promoted idea");
+                st.promote_idea(&temp_idea.id, TimeKind::Untimed, Some(TaskEffort::Short), None, None, &act)
+                    .expect("promote idea under concurrency");
+            }));
+        }
+        for h in handles {
+            h.join().expect("worker thread panicked");
+        }
+
+        let st = Store::open_dir(&dir).unwrap();
+        let items = st.list_items(true).unwrap();
+        // Each of 8 threads created 3 direct items + 1 promoted idea = 32 items
+        assert_eq!(items.len(), 32);
+        let todos: Vec<_> = items.iter().filter(|i| i.time_kind == TimeKind::Todo).collect();
+        assert_eq!(todos.len(), 8);
+        for t in todos {
+            let pb = t.playbook.as_ref().expect("playbook must exist");
+            assert_eq!(pb.steps.len(), 1);
+            assert!(pb.steps[0].done);
+        }
+        let ideas = st.list_ideas(None, 50).unwrap();
+        assert_eq!(ideas.len(), 8);
+        let occs = st.list_occurrences_range("2026-12-10", "2026-12-10").unwrap();
+        assert_eq!(occs.len(), 8);
+
+        // Verify SQLite integrity & foreign keys are spotless
+        let conn = rusqlite::Connection::open(dir.join("vetrobox.db")).unwrap();
+        let integrity: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(integrity, "ok");
+        let fk_issues: i64 = conn
+            .prepare("PRAGMA foreign_key_check")
+            .unwrap()
+            .query_map([], |_| Ok(1i64))
+            .unwrap()
+            .count() as i64;
+        assert_eq!(fk_issues, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v3_migration_handles_corrupted_inverted_dates_and_triple_idempotency() {
+        let dir = std::env::temp_dir().join(format!("vb-mig-corrupt-{}", new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("vetrobox.db");
+        let now = time_util::now_ms();
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                r#"
+                CREATE TABLE items (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    time_kind TEXT NOT NULL CHECK (time_kind IN ('fixed','open_day','ongoing','inbox')),
+                    status TEXT NOT NULL CHECK (status IN ('pending','in_progress','completed','overdue','unsettled','missed','skipped','archived')),
+                    priority TEXT NOT NULL DEFAULT 'normal',
+                    color_tag TEXT NOT NULL DEFAULT 'sapphire',
+                    tags_json TEXT NOT NULL DEFAULT '[]',
+                    start_at INTEGER, end_at INTEGER, due_at INTEGER, planned_min INTEGER,
+                    actual_start_at INTEGER, actual_end_at INTEGER, completed_at INTEGER,
+                    completion_note TEXT, skip_reason TEXT,
+                    is_daily INTEGER NOT NULL DEFAULT 0, recurrence_json TEXT,
+                    reminder_tier TEXT NOT NULL DEFAULT 'bubble', remind_before_min INTEGER NOT NULL DEFAULT 15,
+                    source_agent TEXT NOT NULL DEFAULT 'manual', source_session TEXT, source_workspace TEXT, source_project TEXT,
+                    has_detail INTEGER NOT NULL DEFAULT 0, playbook_json TEXT,
+                    version INTEGER NOT NULL DEFAULT 1, device_id TEXT NOT NULL,
+                    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER
+                );
+                CREATE TABLE daily_occurrences (
+                    id TEXT PRIMARY KEY, item_id TEXT NOT NULL, logical_date TEXT NOT NULL,
+                    status TEXT NOT NULL, actual_start_at INTEGER, actual_end_at INTEGER,
+                    completed_at INTEGER, completion_note TEXT, skip_reason TEXT, settled_at INTEGER,
+                    version INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL,
+                    UNIQUE(item_id, logical_date),
+                    FOREIGN KEY (item_id) REFERENCES items(id) ON DELETE CASCADE
+                );
+                CREATE TABLE focus_sessions (
+                    id TEXT PRIMARY KEY, item_id TEXT, occurrence_id TEXT,
+                    mode TEXT NOT NULL DEFAULT 'stopwatch', target_min INTEGER,
+                    started_at INTEGER NOT NULL, ended_at INTEGER, elapsed_sec INTEGER NOT NULL DEFAULT 0,
+                    completed INTEGER NOT NULL DEFAULT 0, note TEXT,
+                    FOREIGN KEY (item_id) REFERENCES items(id) ON DELETE SET NULL
+                );
+                CREATE TABLE modules (
+                    id TEXT PRIMARY KEY, source TEXT NOT NULL, manifest_path TEXT, manifest_json TEXT NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1, nav_order INTEGER NOT NULL DEFAULT 100,
+                    notify_level TEXT NOT NULL DEFAULT 'pet', granted_perms_json TEXT NOT NULL DEFAULT '{}',
+                    installed_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+                );
+                CREATE TABLE module_widgets (
+                    module_id TEXT PRIMARY KEY, label TEXT NOT NULL, value TEXT NOT NULL,
+                    delta TEXT, delta_tone TEXT, status TEXT NOT NULL DEFAULT 'ok',
+                    footer_text TEXT, pending_count INTEGER NOT NULL DEFAULT 0,
+                    target_route TEXT, ttl_sec INTEGER, updated_at INTEGER NOT NULL
+                );
+                CREATE TABLE signals (
+                    id TEXT PRIMARY KEY, module_id TEXT NOT NULL, module_label TEXT NOT NULL,
+                    dedup_key TEXT, hit_count INTEGER NOT NULL DEFAULT 1,
+                    kind TEXT NOT NULL DEFAULT 'decision', severity TEXT NOT NULL DEFAULT 'info',
+                    route_hint TEXT NOT NULL DEFAULT 'queue', title TEXT NOT NULL,
+                    summary TEXT, metric_json TEXT, actions_json TEXT NOT NULL DEFAULT '[]',
+                    linked_item_id TEXT, status TEXT NOT NULL DEFAULT 'unread',
+                    snoozed_until INTEGER, expires_at INTEGER, resolution_json TEXT,
+                    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+                );
+                "#,
+            )
+            .unwrap();
+            // Deliberately insert corrupted / extreme legacy rows!
+            conn.execute(
+                "INSERT INTO items(id,title,time_kind,status,start_at,end_at,due_at,is_daily,device_id,created_at,updated_at)
+                 VALUES
+                 ('bad-inv-fixed','时间倒挂固定块','fixed','pending',?1,?2,NULL,0,'d1',?3,?3),
+                 ('bad-null-open','全空时间戳任务','open_day','pending',NULL,NULL,NULL,0,'d1',?3,?3),
+                 ('bad-overdue-ongoing','误标逾期长期项','ongoing','overdue',?3,NULL,?4,0,'d1',?3,?3),
+                 ('bad-inbox-past','截止早于创建','inbox','pending',NULL,NULL,?5,0,'d1',?1,?1),
+                 ('bad-dirty-daily','带脏时间每日','open_day','pending',?1,?2,?4,1,'d1',?3,?3)",
+                rusqlite::params![
+                    now + 7_200_000, // ?1 start > end!
+                    now + 3_600_000, // ?2 end
+                    now - 86_400_000, // ?3 created
+                    now - 7_200_000, // ?4 past due
+                    now - 10_000_000, // ?5 due < created
+                ],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO daily_occurrences(id,item_id,logical_date,status,updated_at) VALUES('occ-c1','bad-dirty-daily','2026-12-09','completed',?1)",
+                rusqlite::params![now],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO focus_sessions(id,item_id,started_at,ended_at,elapsed_sec,completed) VALUES('fs-c1','bad-inv-fixed',?1,?2,600,1)",
+                rusqlite::params![now - 600_000, now],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO modules(id,source,manifest_json,installed_at,updated_at) VALUES('agent-gate','local_link','{}',?1,?1)",
+                rusqlite::params![now],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO module_widgets(module_id,label,value,updated_at) VALUES('agent-gate','Gate','2',?1)",
+                rusqlite::params![now],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO signals(id,module_id,module_label,title,created_at,updated_at) VALUES('sig-ag','agent-gate','Gate','old ask',?1,?1)",
+                rusqlite::params![now],
+            )
+            .unwrap();
+        }
+
+        // Open 3 times consecutively to prove strict idempotency
+        for _ in 0..3 {
+            let st = Store::open_dir(&dir).unwrap();
+            assert_eq!(st.list_items(true).unwrap().len(), 5);
+        }
+
+        let st = Store::open_dir(&dir).unwrap();
+        // Every migrated todo MUST strictly satisfy start_at < due_at
+        for item in st.list_items(true).unwrap() {
+            if item.time_kind == TimeKind::Todo {
+                let s = item.start_at.expect("todo must have start_at");
+                let d = item.due_at.expect("todo must have due_at");
+                assert!(s < d, "todo {} violated start_at < due_at ({} vs {})", item.id, s, d);
+            }
+        }
+        let ongoing = st.get_item("bad-overdue-ongoing").unwrap();
+        assert_eq!(ongoing.time_kind, TimeKind::Untimed);
+        assert_eq!(ongoing.effort, TaskEffort::Long);
+        assert!(ongoing.due_at.is_none());
+        assert_ne!(ongoing.status, ItemStatus::Overdue);
+
+        let daily = st.get_item("bad-dirty-daily").unwrap();
+        assert_eq!(daily.time_kind, TimeKind::Untimed);
+        assert!(daily.is_daily);
+        assert!(daily.due_at.is_none());
+
+        // Obsolete agent-gate records purged cleanly across all tables
+        assert!(st.get_module("agent-gate").is_err());
+        assert!(st.list_pulse_widgets(now).unwrap().is_empty());
+        assert!(st.list_signals(now, true).unwrap().is_empty());
+
+        // Zero FK violations after table rebuild
+        let conn = rusqlite::Connection::open(db_path).unwrap();
+        let fk_issues = conn
+            .prepare("PRAGMA foreign_key_check")
+            .unwrap()
+            .query_map([], |_| Ok(1))
+            .unwrap()
+            .count();
+        assert_eq!(fk_issues, 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extreme_boundary_validation_wildcards_rollover_and_seed_isolation() {
+        let mut s = Store::open_in_memory().unwrap();
+        let a = agent("auditor");
+        let now = time_util::now_ms();
+
+        // 1. Exact 1ms boundary on todo start_at / due_at
+        let edge_ok = s
+            .create_item(
+                CreateItemInput {
+                    title: "1ms 边界待办".into(),
+                    time_kind: Some(TimeKind::Todo),
+                    start_at: Some(now),
+                    due_at: Some(now + 1),
+                    ..Default::default()
+                },
+                &a,
+            )
+            .unwrap();
+        assert_eq!(edge_ok.due_at, Some(now + 1));
+
+        for bad_due in [None, Some(now), Some(now - 1)] {
+            assert!(
+                s.create_item(
+                    CreateItemInput {
+                        title: "非法待办".into(),
+                        time_kind: Some(TimeKind::Todo),
+                        start_at: Some(now),
+                        due_at: bad_due,
+                        ..Default::default()
+                    },
+                    &a,
+                )
+                .is_err(),
+                "expected error for todo due_at={bad_due:?}"
+            );
+        }
+
+        // Untimed must reject due_at
+        assert!(s
+            .create_item(
+                CreateItemInput {
+                    title: "非法不限时带截止".into(),
+                    time_kind: Some(TimeKind::Untimed),
+                    due_at: Some(now + 3_600_000),
+                    ..Default::default()
+                },
+                &a,
+            )
+            .is_err());
+
+        // 2. Idea exact 600-char acceptance vs 601-char rejection
+        let ok_600 = "灵".repeat(600);
+        let idea_ok = s
+            .create_idea(
+                CreateIdeaInput {
+                    content: ok_600,
+                    ..Default::default()
+                },
+                &a,
+            )
+            .unwrap();
+        let bad_601 = "灵".repeat(601);
+        assert!(s
+            .create_idea(
+                CreateIdeaInput {
+                    content: bad_601,
+                    ..Default::default()
+                },
+                &a,
+            )
+            .is_err());
+        assert!(s
+            .create_idea(
+                CreateIdeaInput {
+                    content: "   \t\n  ".into(),
+                    ..Default::default()
+                },
+                &a,
+            )
+            .is_err());
+
+        // 3. SQL LIKE wildcards & injection payloads must NEVER match arbitrary rows
+        for payload in ["%%%%", "____", "%_%", "' OR 1=1 --", "a%"] {
+            assert!(s.resolve_item_id(payload).is_err(), "wildcard matched item: {payload}");
+            assert!(s.resolve_idea_id(payload).is_err(), "wildcard matched idea: {payload}");
+        }
+        assert!(s.list_ideas(Some("%%%%"), 20).unwrap().is_empty());
+
+        // 4. Rollover-hour daily sorting across rollover_hour = 6 (05:30 belongs to tail of logical day!)
+        let mut cfg = s.get_settings().unwrap();
+        cfg.rollover_hour = 6;
+        cfg.rollover_minute = 0;
+        s.update_settings(cfg).unwrap();
+        for (title, hhmm) in [
+            ("清晨冲刺", Some("05:30")),
+            ("午间阅读", Some("12:00")),
+            ("晨间启动", Some("06:00")),
+            ("深夜总结", Some("23:15")),
+            ("随时拉伸", None),
+        ] {
+            s.create_item(
+                CreateItemInput {
+                    title: title.into(),
+                    time_kind: Some(TimeKind::Untimed),
+                    is_daily: Some(true),
+                    recurrence: Some(RecurrenceRule {
+                        weekday_mask: 127,
+                        start_hhmm: hhmm.map(str::to_string),
+                        duration_min: None,
+                    }),
+                    ..Default::default()
+                },
+                &a,
+            )
+            .unwrap();
+        }
+        let ordered: Vec<String> = s
+            .list_daily_views("2026-12-10")
+            .unwrap()
+            .into_iter()
+            .map(|d| d.item.title)
+            .collect();
+        assert_eq!(
+            ordered,
+            vec!["晨间启动", "午间阅读", "深夜总结", "清晨冲刺", "随时拉伸"]
+        );
+
+        // 5. Seed demo twice idempotently & verify user's real items/ideas are untouched
+        let r1 = s.seed_demo_data().unwrap();
+        let r2 = s.seed_demo_data().unwrap();
+        assert_eq!(r1.items_created, r2.items_created);
+        assert_eq!(r2.cleared_previous, r1.items_created);
+        assert!(s.get_item(&edge_ok.id).is_ok());
+        assert!(s.get_idea(&idea_ok.id).is_ok());
+        s.clear_demo_data().unwrap();
+        assert!(s.get_item(&edge_ok.id).is_ok());
+        assert!(s.get_idea(&idea_ok.id).is_ok());
+
+        // 6. Double-delete fails cleanly, undo restores, exhaustive undo returns NothingToUndo
+        s.delete_item(&edge_ok.id, &a).unwrap();
+        assert!(matches!(s.delete_item(&edge_ok.id, &a), Err(VetroError::NotFound(_))));
+        s.undo(None).unwrap();
+        assert!(s.get_item(&edge_ok.id).is_ok());
+    }
+
+    #[test]
+    fn update_item_kind_transitions_preserve_invariants_and_undo_chain() {
+        let mut s = Store::open_in_memory().unwrap();
+        let a = agent("claude");
+        let now = time_util::now_ms();
+
+        // Create overdue todo
+        let todo = s
+            .create_item(
+                CreateItemInput {
+                    title: "可转换任务".into(),
+                    time_kind: Some(TimeKind::Todo),
+                    start_at: Some(now - 7_200_000),
+                    due_at: Some(now - 3_600_000),
+                    ..Default::default()
+                },
+                &a,
+            )
+            .unwrap();
+        assert_eq!(todo.status, ItemStatus::Overdue);
+
+        // Convert Todo -> Untimed Long clearing due_at: clears Overdue -> Pending
+        let untimed = s
+            .update_item(
+                &todo.id,
+                UpdateItemInput {
+                    time_kind: Some(TimeKind::Untimed),
+                    effort: Some(TaskEffort::Long),
+                    due_at: Some(None),
+                    ..Default::default()
+                },
+                &a,
+            )
+            .unwrap();
+        assert_eq!(untimed.time_kind, TimeKind::Untimed);
+        assert_eq!(untimed.effort, TaskEffort::Long);
+        assert!(untimed.due_at.is_none());
+        assert_eq!(untimed.status, ItemStatus::Pending);
+
+        // Converting back to Todo without due_at MUST be rejected
+        assert!(s
+            .update_item(
+                &todo.id,
+                UpdateItemInput {
+                    time_kind: Some(TimeKind::Todo),
+                    ..Default::default()
+                },
+                &a,
+            )
+            .is_err());
+
+        // Converting back to Todo with valid future due_at succeeds
+        let back_todo = s
+            .update_item(
+                &todo.id,
+                UpdateItemInput {
+                    time_kind: Some(TimeKind::Todo),
+                    start_at: Some(Some(now)),
+                    due_at: Some(Some(now + 3_600_000)),
+                    ..Default::default()
+                },
+                &a,
+            )
+            .unwrap();
+        assert_eq!(back_todo.time_kind, TimeKind::Todo);
+        assert!(back_todo.version > untimed.version);
+
+        // Undo twice restores Untimed then original Overdue Todo with monotonic version
+        s.undo(None).unwrap();
+        let u1 = s.get_item(&todo.id).unwrap();
+        assert_eq!(u1.time_kind, TimeKind::Untimed);
+        assert!(u1.version > back_todo.version);
+
+        s.undo(None).unwrap();
+        let u2 = s.get_item(&todo.id).unwrap();
+        assert_eq!(u2.time_kind, TimeKind::Todo);
+        assert_eq!(u2.status, ItemStatus::Overdue);
+        assert!(u2.version > u1.version);
+    }
 }

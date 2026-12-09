@@ -571,3 +571,83 @@ fn cli_e2e_full_authority_edit_step_idea_daily_config_and_nonblocking_notify() {
     assert!(st.list_signals(vetrobox_core::time_util::now_ms(), true).unwrap().is_empty());
     assert!(st.list_modules(true).unwrap().is_empty());
 }
+
+#[test]
+fn cli_e2e_rejects_malformed_inputs_and_supports_edit_undo_chain() {
+    let env = IsolatedEnv::new("adversarial-undo");
+
+    let assert_json_err = |args: &[&str]| {
+        let out = env.run(args);
+        assert!(
+            !out.status.success(),
+            "expected non-zero exit for args {:?}, got stdout={}",
+            args,
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let v: Value = serde_json::from_str(stdout.trim()).unwrap_or_else(|e| {
+            panic!("expected JSON error envelope for {:?}, got '{}': {e}", args, stdout)
+        });
+        assert_eq!(v["ok"], false, "expected ok=false for {:?}", args);
+        assert!(
+            !v["error"].as_str().unwrap_or("").is_empty(),
+            "expected non-empty error message for {:?}",
+            args
+        );
+    };
+
+    // 1. Reject every invalid task/config/idea command cleanly with structured JSON error
+    assert_json_err(&["add", "缺截止待办", "--kind", "todo", "--json"]);
+    assert_json_err(&[
+        "add",
+        "时间倒挂待办",
+        "--kind",
+        "todo",
+        "--start",
+        "2026-12-20 18:00",
+        "--due",
+        "2026-12-20 12:00",
+        "--json",
+    ]);
+    assert_json_err(&["add", "非法精力值", "--kind", "untimed", "--effort", "mega", "--json"]);
+    assert_json_err(&["config", "set", "--rollover-hour", "25", "--json"]);
+    assert_json_err(&["config", "set", "--close-action", "explode", "--json"]);
+    assert_json_err(&["idea", "add", "   ", "--json"]);
+
+    // 2. Create valid todo, reject bad step index, convert todo -> untimed via edit --clear-due, then undo!
+    let created = env.run_json_ok(&[
+        "add",
+        "可回滚待办",
+        "--kind",
+        "todo",
+        "--due",
+        "+8h",
+        "--step",
+        "第一步",
+        "--json",
+    ]);
+    let id = created["id"].as_str().unwrap();
+    let tail = &id[id.len() - 8..];
+
+    assert_json_err(&["step", "done", tail, "99", "--json"]);
+
+    let converted = env.run_json_ok(&[
+        "edit",
+        tail,
+        "--kind",
+        "untimed",
+        "--clear-due",
+        "--effort",
+        "long",
+        "--json",
+    ]);
+    assert_eq!(converted["time_kind"], "untimed");
+    assert_eq!(converted["effort"], "long");
+    assert!(converted["due_at"].is_null());
+
+    // Undo brings it straight back to time-bounded todo with original deadline
+    env.run_json_ok(&["undo", "--json"]);
+    let restored = env.run_json_ok(&["show", tail, "--json"]);
+    assert_eq!(restored["time_kind"], "todo");
+    assert!(restored["due_at"].as_i64().is_some());
+}

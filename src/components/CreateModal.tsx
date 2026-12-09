@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { CalendarClock, ChevronDown, Flag, Plus, Repeat, X } from "lucide-react";
 import type { CreateItemInput, Priority, ReminderTier, TaskEffort } from "../lib/types";
 import { deriveCreateInput, type CreateBucket } from "../lib/workbenchLogic";
+import { defaultTodayDueMs, toLocalDateTimeInput } from "../lib/dateUtils";
 import { CustomSelect } from "./CustomSelect";
 import { Tooltip } from "./Tooltip";
 
@@ -13,19 +14,6 @@ interface CreateModalProps {
   defaultOngoing?: boolean;
   onClose: () => void;
   onSubmit: (input: CreateItemInput) => void;
-}
-
-function toLocalInput(ms: number): string {
-  const d = new Date(ms);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-function defaultTodayEndMs(): number {
-  const d = new Date();
-  d.setHours(23, 59, 0, 0);
-  const ms = d.getTime();
-  return ms > Date.now() + 30 * 60_000 ? ms : Date.now() + 4 * 3_600_000;
 }
 
 export function CreateModal({
@@ -87,13 +75,13 @@ export function CreateModal({
       setEffort("short");
       const isFuture = defaultStartMs != null && defaultStartMs > now + 10 * 60_000;
       setCustomStart(isFuture);
-      setStartStr(defaultStartMs ? toLocalInput(defaultStartMs) : toLocalInput(now + 3_600_000));
+      setStartStr(defaultStartMs ? toLocalDateTimeInput(defaultStartMs) : toLocalDateTimeInput(now + 3_600_000));
       setDueStr(
         defaultEndMs
-          ? toLocalInput(defaultEndMs)
+          ? toLocalDateTimeInput(defaultEndMs)
           : defaultStartMs
-            ? toLocalInput(defaultStartMs + 60 * 60_000)
-            : toLocalInput(defaultTodayEndMs()),
+            ? toLocalDateTimeInput(defaultStartMs + 60 * 60_000)
+            : toLocalDateTimeInput(defaultTodayDueMs(now)),
       );
     }
   }, [open, defaultStartMs, defaultEndMs, defaultDaily, defaultOngoing]);
@@ -112,7 +100,7 @@ export function CreateModal({
   const applyQuickDueOffset = (hours: number) => {
     const base = customStart && startStr ? new Date(startStr).getTime() : Date.now();
     const safe = Number.isFinite(base) ? base : Date.now();
-    setDueStr(toLocalInput(safe + hours * 3_600_000));
+    setDueStr(toLocalDateTimeInput(safe + hours * 3_600_000));
   };
 
   const handleSubmit = (e: React.FormEvent) => {

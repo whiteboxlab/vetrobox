@@ -240,9 +240,9 @@ impl ActionPlaybook {
 pub struct RecurrenceRule {
     /// Bitmask of ISO weekdays: bit 0 = Mon (1), bit 1 = Tue (2), ..., bit 6 = Sun (64). 127 = every day.
     pub weekday_mask: u8,
-    /// Optional local HH:MM start time for daily fixed/open_day blocks.
+    /// Optional local HH:MM start time for daily routines (sorted by rollover-adjusted clock).
     pub start_hhmm: Option<String>,
-    /// Optional planned duration in minutes (only for `fixed` daily blocks).
+    /// Optional planned duration in minutes for daily routines.
     pub duration_min: Option<i64>,
 }
 
@@ -278,13 +278,13 @@ pub struct Item {
     pub priority: Priority,
     pub color_tag: String,
     pub tags: Vec<String>,
-    /// UTC epoch milliseconds (start of block / start of ongoing period).
+    /// UTC epoch milliseconds (start of todo window; defaults to creation time).
     pub start_at: Option<i64>,
-    /// UTC epoch milliseconds (end of `fixed` block; None for `open_day` / `ongoing` / `inbox`).
+    /// Legacy optional end timestamp (kept for schema compatibility; todo deadlines use `due_at`).
     pub end_at: Option<i64>,
-    /// Optional deadline UTC epoch ms.
+    /// Deadline UTC epoch ms (required for `todo`, None for `untimed` / `daily`).
     pub due_at: Option<i64>,
-    /// Planned duration in minutes (useful for open_day/inbox estimates & analytics).
+    /// Planned duration in minutes (optional estimate for analytics & daily routines).
     pub planned_min: Option<i64>,
     /// Actual recorded start/end timestamps (populated by focus timer or completion).
     pub actual_start_at: Option<i64>,

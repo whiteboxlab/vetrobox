@@ -688,17 +688,6 @@ export default function PetApp() {
         }),
       );
       unsubs.push(
-        await listen<{ message: string }>("vetrobox://pet-bubble", (ev) => {
-          if (petVisibleRef.current && ev.payload?.message) {
-            submitArbiterBubble(4, {
-              kind: "chat",
-              message: ev.payload.message,
-              autoHideMs: 5600,
-            });
-          }
-        }),
-      );
-      unsubs.push(
         await listen<ReminderPayload>("vetrobox://reminder", (ev) => {
           if (!petVisibleRef.current) {
             dirtyRef.current = true;

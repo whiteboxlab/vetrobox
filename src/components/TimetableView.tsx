@@ -52,6 +52,12 @@ import {
   selectHomePulseTiles,
   sortDailyViews,
 } from "../lib/workbenchLogic";
+import {
+  WD_NAMES,
+  formatRelativeAgo,
+  startOfLocalDay,
+  startOfWeekMon,
+} from "../lib/dateUtils";
 import { Tooltip } from "./Tooltip";
 
 export interface TimetableViewProps {
@@ -103,24 +109,6 @@ export interface TimetableViewProps {
 type ScheduleMode = "day" | "three_day" | "week";
 type UntimedFilter = "all" | "long" | "short";
 
-const WD_NAMES = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
-
-function startOfDay(base: Date): Date {
-  return new Date(base.getFullYear(), base.getMonth(), base.getDate());
-}
-
-function startOfWeekMon(base: Date): Date {
-  const d = startOfDay(base);
-  const day = d.getDay();
-  const diff = day === 0 ? -6 : 1 - day;
-  d.setDate(d.getDate() + diff);
-  return d;
-}
-
-function sameDay(a: Date, b: Date): boolean {
-  return sameLocalDay(a, b);
-}
-
 function formatFocusMinutes(totalMin: number): string {
   const m = Math.max(0, Math.round(totalMin));
   if (m === 0) return "0m";
@@ -137,16 +125,6 @@ function formatStopwatch(totalSec: number): string {
   const mm = String(m).padStart(2, "0");
   const ss = String(s).padStart(2, "0");
   return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
-}
-
-function formatRelativeAgo(tsMs: number, nowMs: number): string {
-  const diffSec = Math.max(0, Math.floor((nowMs - tsMs) / 1000));
-  if (diffSec < 60) return "刚刚";
-  const mins = Math.floor(diffSec / 60);
-  if (mins < 60) return `${mins}m 前`;
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `${hrs}h 前`;
-  return `${Math.floor(hrs / 24)}天前`;
 }
 
 function statusDotColor(status: PulseWidget["status"]): string {
@@ -199,7 +177,7 @@ export const TimetableView = memo(function TimetableView({
   onActSignal,
 }: TimetableViewProps) {
   const [mode, setMode] = useState<ScheduleMode>("day");
-  const [anchorDate, setAnchorDate] = useState<Date>(() => startOfDay(new Date()));
+  const [anchorDate, setAnchorDate] = useState<Date>(() => startOfLocalDay(new Date()));
   const [nowTick, setNowTick] = useState<Date>(() => new Date());
   const [todoDraft, setTodoDraft] = useState("");
   const [untimedDraft, setUntimedDraft] = useState("");
@@ -287,7 +265,7 @@ export const TimetableView = memo(function TimetableView({
       const list = calTodos
         .filter((i) => {
           const anchor = resolveCalendarAnchorMs(i);
-          return anchor != null && sameDay(new Date(anchor), day);
+          return anchor != null && sameLocalDay(new Date(anchor), day);
         })
         .sort(
           (a, b) =>
@@ -355,7 +333,7 @@ export const TimetableView = memo(function TimetableView({
   };
 
   const nextDropTimestamp = (day: Date, now: Date): number => {
-    if (sameDay(day, now)) {
+    if (sameLocalDay(day, now)) {
       const mins = now.getHours() * 60 + now.getMinutes();
       const rounded = Math.ceil((mins + 15) / 30) * 30;
       const clamped = Math.min(22 * 60, Math.max(8 * 60, rounded));
@@ -664,7 +642,7 @@ export const TimetableView = memo(function TimetableView({
               </button>
               <button
                 type="button"
-                onClick={() => setAnchorDate(startOfDay(new Date()))}
+                onClick={() => setAnchorDate(startOfLocalDay(new Date()))}
                 className="px-2.5 h-6.5 rounded-full text-[11.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer whitespace-nowrap"
               >
                 今天
@@ -1542,7 +1520,7 @@ export const TimetableView = memo(function TimetableView({
           }`}
         >
           {dayGroups.map(({ day, done, active }, dIdx) => {
-            const isToday = sameDay(day, nowTick);
+            const isToday = sameLocalDay(day, nowTick);
             const wd = WD_NAMES[(day.getDay() + 6) % 7];
             const isOver = dragDayIdx === dIdx;
 

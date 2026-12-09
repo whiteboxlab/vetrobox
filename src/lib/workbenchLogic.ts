@@ -548,6 +548,9 @@ export function deriveCreateInput(
   if (dueParsed == null) {
     return { ok: false, error: "待办任务需要设置截止时间" };
   }
+  if (form.customStart && startParsed == null) {
+    return { ok: false, error: "请填写有效的开始时间" };
+  }
   const startAt = form.customStart && startParsed != null ? startParsed : nowMs;
   if (dueParsed <= startAt) {
     return { ok: false, error: "截止时间必须晚于开始时间" };

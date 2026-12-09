@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import type { Idea, TaskEffort, TimeKind } from "../lib/types";
 import { getAgentStyle, isAiAgent } from "../lib/agentMeta";
+import { defaultTodayDueMs, formatRelativeAgo } from "../lib/dateUtils";
 import { Tooltip } from "./Tooltip";
 
 interface IdeaDrawerProps {
@@ -26,16 +27,6 @@ interface IdeaDrawerProps {
     effort?: TaskEffort,
     dueAt?: number | null,
   ) => Promise<void>;
-}
-
-function formatIdeaAgo(tsMs: number): string {
-  const sec = Math.max(0, Math.floor((Date.now() - tsMs) / 1000));
-  if (sec < 60) return "刚刚";
-  const m = Math.floor(sec / 60);
-  if (m < 60) return `${m}m 前`;
-  const h = Math.floor(m / 60);
-  if (h < 24) return `${h}h 前`;
-  return `${Math.floor(h / 24)}天前`;
 }
 
 export function IdeaDrawer({
@@ -103,13 +94,6 @@ export function IdeaDrawer({
     }
     await onUpdateIdea(id, { content: clean });
     setEditingId(null);
-  };
-
-  const endOfTodayMs = () => {
-    const d = new Date();
-    d.setHours(23, 59, 0, 0);
-    const ms = d.getTime();
-    return ms > Date.now() + 15 * 60_000 ? ms : Date.now() + 4 * 3_600_000;
   };
 
   return (
@@ -230,7 +214,7 @@ export function IdeaDrawer({
                       </div>
                     )}
                     <div className="mt-1 flex items-center gap-2 text-[11px] text-[var(--text-muted)] tabular">
-                      <span>{formatIdeaAgo(idea.created_at)}</span>
+                      <span>{formatRelativeAgo(idea.created_at)}</span>
                       {ag && <span className="font-mono">{ag.short}</span>}
                       {idea.pinned && <span className="text-[var(--warn)]">置顶</span>}
                     </div>
@@ -266,7 +250,7 @@ export function IdeaDrawer({
                         <button
                           type="button"
                           aria-label="转为今日待办"
-                          onClick={() => void onPromoteIdea(idea.id, "todo", "short", endOfTodayMs())}
+                          onClick={() => void onPromoteIdea(idea.id, "todo", "short", defaultTodayDueMs())}
                           className="w-7 h-7 rounded-lg inline-flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer"
                         >
                           <CalendarClock className="w-3.5 h-3.5" />
