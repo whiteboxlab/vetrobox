@@ -1,8 +1,13 @@
+mod extra_cmd;
 mod mod_cmd;
 mod parse;
 
 use chrono::{Duration, Local};
 use clap::{Parser, Subcommand};
+use extra_cmd::{
+    handle_agents_cmd, handle_focus_cmd, handle_pet_cmd, handle_phrase_cmd, handle_reminder_cmd,
+    FocusCmd, PetCmd, PhraseCmd, ReminderCmd,
+};
 use mod_cmd::handle_mod_cmd;
 use parse::{parse_cli_signal_actions, parse_flexible_dt, parse_weekday_mask, print_item_line, short_tail_id};
 use serde::Serialize;
@@ -147,6 +152,35 @@ enum Cmd {
     },
     /// Soft-delete an item (reversible via `vetrobox undo`)
     Rm { id: String },
+    /// Parallel focus timer (`vb focus start|pause|resume|stop|list`)
+    Focus {
+        #[command(subcommand)]
+        cmd: FocusCmd,
+    },
+    /// List canonical 2026-12 AI agent / harness registry or resolve an agent alias
+    Agents {
+        /// Optional category filter: universal | global | domestic | orchestrator
+        #[arg(long)]
+        category: Option<String>,
+        /// Resolve a raw agent string into canonical slug + metadata
+        #[arg(long)]
+        resolve: Option<String>,
+    },
+    /// Send a bubble or random phrase to the desktop pet (`vb pet say|random`)
+    Pet {
+        #[command(subcommand)]
+        cmd: PetCmd,
+    },
+    /// Manage desktop pet reminder rules & global switches (`vb reminder list|set|test|reset`)
+    Reminder {
+        #[command(subcommand)]
+        cmd: ReminderCmd,
+    },
+    /// Manage desktop pet phrase library (`vb phrase list|add|edit|rm|reset`)
+    Phrase {
+        #[command(subcommand)]
+        cmd: PhraseCmd,
+    },
     /// Start count-up stopwatch timer optionally bound to an item
     Start {
         id: Option<String>,
@@ -1125,6 +1159,21 @@ fn run(cli: Cli) -> Result<()> {
                 println!("已删除 {}（可用 vetrobox undo 撤回）", rm.title);
             }
         }
+        Cmd::Focus { cmd } => {
+            handle_focus_cmd(&mut store, &data_dir, &cli.agent, cli.json, cmd)?;
+        }
+        Cmd::Agents { category, resolve } => {
+            handle_agents_cmd(category, resolve, cli.json)?;
+        }
+        Cmd::Pet { cmd } => {
+            handle_pet_cmd(&store, &data_dir, &cli.agent, cli.json, cmd)?;
+        }
+        Cmd::Reminder { cmd } => {
+            handle_reminder_cmd(&mut store, &data_dir, &cli.agent, cli.json, cmd)?;
+        }
+        Cmd::Phrase { cmd } => {
+            handle_phrase_cmd(&mut store, &data_dir, &cli.agent, cli.json, cmd)?;
+        }
         Cmd::Start { id, mode, minutes } => {
             let fs = store.start_focus(id.as_deref(), &mode, minutes)?;
             ipc::try_notify_gui(&data_dir, "db_changed", &cli.agent, Some("专注计时已开始".into()), fs.item_id.clone());
@@ -1226,12 +1275,19 @@ fn run(cli: Cli) -> Result<()> {
                 "critical" | "error" => "critical",
                 _ => "info",
             };
+            let resolved_ag = resolve_agent(&cli.agent);
             let notice = TransientNotice {
                 id: new_id(),
-                agent: cli.agent.clone(),
+                agent: resolved_ag.slug.clone(),
                 title: title.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
                 message: message.trim().to_string(),
                 level: clean_level.to_string(),
+                mood: None,
+                raw_agent: if resolved_ag.slug != cli.agent.trim() {
+                    Some(sanitize_raw_actor_for_audit(&cli.agent))
+                } else {
+                    None
+                },
                 created_at: now,
             };
             let sent = ipc::try_notify_gui_with_payload(

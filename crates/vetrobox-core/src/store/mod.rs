@@ -1,3 +1,4 @@
+use crate::agent_registry::{resolve_agent, sanitize_raw_actor_for_audit};
 use crate::models::*;
 use crate::schema::SCHEMA_SQL;
 use crate::time_util::*;
@@ -9,11 +10,13 @@ use uuid::Uuid;
 
 
 mod analytics;
+mod focus;
 mod ideas;
 mod modules;
 mod seed;
+pub use focus::{merge_intervals_ms, union_duration_ms};
 pub struct Store {
-    conn: Connection,
+    pub(crate) conn: Connection,
     data_dir: PathBuf,
     device_id: String,
 }
@@ -80,6 +83,7 @@ impl Store {
             let _ = conn.execute("ALTER TABLE signals ADD COLUMN resolution_json TEXT", []);
         }
         Self::migrate_v3_workspace_model(&mut conn)?;
+        Self::migrate_v4_parallel_focus_and_reminders(&mut conn)?;
         let device_id: String = match conn
             .query_row("SELECT value FROM meta WHERE key = 'device_id'", [], |r| r.get(0))
             .optional()?
@@ -279,6 +283,168 @@ impl Store {
         Ok(())
     }
 
+    /// Idempotent additive migration v4: parallel focus pause tracking (`paused_at`, `paused_total_ms`,
+    /// `focus_segments`), hard demo-data isolation (`is_demo`), desktop pet reminder counters & phrase
+    /// overrides, and lossless `source_agent` canonicalization.
+    fn migrate_v4_parallel_focus_and_reminders(conn: &mut Connection) -> Result<()> {
+        let table_has_col = |c: &Connection, table: &str, col: &str| -> Result<bool> {
+            let mut stmt = c.prepare(&format!("PRAGMA table_info({table})"))?;
+            let found = stmt
+                .query_map([], |r| r.get::<_, String>(1))?
+                .filter_map(|r| r.ok())
+                .any(|name| name == col);
+            Ok(found)
+        };
+
+        let cur_ver: i64 = conn
+            .query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()?
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(0);
+
+        if !table_has_col(conn, "focus_sessions", "paused_at")? {
+            conn.execute("ALTER TABLE focus_sessions ADD COLUMN paused_at INTEGER", [])?;
+        }
+        if !table_has_col(conn, "focus_sessions", "paused_total_ms")? {
+            conn.execute(
+                "ALTER TABLE focus_sessions ADD COLUMN paused_total_ms INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+        let added_item_demo = !table_has_col(conn, "items", "is_demo")?;
+        if added_item_demo {
+            conn.execute(
+                "ALTER TABLE items ADD COLUMN is_demo INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+        let added_idea_demo = !table_has_col(conn, "ideas", "is_demo")?;
+        if added_idea_demo {
+            conn.execute(
+                "ALTER TABLE ideas ADD COLUMN is_demo INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+        let added_focus_demo = !table_has_col(conn, "focus_sessions", "is_demo")?;
+        if added_focus_demo {
+            conn.execute(
+                "ALTER TABLE focus_sessions ADD COLUMN is_demo INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+
+        // One-time backfill of legacy demo rows when upgrading from pre-v4 databases
+        if added_item_demo || added_idea_demo || added_focus_demo || cur_ver < 4 {
+            conn.execute(
+                "UPDATE items SET is_demo = 1
+                 WHERE is_demo = 0
+                   AND (source_session LIKE 'demo-%' OR tags_json LIKE '%\"demo\"%')",
+                [],
+            )?;
+            conn.execute(
+                "UPDATE ideas SET is_demo = 1
+                 WHERE is_demo = 0 AND tags_json LIKE '%\"demo\"%'",
+                [],
+            )?;
+            conn.execute(
+                "UPDATE focus_sessions SET is_demo = 1
+                 WHERE is_demo = 0
+                   AND (note LIKE '[demo]%' OR item_id IN (SELECT id FROM items WHERE is_demo = 1))",
+                [],
+            )?;
+        }
+
+        // Lossless, idempotent canonicalization of existing `source_agent` values (one-time per upgrade)
+        let agents_migrated: Option<String> = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'agent_registry_v1_migrated'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if agents_migrated.is_none() {
+            let item_agents: Vec<(String, String)> = {
+                let mut stmt = conn.prepare("SELECT id, source_agent FROM items")?;
+                let rows = stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<rusqlite::Result<_>>()?;
+                rows
+            };
+            for (id, raw) in item_agents {
+                let canonical = resolve_agent(&raw).slug;
+                if canonical != raw {
+                    conn.execute(
+                        "UPDATE items SET source_agent = ?1 WHERE id = ?2",
+                        params![canonical, id],
+                    )?;
+                }
+            }
+            let idea_agents: Vec<(String, String)> = {
+                let mut stmt = conn.prepare("SELECT id, source_agent FROM ideas")?;
+                let rows = stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<rusqlite::Result<_>>()?;
+                rows
+            };
+            for (id, raw) in idea_agents {
+                let canonical = resolve_agent(&raw).slug;
+                if canonical != raw {
+                    conn.execute(
+                        "UPDATE ideas SET source_agent = ?1 WHERE id = ?2",
+                        params![canonical, id],
+                    )?;
+                }
+            }
+            conn.execute(
+                "INSERT INTO meta(key, value) VALUES('agent_registry_v1_migrated', '1')
+                 ON CONFLICT(key) DO UPDATE SET value = '1'",
+                [],
+            )?;
+        }
+
+        conn.execute_batch(
+            r#"
+            CREATE INDEX IF NOT EXISTS idx_focus_active ON focus_sessions(ended_at, item_id);
+            CREATE TABLE IF NOT EXISTS focus_segments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                started_at INTEGER NOT NULL,
+                ended_at INTEGER,
+                CONSTRAINT fk_seg_session FOREIGN KEY (session_id) REFERENCES focus_sessions(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_focus_seg_session ON focus_segments(session_id, ended_at);
+            CREATE INDEX IF NOT EXISTS idx_focus_seg_started ON focus_segments(started_at);
+            CREATE TABLE IF NOT EXISTS reminder_rule_counters (
+                rule_id TEXT NOT NULL,
+                logical_date TEXT NOT NULL,
+                fire_count INTEGER NOT NULL DEFAULT 0,
+                last_fired_at INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(rule_id, logical_date)
+            );
+            CREATE TABLE IF NOT EXISTS pet_phrase_overrides (
+                id TEXT PRIMARY KEY,
+                persona_id TEXT NOT NULL,
+                category_id TEXT NOT NULL,
+                text TEXT NOT NULL,
+                is_custom INTEGER NOT NULL DEFAULT 0,
+                deleted INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_phrase_persona_cat ON pet_phrase_overrides(persona_id, category_id);
+            "#,
+        )?;
+        if cur_ver < 4 {
+            conn.execute(
+                "INSERT INTO meta(key, value) VALUES('schema_version', '4')
+                 ON CONFLICT(key) DO UPDATE SET value = '4'",
+                [],
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn data_dir(&self) -> &Path {
         &self.data_dir
     }
@@ -381,6 +547,7 @@ impl Store {
             },
             has_detail: has_detail_i != 0,
             playbook: pb_s.and_then(|s| serde_json::from_str(&s).ok()),
+            is_demo: row.get::<_, i64>("is_demo").unwrap_or(0) != 0,
             version: row.get("version")?,
             device_id: row.get("device_id")?,
             created_at: row.get("created_at")?,
@@ -497,15 +664,15 @@ impl Store {
                 start_at, end_at, due_at, planned_min, actual_start_at, actual_end_at,
                 completed_at, completion_note, skip_reason, is_daily, recurrence_json,
                 reminder_tier, remind_before_min, source_agent, source_session,
-                source_workspace, source_project, has_detail, playbook_json,
+                source_workspace, source_project, has_detail, playbook_json, is_demo,
                 version, device_id, created_at, updated_at, deleted_at
             ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
                 ?9, ?10, ?11, ?12, ?13, ?14,
                 ?15, ?16, ?17, ?18, ?19,
                 ?20, ?21, ?22, ?23,
-                ?24, ?25, ?26, ?27,
-                ?28, ?29, ?30, ?31, ?32
+                ?24, ?25, ?26, ?27, ?28,
+                ?29, ?30, ?31, ?32, ?33
             )
             ON CONFLICT(id) DO UPDATE SET
                 title=excluded.title, time_kind=excluded.time_kind, effort=excluded.effort, status=excluded.status,
@@ -519,6 +686,7 @@ impl Store {
                 source_agent=excluded.source_agent, source_session=excluded.source_session,
                 source_workspace=excluded.source_workspace, source_project=excluded.source_project,
                 has_detail=excluded.has_detail, playbook_json=excluded.playbook_json,
+                is_demo=excluded.is_demo,
                 version=excluded.version, device_id=excluded.device_id,
                 updated_at=excluded.updated_at, deleted_at=excluded.deleted_at",
             params![
@@ -549,6 +717,7 @@ impl Store {
                 it.source.project,
                 has_detail,
                 pb_json,
+                if it.is_demo { 1i64 } else { 0i64 },
                 it.version,
                 it.device_id,
                 it.created_at,
@@ -572,12 +741,13 @@ impl Store {
         after_json: Option<String>,
         ts: i64,
     ) -> Result<()> {
+        let raw_actor = sanitize_raw_actor_for_audit(&actor.actor);
         tx.execute(
             "INSERT INTO audit_log(tx_id, actor, session_id, action, entity_type, entity_id, summary, before_json, after_json, undone, created_at)
              VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10)",
             params![
                 tx_id,
-                actor.actor,
+                raw_actor,
                 actor.session_id,
                 action,
                 entity_type,
@@ -726,20 +896,22 @@ impl Store {
 
         let playbook = input.playbook.filter(|p| !p.is_empty());
         let has_detail = playbook.is_some();
-        let source = input.source.unwrap_or_else(|| SourceAnchor {
+        let mut source = input.source.unwrap_or_else(|| SourceAnchor {
             agent: actor.actor.clone(),
             session_id: actor.session_id.clone(),
             workspace: None,
             project: None,
         });
+        let raw_source_agent = source.agent.clone();
+        source.agent = resolve_agent(&raw_source_agent).slug;
         let color_tag = input
             .color_tag
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| match source.agent.as_str() {
-                "deepseek" => "sapphire".to_string(),
-                "gemini" => "violet".to_string(),
-                "claude" => "amber".to_string(),
-                "gpt" | "codex" => "amethyst".to_string(),
+                "dsh" => "sapphire".to_string(),
+                "gemini-cli" | "antigravity" => "violet".to_string(),
+                "claude-code" => "amber".to_string(),
+                "codex" => "amethyst".to_string(),
                 _ => "glacier".to_string(),
             });
         let tags: Vec<String> = input
@@ -781,6 +953,7 @@ impl Store {
             source,
             has_detail,
             playbook,
+            is_demo: false,
             version: 1,
             device_id: self.device_id.clone(),
             created_at: now,
@@ -973,6 +1146,22 @@ impl Store {
         let tx_id = new_id();
         let tx = self.conn.transaction()?;
         Self::upsert_item_row(&tx, &after)?;
+        if matches!(
+            after.status,
+            ItemStatus::Completed | ItemStatus::Skipped | ItemStatus::Archived
+        ) {
+            let note = after
+                .completion_note
+                .as_deref()
+                .or(after.skip_reason.as_deref());
+            focus::settle_focus_for_item_in_tx(
+                &tx,
+                &after.id,
+                after.status == ItemStatus::Completed,
+                note,
+                now,
+            )?;
+        }
         Self::write_audit(
             &tx,
             &tx_id,
@@ -1002,6 +1191,10 @@ impl Store {
             .get_item_exact(&id, false)?
             .ok_or_else(|| VetroError::NotFound(id.clone()))?;
         if cur.status == ItemStatus::Completed && note.as_deref().unwrap_or("").trim().is_empty() {
+            let now = now_ms();
+            let tx = self.conn.transaction()?;
+            focus::settle_focus_for_item_in_tx(&tx, &id, true, None, now)?;
+            tx.commit()?;
             return Ok(cur);
         }
         let clean_note = note.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
@@ -1165,6 +1358,7 @@ impl Store {
         let tx_id = new_id();
         let tx = self.conn.transaction()?;
         Self::upsert_item_row(&tx, &after)?;
+        focus::settle_focus_for_item_in_tx(&tx, &after.id, false, None, now)?;
         Self::write_audit(
             &tx,
             &tx_id,
@@ -1609,137 +1803,7 @@ impl Store {
         Ok(out)
     }
 
-    // ---- Focus Timer Sessions ----
-    pub fn start_focus(
-        &mut self,
-        item_id_or_prefix: Option<&str>,
-        mode: &str,
-        target_min: Option<i64>,
-    ) -> Result<FocusSession> {
-        let now = now_ms();
-        // Close any lingering active focus session cleanly first
-        self.conn.execute(
-            "UPDATE focus_sessions
-             SET ended_at = ?1, elapsed_sec = MAX(0, (?1 - started_at) / 1000)
-             WHERE ended_at IS NULL",
-            params![now],
-        )?;
-        let resolved_item = match item_id_or_prefix {
-            Some(p) if !p.trim().is_empty() => Some(self.resolve_item_id(p)?),
-            _ => None,
-        };
-        if let Some(ref iid) = resolved_item {
-            self.conn.execute(
-                "UPDATE items SET status = CASE WHEN status = 'pending' THEN 'in_progress' ELSE status END,
-                 actual_start_at = COALESCE(actual_start_at, ?1), updated_at = ?1
-                 WHERE id = ?2 AND deleted_at IS NULL",
-                params![now, iid],
-            )?;
-        }
-        let session = FocusSession {
-            id: new_id(),
-            item_id: resolved_item,
-            occurrence_id: None,
-            mode: if mode == "pomodoro" {
-                "pomodoro".to_string()
-            } else {
-                "stopwatch".to_string()
-            },
-            target_min,
-            started_at: now,
-            ended_at: None,
-            elapsed_sec: 0,
-            completed: false,
-            note: None,
-        };
-        self.conn.execute(
-            "INSERT INTO focus_sessions(id, item_id, occurrence_id, mode, target_min, started_at, ended_at, elapsed_sec, completed, note)
-             VALUES(?1,?2,?3,?4,?5,?6,NULL,0,0,NULL)",
-            params![
-                session.id,
-                session.item_id,
-                session.occurrence_id,
-                session.mode,
-                session.target_min,
-                session.started_at,
-            ],
-        )?;
-        Ok(session)
-    }
-
-    pub fn stop_focus(
-        &mut self,
-        completed: bool,
-        note: Option<String>,
-        override_elapsed_sec: Option<i64>,
-    ) -> Result<Option<FocusSession>> {
-        let active: Option<FocusSession> = self
-            .conn
-            .query_row(
-                "SELECT * FROM focus_sessions WHERE ended_at IS NULL ORDER BY started_at DESC LIMIT 1",
-                [],
-                |r| {
-                    Ok(FocusSession {
-                        id: r.get("id")?,
-                        item_id: r.get("item_id")?,
-                        occurrence_id: r.get("occurrence_id")?,
-                        mode: r.get("mode")?,
-                        target_min: r.get("target_min")?,
-                        started_at: r.get("started_at")?,
-                        ended_at: r.get("ended_at")?,
-                        elapsed_sec: r.get("elapsed_sec")?,
-                        completed: r.get::<_, i64>("completed")? != 0,
-                        note: r.get("note")?,
-                    })
-                },
-            )
-            .optional()?;
-        let Some(mut s) = active else {
-            return Ok(None);
-        };
-        let now = now_ms();
-        let elapsed = override_elapsed_sec
-            .unwrap_or_else(|| ((now - s.started_at) / 1000).max(0));
-        s.ended_at = Some(now);
-        s.elapsed_sec = elapsed;
-        s.completed = completed;
-        s.note = note.filter(|x| !x.trim().is_empty());
-        self.conn.execute(
-            "UPDATE focus_sessions SET ended_at = ?1, elapsed_sec = ?2, completed = ?3, note = ?4 WHERE id = ?5",
-            params![s.ended_at, s.elapsed_sec, if completed { 1i64 } else { 0i64 }, s.note, s.id],
-        )?;
-        if let Some(ref iid) = s.item_id {
-            self.conn.execute(
-                "UPDATE items SET actual_end_at = ?1, updated_at = ?1 WHERE id = ?2",
-                params![now, iid],
-            )?;
-        }
-        Ok(Some(s))
-    }
-
-    pub fn get_active_focus(&self) -> Result<Option<FocusSession>> {
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT * FROM focus_sessions WHERE ended_at IS NULL ORDER BY started_at DESC LIMIT 1",
-                [],
-                |r| {
-                    Ok(FocusSession {
-                        id: r.get("id")?,
-                        item_id: r.get("item_id")?,
-                        occurrence_id: r.get("occurrence_id")?,
-                        mode: r.get("mode")?,
-                        target_min: r.get("target_min")?,
-                        started_at: r.get("started_at")?,
-                        ended_at: r.get("ended_at")?,
-                        elapsed_sec: r.get("elapsed_sec")?,
-                        completed: r.get::<_, i64>("completed")? != 0,
-                        note: r.get("note")?,
-                    })
-                },
-            )
-            .optional()?)
-    }
+    // Focus session methods live in `store::focus`.
 
     // ---- Audit Trail & Transactional Undo ----
     pub fn list_audit(&self, limit: usize) -> Result<Vec<AuditEntry>> {

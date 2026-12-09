@@ -42,17 +42,18 @@ VetroBox 把所有 AI 会话派给人的任务收进同一个本地桌面工作�
 ### 方式一：下载安装包（推荐）
 
 1. 前往 [Releases](https://github.com/whiteboxlab/vetrobox/releases) 下载 `VetroBox_*_x64-setup.exe` 安装运行。
-2. 打开左侧 **外观与设置**，在右下角 **AI 助手一键接入** 点击 **一键自动配置**。
-3. 程序会自动扫描本机已装的 **Antigravity、Claude Code、Codex、Cursor**，写入技能文件 `SKILL.md`，并把随包自带的 `vetrobox` 连接器（含短别名 `vb`）装进用户 `PATH`。
+2. 打开左侧 **设置 → AI 助手**，点击 **一键自动配置**。
+3. 程序会自动扫描本机已装的 **Antigravity、Claude Code、Codex、Grok Build、Devin Desktop、OpenCode、TRAE、Qoder、WorkBuddy、CodeBuddy、ZCode、Kimi Code、MiniMax Code、DeepSeek Harness** 等 30+ 主流 AI 工具（含通用 `~/.agents/skills/` 标准），写入 `SKILL.md`，并把随包自带的 `vetrobox` 命令行（短别名 `vb`）注册进用户 `PATH`。
+4. **强烈推荐**：在同一页面点 **「复制给 AI 帮我写进 AGENTS.md」**，发给你的 AI 助手让它自动找到全局规则文件并无损合并，这样每次长任务跑完或需要你拍板时，AI 都会稳定主动调用非阻塞 `vb notify` 弹桌宠提醒；不走 Skill 的工具也可以点 **「复制给其他 AI」** 直接上手。
 
 配完之后不需要背任何命令行参数，平时直接对 AI 说「帮我记到 VetroBox 里」或「看看今天 VetroBox 还有什么没办」就行。
 
 ### 方式二：直接让你的 AI 助手代装
 
-直接把下面这句话发给 Claude Code / Codex / Antigravity / Grok Build / Trae / WorkBuddy（详细步骤见 [docs/ai-install.md](docs/ai-install.md)）：
+直接把下面这句话发给 Claude Code / Codex / Antigravity / Grok Build / TRAE / WorkBuddy / ZCode（详细步骤见 [docs/ai-install.md](docs/ai-install.md)）：
 
 ```text
-请阅读 GitHub 仓库 whiteboxlab/vetrobox 的 docs/ai-install.md，帮我自动安装 VetroBox、`vb` CLI 和 SKILL.md；装完后询问我是否追加协作规则到全局 AGENTS.md（强烈推荐），以及是否下载个人非商用的社区桌宠与壁纸扩展包。
+请阅读 GitHub 仓库 whiteboxlab/vetrobox 里的 docs/ai-install.md，帮我自动安装 VetroBox 桌面端、`vb` CLI 和当前 AI 工具的 SKILL.md；装完后明确询问我两件事：1）是否把 VetroBox 协作规则无损写入我的全局 AGENTS.md / CLAUDE.md / GEMINI.md（强烈推荐）；2）是否按需下载社区桌宠与 2K 动态壁纸扩展包（CC BY-NC-SA 4.0，仅限个人自用禁止商用）。
 ```
 
 ---
@@ -114,7 +115,7 @@ VetroBox 把所有 AI 会话派给人的任务收进同一个本地桌面工作�
   <img src="https://raw.githubusercontent.com/whiteboxlab/vetrobox-packs/main/showcases/06-pet-bubbles.jpg" alt="四角色透明悬浮桌宠与暗/亮双主题磨砂交互气泡" width="100%" />
 </p>
 
-在 **外观与设置** 中可以统一切换角色包、动态/静态壁纸、模糊度与通透度滑块、实时预览五态气泡，并一键配置本机 AI 客户端与 `.ics` 日历导出：
+在 **设置** 中可以分别进入 **外观与形象**（切换角色包、动态/静态壁纸、模糊度与通透度滑块、预览桌宠气泡）、**提醒中心**（调节提醒强度、勿扰时段、逐条规则和桌宠语句库）以及 **AI 助手**（一键接入 30+ 主流客户端、复制 `AGENTS.md` 写入指令与 `.ics` 日历导出）：
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/whiteboxlab/vetrobox-packs/main/showcases/05-studio-packs.jpg" alt="外观与设置：四套角色扩展包、桌宠五态实时预览与 AI 一键接入" width="100%" />

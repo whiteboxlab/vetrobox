@@ -98,6 +98,7 @@ pub enum HostNotify {
         item_id: Option<String>,
     },
     Notice(TransientNotice),
+    ReminderPreview(Box<ReminderPayload>),
     ShowMain,
     SignalArrived(Box<SignalRecord>),
 }
@@ -585,8 +586,8 @@ pub async fn handle_dual_ipc_connection(
                                 item_id: ev.item_id,
                             });
                         }
-                        "notify" => {
-                            let notice = ev
+                        "notify" | "pet_say" => {
+                            let mut notice = ev
                                 .payload
                                 .and_then(|p| serde_json::from_value::<TransientNotice>(p).ok())
                                 .unwrap_or_else(|| TransientNotice {
@@ -595,9 +596,28 @@ pub async fn handle_dual_ipc_connection(
                                     title: None,
                                     message: ev.message.unwrap_or_default(),
                                     level: "info".to_string(),
+                                    mood: if ev.event == "pet_say" {
+                                        Some("idle".to_string())
+                                    } else {
+                                        None
+                                    },
+                                    raw_agent: None,
                                     created_at: now_ms(),
                                 });
+                            let raw_ag = notice.raw_agent.clone().unwrap_or_else(|| notice.agent.clone());
+                            let resolved = resolve_agent(&notice.agent);
+                            if resolved.slug != raw_ag {
+                                notice.raw_agent = Some(raw_ag);
+                            }
+                            notice.agent = resolved.slug;
                             notify(HostNotify::Notice(notice));
+                        }
+                        "reminder_preview" => {
+                            if let Some(p) = ev.payload {
+                                if let Ok(rem) = serde_json::from_value::<ReminderPayload>(p) {
+                                    notify(HostNotify::ReminderPreview(Box::new(rem)));
+                                }
+                            }
                         }
                         "show_main" => notify(HostNotify::ShowMain),
                         "signal_arrived" => {
@@ -665,11 +685,11 @@ pub async fn start_dual_ipc_server(
 
     tokio::spawn(async move {
         loop {
-            let Ok((stream, _addr)) = listener.accept().await else {
-                continue;
+            let Ok(permit) = sem.clone().acquire_owned().await else {
+                break;
             };
-            let Ok(permit) = sem.clone().try_acquire_owned() else {
-                drop(stream);
+            let Ok((stream, _addr)) = listener.accept().await else {
+                drop(permit);
                 continue;
             };
             let tok = token.clone();
@@ -1173,6 +1193,7 @@ mod tests {
                 let tag = match ev {
                     HostNotify::DbChanged { actor, .. } => format!("db:{actor}"),
                     HostNotify::Notice(n) => format!("pet:{}", n.agent),
+                    HostNotify::ReminderPreview(r) => format!("rem:{}", r.rule_id),
                     HostNotify::ShowMain => "show".to_string(),
                     HostNotify::SignalArrived(s) => format!("sig:{}:{}", s.module_id, s.hit_count),
                 };
@@ -1330,6 +1351,7 @@ mod tests {
             let tag = match ev {
                 HostNotify::DbChanged { actor, .. } => format!("db:{actor}"),
                 HostNotify::Notice(n) => format!("pet:{}", n.agent),
+                HostNotify::ReminderPreview(r) => format!("rem:{}", r.rule_id),
                 HostNotify::ShowMain => "show".to_string(),
                 HostNotify::SignalArrived(s) => format!("sig:{}:{}", s.module_id, s.hit_count),
             };
@@ -2107,6 +2129,8 @@ mod tests {
                         title: Some(format!("T{i}")),
                         message: format!("第 {i} 条并发提醒"),
                         level: "info".to_string(),
+                        mood: None,
+                        raw_agent: None,
                         created_at: i as i64,
                     };
                     let msg = vetrobox_core::ipc::IpcEvent {

@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS items (
     source_project TEXT,
     has_detail INTEGER NOT NULL DEFAULT 0,
     playbook_json TEXT,
+    is_demo INTEGER NOT NULL DEFAULT 0,
     version INTEGER NOT NULL DEFAULT 1,
     device_id TEXT NOT NULL,
     created_at INTEGER NOT NULL,
@@ -77,13 +78,28 @@ CREATE TABLE IF NOT EXISTS focus_sessions (
     target_min INTEGER,
     started_at INTEGER NOT NULL,
     ended_at INTEGER,
+    paused_at INTEGER,
+    paused_total_ms INTEGER NOT NULL DEFAULT 0,
     elapsed_sec INTEGER NOT NULL DEFAULT 0,
     completed INTEGER NOT NULL DEFAULT 0,
+    is_demo INTEGER NOT NULL DEFAULT 0,
     note TEXT,
     CONSTRAINT fk_focus_item FOREIGN KEY (item_id) REFERENCES items(id) ON DELETE SET NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_focus_started ON focus_sessions(started_at);
+CREATE INDEX IF NOT EXISTS idx_focus_active ON focus_sessions(ended_at, item_id);
+
+CREATE TABLE IF NOT EXISTS focus_segments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    ended_at INTEGER,
+    CONSTRAINT fk_seg_session FOREIGN KEY (session_id) REFERENCES focus_sessions(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_focus_seg_session ON focus_segments(session_id, ended_at);
+CREATE INDEX IF NOT EXISTS idx_focus_seg_started ON focus_segments(started_at);
 
 -- Immutable event ledger + transactional before/after snapshots enabling instant Undo for CLI & GUI
 CREATE TABLE IF NOT EXISTS audit_log (
@@ -120,6 +136,26 @@ CREATE TABLE IF NOT EXISTS reminder_dispatches (
     key TEXT PRIMARY KEY,
     dispatched_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS reminder_rule_counters (
+    rule_id TEXT NOT NULL,
+    logical_date TEXT NOT NULL,
+    fire_count INTEGER NOT NULL DEFAULT 0,
+    last_fired_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(rule_id, logical_date)
+);
+
+CREATE TABLE IF NOT EXISTS pet_phrase_overrides (
+    id TEXT PRIMARY KEY,
+    persona_id TEXT NOT NULL,
+    category_id TEXT NOT NULL,
+    text TEXT NOT NULL,
+    is_custom INTEGER NOT NULL DEFAULT 0,
+    deleted INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_phrase_persona_cat ON pet_phrase_overrides(persona_id, category_id);
 
 -- VetroBox 2.0 Host Platform: linked/installed sub-workbenches, unified Pulse tiles, signals & action outbox
 CREATE TABLE IF NOT EXISTS modules (
@@ -198,6 +234,7 @@ CREATE TABLE IF NOT EXISTS ideas (
     tags_json TEXT NOT NULL DEFAULT '[]',
     source_agent TEXT NOT NULL DEFAULT 'manual',
     pinned INTEGER NOT NULL DEFAULT 0,
+    is_demo INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     deleted_at INTEGER

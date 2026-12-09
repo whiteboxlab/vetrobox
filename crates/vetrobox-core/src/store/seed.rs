@@ -5,30 +5,95 @@ use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone};
 use rusqlite::params;
 
 impl Store {
-    /// Remove ONLY items tagged with `"demo"` along with their occurrences, focus sessions,
-    /// audit rows, and outbox rows. Never touches real user items.
-    pub fn clear_demo_data(&mut self) -> Result<usize> {
-        let mut stmt = self.conn.prepare("SELECT id, tags_json FROM items")?;
-        let demo_ids: Vec<String> = stmt
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-            .collect::<rusqlite::Result<Vec<_>>>()?
-            .into_iter()
-            .filter_map(|(id, tags_json)| {
-                let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
-                if tags.iter().any(|t| t.eq_ignore_ascii_case("demo")) {
-                    Some(id)
-                } else {
-                    None
-                }
-            })
-            .collect();
+    /// Dry-run preview for safe UI confirmation before seeding or clearing demo data.
+    /// Uses the immutable `is_demo = 1` column exclusively — completely immune to user `#demo` tags.
+    pub fn preview_demo_data(&self) -> Result<DemoPreview> {
+        let demo_items: usize = self.conn.query_row(
+            "SELECT COUNT(*) FROM items WHERE is_demo = 1 AND is_daily = 0 AND deleted_at IS NULL",
+            [],
+            |r| r.get::<_, i64>(0),
+        )? as usize;
+        let demo_dailies: usize = self.conn.query_row(
+            "SELECT COUNT(*) FROM items WHERE is_demo = 1 AND is_daily = 1 AND deleted_at IS NULL",
+            [],
+            |r| r.get::<_, i64>(0),
+        )? as usize;
+        let demo_ideas: usize = self.conn.query_row(
+            "SELECT COUNT(*) FROM ideas WHERE is_demo = 1 AND deleted_at IS NULL",
+            [],
+            |r| r.get::<_, i64>(0),
+        )? as usize;
+        let demo_focus_sessions: usize = self.conn.query_row(
+            "SELECT COUNT(*) FROM focus_sessions WHERE is_demo = 1 OR item_id IN (SELECT id FROM items WHERE is_demo = 1)",
+            [],
+            |r| r.get::<_, i64>(0),
+        )? as usize;
+        let real_items: usize = self.conn.query_row(
+            "SELECT COUNT(*) FROM items WHERE is_demo = 0 AND deleted_at IS NULL",
+            [],
+            |r| r.get::<_, i64>(0),
+        )? as usize;
+        let real_ideas: usize = self.conn.query_row(
+            "SELECT COUNT(*) FROM ideas WHERE is_demo = 0 AND deleted_at IS NULL",
+            [],
+            |r| r.get::<_, i64>(0),
+        )? as usize;
+
+        let mut stmt = self.conn.prepare(
+            "SELECT title FROM items WHERE is_demo = 1 AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 6",
+        )?;
+        let mut sample_demo_titles: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        if sample_demo_titles.len() < 6 {
+            let need = (6 - sample_demo_titles.len()) as i64;
+            let mut istmt = self.conn.prepare(
+                "SELECT content FROM ideas WHERE is_demo = 1 AND deleted_at IS NULL ORDER BY created_at DESC LIMIT ?1",
+            )?;
+            let idea_samples: Vec<String> = istmt
+                .query_map(params![need], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            for s in idea_samples {
+                sample_demo_titles.push(s.chars().take(36).collect());
+            }
+        }
+
+        Ok(DemoPreview {
+            demo_items,
+            demo_dailies,
+            demo_ideas,
+            demo_focus_sessions,
+            real_items,
+            real_ideas,
+            sample_demo_titles,
+        })
+    }
+
+    /// Remove ONLY rows strictly marked with internal `is_demo = 1` along with their occurrences,
+    /// focus sessions/segments, audit rows, outbox rows, and reminder dispatches.
+    /// Real user rows (`is_demo = 0`) are NEVER touched, even if the user tagged them `#demo`.
+    pub fn clear_demo_data_report(&mut self) -> Result<DemoClearResult> {
+        let mut stmt = self.conn.prepare("SELECT id, is_daily FROM items WHERE is_demo = 1")?;
+        let demo_item_rows: Vec<(String, i64)> = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         drop(stmt);
+
+        let removed_dailies = demo_item_rows.iter().filter(|(_, d)| *d != 0).count();
+        let removed_items = demo_item_rows.len() - removed_dailies;
+
+        let mut istmt = self.conn.prepare("SELECT id FROM ideas WHERE is_demo = 1")?;
+        let demo_idea_ids: Vec<String> = istmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(istmt);
+        let removed_ideas = demo_idea_ids.len();
 
         let tx = self.conn.transaction()?;
         let mut occ_ids: Vec<String> = Vec::new();
         {
             let mut ostmt = tx.prepare("SELECT id FROM daily_occurrences WHERE item_id = ?1")?;
-            for iid in &demo_ids {
+            for (iid, _) in &demo_item_rows {
                 let rows = ostmt
                     .query_map(params![iid], |r| r.get::<_, String>(0))?
                     .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -40,23 +105,63 @@ impl Store {
             tx.execute("DELETE FROM audit_log WHERE entity_id = ?1", params![oid])?;
             tx.execute("DELETE FROM sync_outbox WHERE entity_id = ?1", params![oid])?;
         }
-        for iid in &demo_ids {
-            tx.execute("DELETE FROM focus_sessions WHERE item_id = ?1", params![iid])?;
+        let mut removed_focus_sessions = 0usize;
+        for (iid, _) in &demo_item_rows {
+            tx.execute(
+                "DELETE FROM focus_segments WHERE session_id IN (SELECT id FROM focus_sessions WHERE item_id = ?1)",
+                params![iid],
+            )?;
+            removed_focus_sessions += tx.execute("DELETE FROM focus_sessions WHERE item_id = ?1", params![iid])?;
             tx.execute("DELETE FROM audit_log WHERE entity_id = ?1", params![iid])?;
             tx.execute("DELETE FROM sync_outbox WHERE entity_id = ?1", params![iid])?;
             tx.execute(
-                "DELETE FROM reminder_dispatches WHERE key LIKE ?1 OR key LIKE ?2",
-                params![format!("lead:{iid}:%"), format!("due:{iid}:%")],
+                "DELETE FROM reminder_dispatches WHERE key LIKE ?1 OR key LIKE ?2 OR key LIKE ?3",
+                params![
+                    format!("%:{iid}:%"),
+                    format!("lead:{iid}:%"),
+                    format!("due:{iid}:%"),
+                ],
             )?;
             tx.execute("DELETE FROM daily_occurrences WHERE item_id = ?1", params![iid])?;
             tx.execute("DELETE FROM items WHERE id = ?1", params![iid])?;
         }
-        // Clean any orphaned demo focus sessions / demo audit entries / demo ideas
-        tx.execute("DELETE FROM focus_sessions WHERE note LIKE '[demo]%'", [])?;
+
+        tx.execute(
+            "DELETE FROM focus_segments WHERE session_id IN (SELECT id FROM focus_sessions WHERE is_demo = 1)",
+            [],
+        )?;
+        removed_focus_sessions += tx.execute("DELETE FROM focus_sessions WHERE is_demo = 1", [])?;
+        for idea_id in &demo_idea_ids {
+            tx.execute("DELETE FROM audit_log WHERE entity_id = ?1", params![idea_id])?;
+            tx.execute("DELETE FROM ideas WHERE id = ?1", params![idea_id])?;
+        }
         tx.execute("DELETE FROM audit_log WHERE session_id LIKE 'demo-%'", [])?;
-        tx.execute("DELETE FROM ideas WHERE tags_json LIKE '%\"demo\"%'", [])?;
         tx.commit()?;
-        Ok(demo_ids.len())
+
+        let preserved_real_items: usize = self.conn.query_row(
+            "SELECT COUNT(*) FROM items WHERE is_demo = 0 AND deleted_at IS NULL",
+            [],
+            |r| r.get::<_, i64>(0),
+        )? as usize;
+        let preserved_real_ideas: usize = self.conn.query_row(
+            "SELECT COUNT(*) FROM ideas WHERE is_demo = 0 AND deleted_at IS NULL",
+            [],
+            |r| r.get::<_, i64>(0),
+        )? as usize;
+
+        Ok(DemoClearResult {
+            removed_items,
+            removed_dailies,
+            removed_ideas,
+            removed_focus_sessions,
+            preserved_real_items,
+            preserved_real_ideas,
+        })
+    }
+
+    pub fn clear_demo_data(&mut self) -> Result<usize> {
+        let rep = self.clear_demo_data_report()?;
+        Ok(rep.removed_items + rep.removed_dailies)
     }
 
     /// Idempotently populate realistic Chinese AI-workbench demo items covering all 4 time models,
@@ -125,13 +230,14 @@ impl Store {
                 reminder_tier: ReminderTier::Bubble,
                 remind_before_min: 15,
                 source: SourceAnchor {
-                    agent: agent.to_string(),
+                    agent: crate::agent_registry::resolve_agent(agent).slug,
                     session_id: session.map(|s| s.to_string()),
                     workspace: None,
                     project: project.map(|s| s.to_string()),
                 },
                 has_detail: false,
                 playbook: None,
+                is_demo: true,
                 version: 1,
                 device_id: dev_id.clone(),
                 created_at: now - 3_600_000,
@@ -714,11 +820,16 @@ impl Store {
             (op1_id.clone(), local_ms(today_d - Duration::days(1), 15, 0), 55 * 60, "[demo] 界面细节调整"),
         ];
         for (iid, started, elapsed_sec, note) in &focus_specs {
+            let sid = new_id();
             let ended = started + elapsed_sec * 1000;
             tx.execute(
-                "INSERT INTO focus_sessions(id, item_id, occurrence_id, mode, target_min, started_at, ended_at, elapsed_sec, completed, note)
-                 VALUES(?1, ?2, NULL, 'stopwatch', NULL, ?3, ?4, ?5, 1, ?6)",
-                params![new_id(), iid, started, ended, elapsed_sec, note],
+                "INSERT INTO focus_sessions(id, item_id, occurrence_id, mode, target_min, started_at, ended_at, paused_at, paused_total_ms, elapsed_sec, completed, is_demo, note)
+                 VALUES(?1, ?2, NULL, 'stopwatch', NULL, ?3, ?4, NULL, 0, ?5, 1, 1, ?6)",
+                params![sid, iid, started, ended, elapsed_sec, note],
+            )?;
+            tx.execute(
+                "INSERT INTO focus_segments(session_id, started_at, ended_at) VALUES(?1, ?2, ?3)",
+                params![sid, started, ended],
             )?;
         }
 
@@ -751,6 +862,7 @@ impl Store {
                 tags: vec!["demo".to_string()],
                 source_agent: "manual".to_string(),
                 pinned: false,
+                is_demo: true,
                 created_at: ts,
                 updated_at: ts,
                 deleted_at: None,

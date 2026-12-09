@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Check,
-  Copy,
   ExternalLink,
   Layers,
   Loader2,
@@ -10,6 +8,12 @@ import {
   WifiOff,
 } from "lucide-react";
 import { api } from "../lib/api";
+import {
+  COPY_BUTTON_META,
+  buildModuleSignalExample,
+  buildModuleStartHint,
+} from "../lib/aiPrompts";
+import { CopyPromptButton } from "./CopyPromptButton";
 import {
   buildEmbedUrl,
   computePanelAlpha,
@@ -164,7 +168,6 @@ export function SubWorkbenchStage({
   const [probes, setProbes] = useState<Record<string, ModuleHealthProbe>>({});
   const [probingId, setProbingId] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState<Record<string, number>>({});
-  const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
 
   const iframeMapRef = useRef<Map<string, HTMLIFrameElement>>(new Map());
   const lockedSrcRef = useRef<Map<string, string>>(new Map());
@@ -386,17 +389,6 @@ export function SubWorkbenchStage({
     handshakeTimersRef.current.set(mod.id, tid);
   }, []);
 
-  const copyCommand = async (key: string, text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedCmd(key);
-      onNotify("已复制到剪贴板");
-      window.setTimeout(() => setCopiedCmd((cur) => (cur === key ? null : cur)), 1600);
-    } catch {
-      onError("复制失败，请手动选中复制");
-    }
-  };
-
   const isShowingStage = Boolean(activeModuleId && activeModule);
   if (!isShowingStage && lruIds.length === 0) return null;
 
@@ -417,11 +409,9 @@ export function SubWorkbenchStage({
     isShowingStage && activeSurfaceKind === "local_app" && activeProbe === undefined;
 
   const startHint = activeModule
-    ? activeModule.manifest.surface?.start_hint || `vb mod ${activeModule.id} help --json`
+    ? buildModuleStartHint(activeModule.id, activeModule.manifest.surface?.start_hint)
     : "";
-  const cliExample = activeModule
-    ? `vb signal push --module ${activeModule.id} --kind decision --severity warn --title "新事项待确认"`
-    : "";
+  const cliExample = activeModule ? buildModuleSignalExample(activeModule.id) : "";
 
   // Always keep the same `<section>` root element while lruIds > 0 so React never unmounts kept-alive iframes
   return (
@@ -650,23 +640,15 @@ export function SubWorkbenchStage({
                 <code className="text-[12px] font-mono text-[var(--text-primary)] truncate select-text">
                   {startHint}
                 </code>
-                <button
-                  type="button"
-                  onClick={() => void copyCommand("start-hint", startHint)}
-                  className="h-7 px-2.5 rounded-lg text-[11.5px] font-medium inline-flex items-center gap-1 bg-[var(--glass-surface-hover)] text-[var(--text-primary)] hover:brightness-110 cursor-pointer shrink-0 whitespace-nowrap"
-                >
-                  {copiedCmd === "start-hint" ? (
-                    <>
-                      <Check className="w-3 h-3 text-[var(--ok)]" />
-                      已复制
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3 h-3" />
-                      复制启动命令
-                    </>
-                  )}
-                </button>
+                <CopyPromptButton
+                  text={startHint}
+                  label={COPY_BUTTON_META.moduleStartHint.label}
+                  summary={COPY_BUTTON_META.moduleStartHint.description}
+                  variant="subtle"
+                  className="!h-7 !px-2.5 !rounded-lg !text-[11.5px] shrink-0"
+                  onCopied={() => onNotify(COPY_BUTTON_META.moduleStartHint.toast)}
+                  onError={onError}
+                />
               </div>
             </div>
           )}
@@ -795,23 +777,15 @@ export function SubWorkbenchStage({
                 <code className="text-[11.5px] font-mono text-[var(--text-muted)] truncate select-text">
                   {cliExample}
                 </code>
-                <button
-                  type="button"
-                  onClick={() => void copyCommand("cli-push", cliExample)}
-                  className="h-7 px-2.5 rounded-lg text-[11.5px] font-medium inline-flex items-center gap-1 bg-[var(--glass-surface-hover)] text-[var(--text-primary)] cursor-pointer shrink-0 whitespace-nowrap"
-                >
-                  {copiedCmd === "cli-push" ? (
-                    <>
-                      <Check className="w-3 h-3 text-[var(--ok)]" />
-                      已复制
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3 h-3" />
-                      复制
-                    </>
-                  )}
-                </button>
+                <CopyPromptButton
+                  text={cliExample}
+                  label={COPY_BUTTON_META.subWorkbenchCliPush.label}
+                  summary={COPY_BUTTON_META.subWorkbenchCliPush.description}
+                  variant="subtle"
+                  className="!h-7 !px-2.5 !rounded-lg !text-[11.5px] shrink-0"
+                  onCopied={() => onNotify(COPY_BUTTON_META.subWorkbenchCliPush.toast)}
+                  onError={onError}
+                />
               </div>
             </div>
           )}

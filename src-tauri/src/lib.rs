@@ -3,6 +3,7 @@ mod host_platform;
 mod pack_registry;
 
 use base64::Engine as _;
+use chrono::{Local, Timelike};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::io::{Read, Seek, SeekFrom};
@@ -103,19 +104,6 @@ pub struct PetPackManifest {
     /// Populated at runtime with resolved absolute path (not persisted).
     #[serde(default)]
     pub root_dir: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ReminderPayload {
-    pub item_id: String,
-    pub title: String,
-    pub subtitle: String,
-    pub tier: ReminderTier,
-    pub agent: String,
-    pub due_or_start: Option<i64>,
-    pub has_detail: bool,
-    #[serde(default)]
-    pub is_overdue: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -242,7 +230,19 @@ fn get_bootstrap(state: State<'_, AppState>) -> std::result::Result<serde_json::
         .unwrap_or_else(|| chrono::Local::now().date_naive());
     let from_d = (today_d - chrono::Duration::days(13)).format("%Y-%m-%d").to_string();
     let occurrences = s.list_occurrences_range(&from_d, &rollover.logical_today).map_err(err_str)?;
-    let focus = s.get_active_focus().map_err(err_str)?;
+    let focus = s.get_active_focus_at(now).map_err(err_str)?;
+    let active_focus_sessions = s.list_active_focus_at(now).map_err(err_str)?;
+    let (today_win_start, today_win_end) = vetrobox_core::time_util::day_range_ms(
+        &rollover.logical_today,
+        settings.rollover_hour,
+        settings.rollover_minute,
+    )
+    .unwrap_or((now - 86_400_000, now + 1));
+    let today_focus_sec = s
+        .focus_union_ms_in_window(today_win_start, today_win_end, now)
+        .unwrap_or(0)
+        / 1000;
+    let item_focus_sec = s.item_focus_totals_at(now).unwrap_or_default();
     let audit = s.list_audit(40).map_err(err_str)?;
     let analytics = s.analytics(7, Some(now)).map_err(err_str)?;
     let _ = s.expire_stale_signals(now);
@@ -262,6 +262,9 @@ fn get_bootstrap(state: State<'_, AppState>) -> std::result::Result<serde_json::
         "dailies": dailies,
         "occurrences": occurrences,
         "active_focus": focus,
+        "active_focus_sessions": active_focus_sessions,
+        "today_focus_sec": today_focus_sec,
+        "item_focus_sec": item_focus_sec,
         "audit": audit,
         "analytics": analytics,
         "packs_dir": packs_dir(&state.data_dir).display().to_string(),
@@ -415,19 +418,300 @@ fn start_focus(app: AppHandle, state: State<'_, AppState>, item_id: Option<Strin
 }
 
 #[tauri::command]
+fn pause_focus(app: AppHandle, state: State<'_, AppState>, session_id: String) -> std::result::Result<FocusSession, String> {
+    let mut s = state.store.lock().map_err(err_str)?;
+    let fs = s.pause_focus(&session_id).map_err(err_str)?;
+    emit_db_changed(&app, "manual", Some("暂停计时".into()), fs.item_id.clone());
+    Ok(fs)
+}
+
+#[tauri::command]
+fn resume_focus(app: AppHandle, state: State<'_, AppState>, session_id: String) -> std::result::Result<FocusSession, String> {
+    let mut s = state.store.lock().map_err(err_str)?;
+    let fs = s.resume_focus(&session_id).map_err(err_str)?;
+    emit_db_changed(&app, "manual", Some("继续计时".into()), fs.item_id.clone());
+    Ok(fs)
+}
+
+#[tauri::command]
+fn list_active_focus(state: State<'_, AppState>) -> std::result::Result<Vec<FocusSession>, String> {
+    let s = state.store.lock().map_err(err_str)?;
+    s.list_active_focus().map_err(err_str)
+}
+
+#[tauri::command]
 fn stop_focus(
     app: AppHandle,
     state: State<'_, AppState>,
+    session_id: Option<String>,
     completed: bool,
     note: Option<String>,
     elapsed_sec: Option<i64>,
 ) -> std::result::Result<Option<FocusSession>, String> {
     let mut s = state.store.lock().map_err(err_str)?;
     let fs = s
-        .stop_focus(completed, note, elapsed_sec.map(|v| v.max(0)))
+        .stop_focus_by_id(session_id.as_deref(), completed, note, elapsed_sec.map(|v| v.max(0)))
         .map_err(err_str)?;
-    emit_db_changed(&app, "manual", Some("计时结束".into()), None);
+    emit_db_changed(&app, "manual", Some("计时结束".into()), fs.as_ref().and_then(|x| x.item_id.clone()));
     Ok(fs)
+}
+
+// ---- Desktop Pet Reminder Engine, Phrase Studio & Unified Agent Registry ----
+
+fn dispatch_reminder_payload(
+    app: &AppHandle,
+    missed: &Arc<Mutex<VecDeque<TransientNotice>>>,
+    payload: &ReminderPayload,
+) {
+    let pet_vis = app
+        .get_webview_window("pet")
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+    let main_vis = app
+        .get_webview_window("main")
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+    if pet_vis || main_vis || payload.is_test {
+        let _ = app.emit("vetrobox://reminder", payload);
+        if !pet_vis && main_vis && payload.is_test {
+            let notice = TransientNotice {
+                id: new_id(),
+                agent: payload.agent.clone(),
+                title: if payload.title.is_empty() { None } else { Some(payload.title.clone()) },
+                message: payload.subtitle.clone(),
+                level: if payload.level.is_empty() { "info".to_string() } else { payload.level.clone() },
+                mood: if payload.mood.is_empty() { None } else { Some(payload.mood.clone()) },
+                raw_agent: None,
+                created_at: now_ms(),
+            };
+            let _ = app.emit("vetrobox://in-app-notice", &notice);
+        }
+    } else if let Ok(mut q) = missed.lock() {
+        // Minimized to tray: strictly ZERO Windows native notifications; RAM ring buffer only
+        let notice = TransientNotice {
+            id: new_id(),
+            agent: payload.agent.clone(),
+            title: if payload.title.is_empty() { None } else { Some(payload.title.clone()) },
+            message: payload.subtitle.clone(),
+            level: if payload.level.is_empty() { "info".to_string() } else { payload.level.clone() },
+            mood: if payload.mood.is_empty() { None } else { Some(payload.mood.clone()) },
+            raw_agent: None,
+            created_at: now_ms(),
+        };
+        let count = push_missed_notice(&mut q, notice, MAX_MISSED_NOTICES);
+        let _ = app.emit("vetrobox://missed-notices-updated", count);
+    }
+}
+
+#[tauri::command]
+fn get_reminder_settings(state: State<'_, AppState>) -> std::result::Result<ReminderSettingsPayload, String> {
+    let s = state.store.lock().map_err(err_str)?;
+    s.get_reminder_settings().map_err(err_str)
+}
+
+#[tauri::command]
+fn update_reminder_global(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    config: ReminderGlobalConfig,
+) -> std::result::Result<ReminderGlobalConfig, String> {
+    let mut s = state.store.lock().map_err(err_str)?;
+    let saved = s.update_reminder_global(config).map_err(err_str)?;
+    let _ = app.emit("vetrobox://settings-changed", &saved);
+    Ok(saved)
+}
+
+#[tauri::command]
+fn update_reminder_rule(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    rule_id: String,
+    patch: ReminderRulePatch,
+) -> std::result::Result<ReminderRuleConfig, String> {
+    let mut s = state.store.lock().map_err(err_str)?;
+    let saved = s.update_reminder_rule(&rule_id, patch).map_err(err_str)?;
+    let _ = app.emit("vetrobox://settings-changed", &saved);
+    Ok(saved)
+}
+
+#[tauri::command]
+fn reset_reminder_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> std::result::Result<ReminderSettingsPayload, String> {
+    let mut s = state.store.lock().map_err(err_str)?;
+    let saved = s.reset_reminder_settings().map_err(err_str)?;
+    let _ = app.emit("vetrobox://settings-changed", &saved);
+    Ok(saved)
+}
+
+#[tauri::command]
+fn test_reminder_rule(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    rule_id: String,
+    persona_id: Option<String>,
+) -> std::result::Result<ReminderPayload, String> {
+    let s = state.store.lock().map_err(err_str)?;
+    let payload = s
+        .build_test_reminder(&rule_id, persona_id.as_deref())
+        .map_err(err_str)?;
+    drop(s);
+    dispatch_reminder_payload(&app, &state.missed_notices, &payload);
+    Ok(payload)
+}
+
+#[tauri::command]
+fn list_pet_phrases(
+    state: State<'_, AppState>,
+    persona_id: Option<String>,
+    category_id: Option<String>,
+) -> std::result::Result<PhraseCatalogPayload, String> {
+    let s = state.store.lock().map_err(err_str)?;
+    s.list_pet_phrases(persona_id.as_deref(), category_id.as_deref())
+        .map_err(err_str)
+}
+
+#[tauri::command]
+fn add_pet_phrase(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    persona_id: String,
+    category_id: String,
+    text: String,
+) -> std::result::Result<PhraseEntry, String> {
+    let mut s = state.store.lock().map_err(err_str)?;
+    let entry = s
+        .add_pet_phrase(&persona_id, &category_id, &text)
+        .map_err(err_str)?;
+    let _ = app.emit("vetrobox://settings-changed", &entry);
+    Ok(entry)
+}
+
+#[tauri::command]
+fn update_pet_phrase(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    phrase_id: String,
+    text: String,
+) -> std::result::Result<PhraseEntry, String> {
+    let mut s = state.store.lock().map_err(err_str)?;
+    let entry = s.update_pet_phrase(&phrase_id, &text).map_err(err_str)?;
+    let _ = app.emit("vetrobox://settings-changed", &entry);
+    Ok(entry)
+}
+
+#[tauri::command]
+fn delete_pet_phrase(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    phrase_id: String,
+) -> std::result::Result<bool, String> {
+    let mut s = state.store.lock().map_err(err_str)?;
+    let ok = s.delete_pet_phrase(&phrase_id).map_err(err_str)?;
+    let _ = app.emit("vetrobox://settings-changed", ok);
+    Ok(ok)
+}
+
+#[tauri::command]
+fn reset_pet_phrases(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    persona_id: Option<String>,
+    category_id: Option<String>,
+    phrase_id: Option<String>,
+) -> std::result::Result<usize, String> {
+    let mut s = state.store.lock().map_err(err_str)?;
+    let count = s
+        .reset_pet_phrases(persona_id.as_deref(), category_id.as_deref(), phrase_id.as_deref())
+        .map_err(err_str)?;
+    let _ = app.emit("vetrobox://settings-changed", count);
+    Ok(count)
+}
+
+#[tauri::command]
+fn test_pet_phrase(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    phrase_id: Option<String>,
+    text: Option<String>,
+    category_id: Option<String>,
+    mood: Option<String>,
+) -> std::result::Result<ReminderPayload, String> {
+    let s = state.store.lock().map_err(err_str)?;
+    let payload = s
+        .build_test_phrase_reminder(
+            phrase_id.as_deref(),
+            text.as_deref(),
+            category_id.as_deref(),
+            mood.as_deref(),
+        )
+        .map_err(err_str)?;
+    drop(s);
+    dispatch_reminder_payload(&app, &state.missed_notices, &payload);
+    Ok(payload)
+}
+
+#[tauri::command]
+fn pet_say(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    message: String,
+    mood: Option<String>,
+    title: Option<String>,
+    level: Option<String>,
+) -> std::result::Result<TransientNotice, String> {
+    let msg = message.trim().to_string();
+    if msg.is_empty() {
+        return Err("message cannot be empty".to_string());
+    }
+    let clean_mood = match mood.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(m) if matches!(m, "idle" | "focus" | "remind" | "pout" | "sleep") => Some(m.to_string()),
+        Some(other) => return Err(format!("invalid mood '{other}'")),
+        None => Some("idle".to_string()),
+    };
+    let clean_level = match level.as_deref().map(str::trim).unwrap_or("info") {
+        "warn" => "warn",
+        "critical" => "critical",
+        _ => "info",
+    };
+    let notice = TransientNotice {
+        id: new_id(),
+        agent: "vetrobox".to_string(),
+        title: title.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
+        message: msg,
+        level: clean_level.to_string(),
+        mood: clean_mood,
+        raw_agent: None,
+        created_at: now_ms(),
+    };
+    let pet_vis = app
+        .get_webview_window("pet")
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+    let main_vis = app
+        .get_webview_window("main")
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+    if pet_vis {
+        let _ = app.emit("vetrobox://pet-notice", &notice);
+    } else if main_vis {
+        let _ = app.emit("vetrobox://in-app-notice", &notice);
+    } else if let Ok(mut q) = state.missed_notices.lock() {
+        let count = push_missed_notice(&mut q, notice.clone(), MAX_MISSED_NOTICES);
+        let _ = app.emit("vetrobox://missed-notices-updated", count);
+    }
+    Ok(notice)
+}
+
+#[tauri::command]
+fn list_agent_registry() -> Vec<AgentSpecDto> {
+    list_agent_registry_dtos()
+}
+
+#[tauri::command]
+fn resolve_agent_source(raw: String) -> ResolvedAgent {
+    resolve_agent(&raw)
 }
 
 #[tauri::command]
@@ -865,9 +1149,25 @@ fn seed_demo_data(app: AppHandle, state: State<'_, AppState>) -> std::result::Re
 }
 
 #[tauri::command]
+fn preview_demo_data(state: State<'_, AppState>) -> std::result::Result<DemoPreview, String> {
+    let s = state.store.lock().map_err(err_str)?;
+    s.preview_demo_data().map_err(err_str)
+}
+
+#[tauri::command]
+fn clear_demo_data_detailed(app: AppHandle, state: State<'_, AppState>) -> std::result::Result<DemoClearResult, String> {
+    let mut s = state.store.lock().map_err(err_str)?;
+    let rep = s.clear_demo_data_report().map_err(err_str)?;
+    let total = rep.removed_items + rep.removed_dailies + rep.removed_ideas;
+    emit_db_changed(&app, "manual", Some(format!("已清空 {} 条示例数据", total)), None);
+    Ok(rep)
+}
+
+#[tauri::command]
 fn clear_demo_data(app: AppHandle, state: State<'_, AppState>) -> std::result::Result<usize, String> {
     let mut s = state.store.lock().map_err(err_str)?;
-    let removed = s.clear_demo_data().map_err(err_str)?;
+    let rep = s.clear_demo_data_report().map_err(err_str)?;
+    let removed = rep.removed_items + rep.removed_dailies + rep.removed_ideas;
     emit_db_changed(&app, "manual", Some(format!("已清空 {} 条示例数据", removed)), None);
     Ok(removed)
 }
@@ -1332,6 +1632,7 @@ fn spawn_ipc_server(
 ) {
     let app_cb = app.clone();
     let missed_cb = missed_notices.clone();
+    let store_cb = store.clone();
     let cb: host_platform::NotifyCallback = Arc::new(move |ev| match ev {
         host_platform::HostNotify::DbChanged {
             actor,
@@ -1339,6 +1640,23 @@ fn spawn_ipc_server(
             item_id,
         } => emit_db_changed(&app_cb, &actor, message, item_id),
         host_platform::HostNotify::Notice(notice) => {
+            let is_pet_say = notice.mood.is_some();
+            let allow_live = if is_pet_say {
+                true
+            } else {
+                let loc = Local::now();
+                store_cb
+                    .lock()
+                    .map(|s| {
+                        s.should_deliver_external_alert(
+                            "external_notify",
+                            &notice.level,
+                            loc.hour() as u8,
+                            loc.minute() as u8,
+                        )
+                    })
+                    .unwrap_or(true)
+            };
             let pet_vis = app_cb
                 .get_webview_window("pet")
                 .and_then(|w| w.is_visible().ok())
@@ -1347,17 +1665,20 @@ fn spawn_ipc_server(
                 .get_webview_window("main")
                 .and_then(|w| w.is_visible().ok())
                 .unwrap_or(false);
-            if pet_vis {
+            if allow_live && pet_vis {
                 let _ = app_cb.emit("vetrobox://pet-notice", &notice);
-            } else if main_vis {
+            } else if allow_live && main_vis {
                 let _ = app_cb.emit("vetrobox://in-app-notice", &notice);
             } else {
-                // Minimized to tray: strictly ZERO Windows native OS notifications; buffer ephemerally in RAM only
+                // Minimized to tray or quiet-hours buffered: strictly ZERO Windows native OS notifications; RAM only
                 if let Ok(mut q) = missed_cb.lock() {
                     let count = push_missed_notice(&mut q, notice, MAX_MISSED_NOTICES);
                     let _ = app_cb.emit("vetrobox://missed-notices-updated", count);
                 }
             }
+        }
+        host_platform::HostNotify::ReminderPreview(rem) => {
+            dispatch_reminder_payload(&app_cb, &missed_cb, rem.as_ref());
         }
         host_platform::HostNotify::ShowMain => {
             if let Some(st) = app_cb.try_state::<AppState>() {
@@ -1365,7 +1686,21 @@ fn spawn_ipc_server(
             }
         }
         host_platform::HostNotify::SignalArrived(sig) => {
-            let _ = app_cb.emit("vetrobox://signal-arrived", sig.as_ref());
+            let loc = Local::now();
+            let allow = store_cb
+                .lock()
+                .map(|s| {
+                    s.should_deliver_external_alert(
+                        "module_signal",
+                        sig.severity.as_str(),
+                        loc.hour() as u8,
+                        loc.minute() as u8,
+                    )
+                })
+                .unwrap_or(true);
+            if allow {
+                let _ = app_cb.emit("vetrobox://signal-arrived", sig.as_ref());
+            }
         }
     });
     tauri::async_runtime::spawn(async move {
@@ -1373,9 +1708,14 @@ fn spawn_ipc_server(
     });
 }
 
-fn spawn_reminder_scheduler(app: AppHandle, store: Arc<Mutex<Store>>) {
+fn spawn_reminder_scheduler(
+    app: AppHandle,
+    store: Arc<Mutex<Store>>,
+    missed_notices: Arc<Mutex<VecDeque<TransientNotice>>>,
+) {
     std::thread::spawn(move || {
         let mut last_logical_day = String::new();
+        let mut last_tick_ms: Option<i64> = None;
         loop {
             std::thread::sleep(Duration::from_secs(15));
             let now = now_ms();
@@ -1392,75 +1732,17 @@ fn spawn_reminder_scheduler(app: AppHandle, store: Arc<Mutex<Store>>) {
                             }
                         }
                     }
-                    if let Ok(items) = s.list_items(false) {
-                        for it in items {
-                            if it.reminder_tier == ReminderTier::None
-                                || matches!(it.status, ItemStatus::Completed | ItemStatus::Skipped | ItemStatus::Archived)
-                            {
-                                continue;
-                            }
-                            let target = it.start_at.or(it.due_at);
-                            if let Some(t) = target {
-                                let lead_ms = it.remind_before_min * 60_000;
-                                let diff = t - now;
-                                if lead_ms > 0 && diff <= lead_ms && diff > lead_ms - 60_000 {
-                                    let k = format!("lead:{}:{}", it.id, t);
-                                    if s.mark_reminder_dispatched(&k).unwrap_or(false) {
-                                        pending_alerts.push(ReminderPayload {
-                                            item_id: it.id.clone(),
-                                            title: it.title.clone(),
-                                            subtitle: format!("{} 分钟后开始/截止", it.remind_before_min),
-                                            tier: ReminderTier::Bubble,
-                                            agent: it.source.agent.clone(),
-                                            due_or_start: Some(t),
-                                            has_detail: it.has_detail,
-                                            is_overdue: false,
-                                        });
-                                    }
-                                }
-                                if diff <= 0 && diff > -60_000 {
-                                    let k = format!("due:{}:{}", it.id, t);
-                                    if s.mark_reminder_dispatched(&k).unwrap_or(false) {
-                                        pending_alerts.push(ReminderPayload {
-                                            item_id: it.id.clone(),
-                                            title: it.title.clone(),
-                                            subtitle: "已到预定时间".to_string(),
-                                            tier: it.reminder_tier,
-                                            agent: it.source.agent.clone(),
-                                            due_or_start: Some(t),
-                                            has_detail: it.has_detail,
-                                            is_overdue: false,
-                                        });
-                                    }
-                                }
-                            }
-                            if let Some(due) = it.due_at {
-                                let past_ms = now - due;
-                                if (60_000..24 * 3_600_000).contains(&past_ms) {
-                                    let k = format!("overdue:{}:{}", it.id, due);
-                                    if s.mark_reminder_dispatched(&k).unwrap_or(false) {
-                                        pending_alerts.push(ReminderPayload {
-                                            item_id: it.id.clone(),
-                                            title: it.title.clone(),
-                                            subtitle: "任务已逾期，等你处理".to_string(),
-                                            tier: ReminderTier::Bubble,
-                                            agent: it.source.agent.clone(),
-                                            due_or_start: Some(due),
-                                            has_detail: it.has_detail,
-                                            is_overdue: true,
-                                        });
-                                    }
-                                }
-                            }
-                        }
-                    }
+                }
+                if let Ok(alerts) = s.evaluate_reminders(last_tick_ms) {
+                    pending_alerts = alerts;
                 }
             }
+            last_tick_ms = Some(now);
             if rolled {
                 emit_db_changed(&app, "system", Some("已刷新今日习惯".into()), None);
             }
             for alert in pending_alerts {
-                let _ = app.emit("vetrobox://reminder", &alert);
+                dispatch_reminder_payload(&app, &missed_notices, &alert);
             }
         }
     });
@@ -1546,7 +1828,7 @@ pub fn run() {
                 .build(app)?;
 
             spawn_ipc_server(handle.clone(), data_dir.clone(), shared_store.clone(), ipc_missed.clone());
-            spawn_reminder_scheduler(handle.clone(), shared_store.clone());
+            spawn_reminder_scheduler(handle.clone(), shared_store.clone(), ipc_missed.clone());
 
             // Quietly heal installed AI clients' SKILL.md index on startup if modules drifted
             let heal_store = shared_store.clone();
@@ -1633,7 +1915,24 @@ pub fn run() {
             delete_item,
             settle_daily,
             start_focus,
+            pause_focus,
+            resume_focus,
+            list_active_focus,
             stop_focus,
+            get_reminder_settings,
+            update_reminder_global,
+            update_reminder_rule,
+            reset_reminder_settings,
+            test_reminder_rule,
+            list_pet_phrases,
+            add_pet_phrase,
+            update_pet_phrase,
+            delete_pet_phrase,
+            reset_pet_phrases,
+            test_pet_phrase,
+            pet_say,
+            list_agent_registry,
+            resolve_agent_source,
             get_analytics,
             undo_action,
             update_settings,
@@ -1660,6 +1959,8 @@ pub fn run() {
             install_pack_from_zip,
             remove_local_pack,
             seed_demo_data,
+            preview_demo_data,
+            clear_demo_data_detailed,
             clear_demo_data,
             get_wallpaper,
             list_local_packs,
@@ -1712,10 +2013,12 @@ mod tests {
         for i in 1..=25 {
             let n = TransientNotice {
                 id: format!("n-{i}"),
-                agent: "claude".to_string(),
+                agent: "claude-code".to_string(),
                 title: Some(format!("提醒 #{i}")),
                 message: format!("消息体 {i}"),
                 level: if i % 5 == 0 { "warn" } else { "info" }.to_string(),
+                mood: None,
+                raw_agent: None,
                 created_at: i as i64 * 1000,
             };
             let len = push_missed_notice(&mut q, n, MAX_MISSED_NOTICES);
@@ -1736,6 +2039,8 @@ mod tests {
                 title: None,
                 message: "drop".to_string(),
                 level: "info".to_string(),
+                mood: None,
+                raw_agent: None,
                 created_at: 1,
             },
             0,

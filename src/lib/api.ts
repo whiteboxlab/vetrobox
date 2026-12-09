@@ -8,6 +8,8 @@ import type {
   CreateIdeaInput,
   CreateItemInput,
   DailyOccurrence,
+  DemoClearDetailedResult,
+  DemoPreviewSummary,
   DemoSeedResult,
   FocusSession,
   Idea,
@@ -68,7 +70,29 @@ function ensureV2Arrays(p: BootstrapPayload): BootstrapPayload {
   p.signals = Array.isArray(p.signals) ? p.signals : [];
   p.ideas = Array.isArray(p.ideas) ? p.ideas : [];
   p.missed_notices = Array.isArray(p.missed_notices) ? p.missed_notices : [];
+  if (!Array.isArray(p.active_focus_sessions)) {
+    p.active_focus_sessions = p.active_focus ? [p.active_focus] : [];
+  }
   return p;
+}
+
+function settlePreviewFocusForItem(s: BootstrapPayload, itemId: string, completed: boolean): void {
+  const list = Array.isArray(s.active_focus_sessions) ? s.active_focus_sessions : [];
+  const now = Date.now();
+  const remaining: FocusSession[] = [];
+  for (const fs of list) {
+    if (fs.item_id === itemId && fs.ended_at == null) {
+      const refNow = fs.paused_at != null ? fs.paused_at : now;
+      const elapsed = Math.max(0, Math.floor((refNow - fs.started_at - (fs.paused_total_ms ?? 0)) / 1000));
+      if (completed) {
+        s.analytics.total_focus_min += Math.floor(elapsed / 60);
+      }
+      continue;
+    }
+    remaining.push(fs);
+  }
+  s.active_focus_sessions = remaining;
+  s.active_focus = remaining.length > 0 ? remaining[remaining.length - 1] : null;
 }
 
 function loadPreviewState(): BootstrapPayload {
@@ -400,6 +424,9 @@ export const api = {
       next.skip_reason = null;
     }
     s.items[idx] = next;
+    if (next.status === "completed" || next.status === "skipped" || next.status === "archived") {
+      settlePreviewFocusForItem(s, next.id, next.status === "completed");
+    }
     s.audit.unshift({
       tx_id: txId,
       seq: (s.audit[0]?.seq ?? 0) + 1,
@@ -552,6 +579,7 @@ export const api = {
     const txId = makeUuid();
     undoStack.push({ tx_id: txId, prev: cloneState(s) });
     const [removed] = s.items.splice(idx, 1);
+    settlePreviewFocusForItem(s, removed.id, false);
     s.audit.unshift({
       tx_id: txId,
       seq: (s.audit[0]?.seq ?? 0) + 1,
@@ -640,16 +668,36 @@ export const api = {
       });
     }
     const s = cloneState(loadPreviewState());
+    const list = Array.isArray(s.active_focus_sessions) ? [...s.active_focus_sessions] : [];
+    const targetItem = itemId ?? null;
+    const existing = list.find((f) => (f.item_id ?? null) === targetItem && f.ended_at == null);
+    if (existing) {
+      if (existing.paused_at != null) {
+        const now = Date.now();
+        existing.paused_total_ms = (existing.paused_total_ms ?? 0) + Math.max(0, now - existing.paused_at);
+        existing.paused_at = null;
+        s.active_focus_sessions = list;
+        s.active_focus = list[list.length - 1] ?? null;
+        savePreviewState(s);
+      }
+      return existing;
+    }
     const fs: FocusSession = {
       id: makeUuid(),
-      item_id: itemId ?? null,
+      item_id: targetItem,
+      occurrence_id: null,
       mode,
       target_min: targetMin ?? null,
       started_at: Date.now(),
       ended_at: null,
+      paused_at: null,
+      paused_total_ms: 0,
       elapsed_sec: 0,
       completed: false,
+      note: null,
     };
+    list.push(fs);
+    s.active_focus_sessions = list;
     s.active_focus = fs;
     if (itemId) {
       const it = s.items.find((x) => x.id === itemId);
@@ -659,33 +707,117 @@ export const api = {
     return fs;
   },
 
+  async pauseFocus(sessionId: string): Promise<FocusSession> {
+    if (isTauri()) {
+      return tauriInvoke<FocusSession>("pause_focus", { sessionId });
+    }
+    const s = cloneState(loadPreviewState());
+    const list = Array.isArray(s.active_focus_sessions) ? [...s.active_focus_sessions] : [];
+    const found = list.find(
+      (f) => f.id === sessionId || f.id.startsWith(sessionId) || f.item_id === sessionId,
+    );
+    if (!found) throw new Error("未找到进行中的计时会话");
+    if (found.paused_at == null) {
+      const now = Date.now();
+      found.paused_at = now;
+      found.elapsed_sec = Math.max(
+        0,
+        Math.floor((now - found.started_at - (found.paused_total_ms ?? 0)) / 1000),
+      );
+    }
+    s.active_focus_sessions = list;
+    s.active_focus = list.length > 0 ? list[list.length - 1] : null;
+    savePreviewState(s);
+    return found;
+  },
+
+  async resumeFocus(sessionId: string): Promise<FocusSession> {
+    if (isTauri()) {
+      return tauriInvoke<FocusSession>("resume_focus", { sessionId });
+    }
+    const s = cloneState(loadPreviewState());
+    const list = Array.isArray(s.active_focus_sessions) ? [...s.active_focus_sessions] : [];
+    const found = list.find(
+      (f) => f.id === sessionId || f.id.startsWith(sessionId) || f.item_id === sessionId,
+    );
+    if (!found) throw new Error("未找到进行中的计时会话");
+    if (found.paused_at != null) {
+      const now = Date.now();
+      found.paused_total_ms = (found.paused_total_ms ?? 0) + Math.max(0, now - found.paused_at);
+      found.paused_at = null;
+      found.elapsed_sec = Math.max(
+        0,
+        Math.floor((now - found.started_at - found.paused_total_ms) / 1000),
+      );
+    }
+    s.active_focus_sessions = list;
+    s.active_focus = list.length > 0 ? list[list.length - 1] : null;
+    savePreviewState(s);
+    return found;
+  },
+
+  async listActiveFocus(): Promise<FocusSession[]> {
+    if (isTauri()) {
+      return tauriInvoke<FocusSession[]>("list_active_focus");
+    }
+    const s = loadPreviewState();
+    const list = Array.isArray(s.active_focus_sessions) ? s.active_focus_sessions : [];
+    const now = Date.now();
+    return list.map((f) => {
+      const refNow = f.paused_at != null ? f.paused_at : now;
+      return {
+        ...f,
+        elapsed_sec: Math.max(
+          0,
+          Math.floor((refNow - f.started_at - (f.paused_total_ms ?? 0)) / 1000),
+        ),
+      };
+    });
+  },
+
   async stopFocus(
     completed: boolean,
     note?: string,
     elapsedSec?: number | null,
+    sessionId?: string | null,
   ): Promise<FocusSession | null> {
     if (isTauri()) {
       return tauriInvoke<FocusSession | null>("stop_focus", {
+        sessionId: sessionId ?? null,
         completed,
         note: note ?? null,
         elapsedSec: elapsedSec != null ? Math.max(0, Math.round(elapsedSec)) : null,
       });
     }
     const s = cloneState(loadPreviewState());
-    const cur = s.active_focus;
-    if (!cur) return null;
+    const list = Array.isArray(s.active_focus_sessions) ? [...s.active_focus_sessions] : [];
+    let idx = -1;
+    if (sessionId) {
+      idx = list.findIndex(
+        (f) => f.id === sessionId || f.id.startsWith(sessionId) || f.item_id === sessionId,
+      );
+      if (idx < 0) throw new Error("未找到对应的计时会话");
+    } else if (list.length > 0) {
+      idx = list.length - 1;
+    }
+    if (idx < 0) return null;
+    const [cur] = list.splice(idx, 1);
+    const now = Date.now();
+    const refNow = cur.paused_at != null ? cur.paused_at : now;
     const elapsed =
       elapsedSec != null
         ? Math.max(0, Math.round(elapsedSec))
-        : Math.max(1, Math.floor((Date.now() - cur.started_at) / 1000));
-    cur.ended_at = Date.now();
+        : Math.max(0, Math.floor((refNow - cur.started_at - (cur.paused_total_ms ?? 0)) / 1000));
+    cur.ended_at = now;
+    cur.paused_at = null;
     cur.elapsed_sec = elapsed;
     cur.completed = completed;
     cur.note = note ?? null;
     if (completed) {
       s.analytics.total_focus_min += Math.floor(elapsed / 60);
     }
-    s.active_focus = null;
+    s.active_focus_sessions = list;
+    s.active_focus = list.length > 0 ? list[list.length - 1] : null;
     savePreviewState(s);
     return cur;
   },
@@ -854,28 +986,46 @@ export const api = {
         cli_source_available: true,
         clients: [
           {
-            id: "antigravity",
-            name: "通用标准 (~/.agents) · Antigravity",
+            id: "agents",
+            name: "Agent Skills 通用",
+            short_label: "Agents",
+            icon_key: "agents",
             category: "universal",
             custom: false,
             detected: true,
-            installed: false,
-            up_to_date: false,
+            installed: true,
+            up_to_date: true,
             skill_path: "~/.agents/skills/vetrobox/SKILL.md",
           },
           {
-            id: "claude",
-            name: "Claude Code",
+            id: "antigravity",
+            name: "Antigravity",
+            short_label: "AGY",
+            icon_key: "antigravity",
             category: "global",
             custom: false,
             detected: true,
-            installed: false,
-            up_to_date: false,
+            installed: true,
+            up_to_date: true,
+            skill_path: "~/.gemini/config/skills/vetrobox/SKILL.md",
+          },
+          {
+            id: "claude-code",
+            name: "Claude Code",
+            short_label: "Claude",
+            icon_key: "claude-code",
+            category: "global",
+            custom: false,
+            detected: true,
+            installed: true,
+            up_to_date: true,
             skill_path: "~/.claude/skills/vetrobox/SKILL.md",
           },
           {
             id: "codex",
-            name: "OpenAI Codex",
+            name: "Codex",
+            short_label: "Codex",
+            icon_key: "codex",
             category: "global",
             custom: false,
             detected: true,
@@ -884,8 +1034,46 @@ export const api = {
             skill_path: "~/.codex/skills/vetrobox/SKILL.md",
           },
           {
+            id: "dsh",
+            name: "DeepSeek Harness",
+            short_label: "DSH",
+            icon_key: "dsh",
+            category: "domestic",
+            custom: false,
+            detected: true,
+            installed: false,
+            up_to_date: false,
+            skill_path: "~/.dsh/skills/vetrobox/SKILL.md",
+          },
+          {
+            id: "workbuddy",
+            name: "WorkBuddy",
+            short_label: "WorkBud",
+            icon_key: "workbuddy",
+            category: "domestic",
+            custom: false,
+            detected: true,
+            installed: false,
+            up_to_date: false,
+            skill_path: "~/.workbuddy/skills/vetrobox/SKILL.md",
+          },
+          {
+            id: "zcode",
+            name: "ZCode",
+            short_label: "ZCode",
+            icon_key: "zcode",
+            category: "domestic",
+            custom: false,
+            detected: true,
+            installed: false,
+            up_to_date: false,
+            skill_path: "~/.zcode/skills/vetrobox/SKILL.md",
+          },
+          {
             id: "grok-build",
-            name: "Grok Build (原 Cursor)",
+            name: "Grok Build",
+            short_label: "Grok",
+            icon_key: "grok-build",
             category: "global",
             custom: false,
             detected: false,
@@ -894,18 +1082,22 @@ export const api = {
             skill_path: "~/.cursor/skills/vetrobox/SKILL.md",
           },
           {
-            id: "windsurf",
-            name: "Windsurf",
+            id: "devin",
+            name: "Devin Desktop",
+            short_label: "Devin",
+            icon_key: "devin",
             category: "global",
             custom: false,
             detected: false,
             installed: false,
             up_to_date: false,
-            skill_path: "~/.codeium/windsurf/skills/vetrobox/SKILL.md",
+            skill_path: "~/.config/devin/skills/vetrobox/SKILL.md",
           },
           {
-            id: "copilot",
+            id: "github-copilot",
             name: "GitHub Copilot",
+            short_label: "Copilot",
+            icon_key: "github-copilot",
             category: "global",
             custom: false,
             detected: false,
@@ -916,6 +1108,8 @@ export const api = {
           {
             id: "gemini-cli",
             name: "Gemini CLI",
+            short_label: "Gemini",
+            icon_key: "gemini-cli",
             category: "global",
             custom: false,
             detected: false,
@@ -924,18 +1118,10 @@ export const api = {
             skill_path: "~/.gemini/skills/vetrobox/SKILL.md",
           },
           {
-            id: "kiro",
-            name: "Kiro",
-            category: "global",
-            custom: false,
-            detected: false,
-            installed: false,
-            up_to_date: false,
-            skill_path: "~/.kiro/skills/vetrobox/SKILL.md",
-          },
-          {
             id: "opencode",
             name: "OpenCode",
+            short_label: "OpenCode",
+            icon_key: "opencode",
             category: "global",
             custom: false,
             detected: false,
@@ -944,8 +1130,22 @@ export const api = {
             skill_path: "~/.config/opencode/skills/vetrobox/SKILL.md",
           },
           {
+            id: "kiro",
+            name: "Kiro",
+            short_label: "Kiro",
+            icon_key: "kiro",
+            category: "global",
+            custom: false,
+            detected: false,
+            installed: false,
+            up_to_date: false,
+            skill_path: "~/.kiro/skills/vetrobox/SKILL.md",
+          },
+          {
             id: "openclaw",
             name: "OpenClaw",
+            short_label: "OpenClaw",
+            icon_key: "openclaw",
             category: "global",
             custom: false,
             detected: false,
@@ -955,37 +1155,33 @@ export const api = {
           },
           {
             id: "trae",
-            name: "Trae / Trae CN",
-            category: "domestic",
-            custom: false,
-            detected: true,
-            installed: false,
-            up_to_date: false,
-            skill_path: "~/.trae/skills/vetrobox/SKILL.md",
-          },
-          {
-            id: "qoder",
-            name: "Qoder / QoderWork",
+            name: "TRAE",
+            short_label: "TRAE",
+            icon_key: "trae",
             category: "domestic",
             custom: false,
             detected: false,
             installed: false,
             up_to_date: false,
-            skill_path: "~/.qoder/skills/vetrobox/SKILL.md",
+            skill_path: "~/.trae/skills/vetrobox/SKILL.md",
           },
           {
-            id: "workbuddy",
-            name: "WorkBuddy",
+            id: "qoder-cn",
+            name: "Qoder CN（原通义灵码）",
+            short_label: "Qoder CN",
+            icon_key: "qoder-cn",
             category: "domestic",
             custom: false,
-            detected: true,
+            detected: false,
             installed: false,
             up_to_date: false,
-            skill_path: "~/.workbuddy/skills/vetrobox/SKILL.md",
+            skill_path: "~/.qoder-cn/skills/vetrobox/SKILL.md",
           },
           {
             id: "codebuddy",
             name: "CodeBuddy",
+            short_label: "CodeBud",
+            icon_key: "codebuddy",
             category: "domestic",
             custom: false,
             detected: false,
@@ -994,18 +1190,10 @@ export const api = {
             skill_path: "~/.codebuddy/skills/vetrobox/SKILL.md",
           },
           {
-            id: "zcode",
-            name: "ZCode (智谱)",
-            category: "domestic",
-            custom: false,
-            detected: false,
-            installed: false,
-            up_to_date: false,
-            skill_path: "~/.zcode/skills/vetrobox/SKILL.md",
-          },
-          {
-            id: "qwen",
-            name: "通义灵码 / Qwen Code",
+            id: "qwen-code",
+            name: "Qwen Code",
+            short_label: "QwenCode",
+            icon_key: "qwen-code",
             category: "domestic",
             custom: false,
             detected: false,
@@ -1014,14 +1202,28 @@ export const api = {
             skill_path: "~/.qwen/skills/vetrobox/SKILL.md",
           },
           {
-            id: "kimi",
+            id: "kimi-code",
             name: "Kimi Code CLI",
+            short_label: "KimiCode",
+            icon_key: "kimi-code",
             category: "domestic",
             custom: false,
             detected: false,
             installed: false,
             up_to_date: false,
-            skill_path: "~/.kimi/skills/vetrobox/SKILL.md",
+            skill_path: "~/.kimi-code/skills/vetrobox/SKILL.md",
+          },
+          {
+            id: "minimax-code",
+            name: "MiniMax Code",
+            short_label: "MiniMax",
+            icon_key: "minimax-code",
+            category: "domestic",
+            custom: false,
+            detected: false,
+            installed: false,
+            up_to_date: false,
+            skill_path: "~/.minimax/skills/vetrobox/SKILL.md",
           },
         ],
       };
@@ -1144,21 +1346,57 @@ export const api = {
     throw new Error("卸载本地扩展包仅在桌面端支持");
   },
 
+  async previewDemoData(): Promise<DemoPreviewSummary> {
+    if (isTauri()) return tauriInvoke<DemoPreviewSummary>("preview_demo_data");
+    const cur = loadPreviewState();
+    const activeItems = cur.items.filter((i) => !i.deleted_at);
+    const activeIdeas = (cur.ideas ?? []).filter((i) => !i.deleted_at);
+    const isDemoItem = (i: Item) => Boolean(i.is_demo);
+    const isDemoIdea = (i: Idea) => Boolean(i.is_demo);
+
+    const demoNonDaily = activeItems.filter((i) => isDemoItem(i) && !i.is_daily);
+    const demoDailies = activeItems.filter((i) => isDemoItem(i) && i.is_daily);
+    const demoIdeas = activeIdeas.filter(isDemoIdea);
+    const demoItemIds = new Set(activeItems.filter(isDemoItem).map((i) => i.id));
+    const demoFocusCount = (cur.active_focus_sessions ?? []).filter(
+      (f) => f.item_id && demoItemIds.has(f.item_id),
+    ).length;
+    const realItems = activeItems.filter((i) => !isDemoItem(i));
+    const realIdeas = activeIdeas.filter((i) => !isDemoIdea(i));
+
+    return {
+      demo_items: demoNonDaily.length,
+      demo_dailies: demoDailies.length,
+      demo_ideas: demoIdeas.length,
+      demo_focus_sessions: demoFocusCount,
+      real_items: realItems.length,
+      real_ideas: realIdeas.length,
+      sample_demo_titles: [...demoNonDaily, ...demoDailies]
+        .slice(0, 5)
+        .map((i) => i.title),
+    };
+  },
+
   async seedDemoData(): Promise<DemoSeedResult> {
     if (isTauri()) return tauriInvoke<DemoSeedResult>("seed_demo_data");
     const cur = cloneState(loadPreviewState());
-    const userItems = cur.items.filter(
-      (i) => !i.tags.some((t) => t.toLowerCase() === "demo"),
-    );
+    const userItems = cur.items.filter((i) => !i.is_demo);
+    const userIdeas = (cur.ideas ?? []).filter((i) => !i.is_demo);
     const clearedPrevious = cur.items.length - userItems.length;
     const userItemIds = new Set(userItems.map((i) => i.id));
     const userOccs = cur.occurrences.filter((o) => userItemIds.has(o.item_id));
     const userAudit = cur.audit.filter((a) => !a.tx_id.startsWith("tx-a00") && userItemIds.has(a.entity_id));
+    const userFocuses = (cur.active_focus_sessions ?? []).filter(
+      (f) => !f.item_id || userItemIds.has(f.item_id),
+    );
     const fresh = createBrowserDemoBootstrap();
     fresh.settings = { ...cur.settings };
-    fresh.items = [...userItems, ...fresh.items];
+    fresh.items = [...userItems, ...fresh.items.map((it) => ({ ...it, is_demo: true }))];
+    fresh.ideas = [...userIdeas, ...(fresh.ideas ?? []).map((id) => ({ ...id, is_demo: true }))];
     fresh.occurrences = [...userOccs, ...fresh.occurrences];
     fresh.audit = [...userAudit, ...fresh.audit];
+    fresh.active_focus_sessions = userFocuses;
+    fresh.active_focus = userFocuses.length > 0 ? userFocuses[userFocuses.length - 1] : null;
     recomputePreviewRollover(fresh);
     savePreviewState(fresh);
     return {
@@ -1172,15 +1410,23 @@ export const api = {
   async clearDemoData(): Promise<number> {
     if (isTauri()) return tauriInvoke<number>("clear_demo_data");
     const cur = cloneState(loadPreviewState());
-    const kept = cur.items.filter(
-      (i) => !i.tags.some((t) => t.toLowerCase() === "demo"),
-    );
-    const removed = cur.items.length - kept.length;
-    const keptIds = new Set(kept.map((i) => i.id));
-    cur.items = kept;
+    const keptItems = cur.items.filter((i) => !i.is_demo);
+    const keptIdeas = (cur.ideas ?? []).filter((i) => !i.is_demo);
+    const removed =
+      cur.items.length - keptItems.length + ((cur.ideas ?? []).length - keptIdeas.length);
+    const keptIds = new Set(keptItems.map((i) => i.id));
+    cur.items = keptItems;
+    cur.ideas = keptIdeas;
     cur.occurrences = cur.occurrences.filter((o) => keptIds.has(o.item_id));
     cur.audit = cur.audit.filter((a) => !a.tx_id.startsWith("tx-a00") && keptIds.has(a.entity_id));
-    if (kept.length === 0) {
+    cur.active_focus_sessions = (cur.active_focus_sessions ?? []).filter(
+      (f) => !f.item_id || keptIds.has(f.item_id),
+    );
+    cur.active_focus =
+      cur.active_focus_sessions.length > 0
+        ? cur.active_focus_sessions[cur.active_focus_sessions.length - 1]
+        : null;
+    if (keptItems.length === 0) {
       cur.analytics.total_items = 0;
       cur.analytics.completed_items = 0;
       cur.analytics.overdue_items = 0;
@@ -1202,6 +1448,20 @@ export const api = {
     recomputePreviewRollover(cur);
     savePreviewState(cur);
     return removed;
+  },
+
+  async clearDemoDataDetailed(): Promise<DemoClearDetailedResult> {
+    if (isTauri()) return tauriInvoke<DemoClearDetailedResult>("clear_demo_data_detailed");
+    const before = await this.previewDemoData();
+    await this.clearDemoData();
+    return {
+      removed_items: before.demo_items,
+      removed_dailies: before.demo_dailies,
+      removed_ideas: before.demo_ideas,
+      removed_focus_sessions: before.demo_focus_sessions,
+      preserved_real_items: before.real_items,
+      preserved_real_ideas: before.real_ideas,
+    };
   },
 
   async collapseToPet(): Promise<void> {

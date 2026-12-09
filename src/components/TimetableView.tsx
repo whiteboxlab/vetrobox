@@ -37,10 +37,9 @@ import {
   formatDueRelative,
   formatHM,
   formatSmartTime,
-  getAgentStyle,
   getEventPaletteSlot,
-  isAiAgent,
 } from "../lib/agentMeta";
+import { AgentBadge } from "./AgentBadge";
 import {
   buildNowCandidates,
   buildUnifiedTodayFeed,
@@ -58,6 +57,13 @@ import {
   startOfLocalDay,
   startOfWeekMon,
 } from "../lib/dateUtils";
+import {
+  computeSessionElapsedSec,
+  findFocusSessionForItem,
+  formatStopwatch,
+  isSessionPaused,
+  pickPrimaryFocusSession,
+} from "../lib/timerLogic";
 import { Tooltip } from "./Tooltip";
 
 export interface TimetableViewProps {
@@ -74,10 +80,9 @@ export interface TimetableViewProps {
   aiInstalling?: boolean;
   todayFocusMin: number;
   selectedId: string | null;
-  activeFocus: FocusSession | null;
-  focusPaused: boolean;
-  focusPausedTotalMs: number;
-  focusPausedAtMs: number | null;
+  activeFocusSessions: FocusSession[];
+  selectedFocusSessionId: string | null;
+  onSelectFocusSession: (sessionId: string) => void;
   onSelectItem: (id: string) => void;
   onCompleteItem: (id: string) => void;
   onStartEarlyItem: (id: string) => void;
@@ -93,13 +98,15 @@ export interface TimetableViewProps {
   onQuickAddTodo: (title: string) => void;
   onQuickAddUntimed: (title: string) => void;
   onQuickAddIdea: (content: string) => void;
-  onOpenIdeasDrawer: () => void;
+  onOpenIdeasPage: () => void;
   onScheduleDrop: (itemId: string, startMs: number, dueMs: number | null) => void;
   onCreateAtSlot: (startMs: number, endMs: number) => void;
   onStartFocus: (itemId: string | null) => void;
-  onToggleFocusPause: () => void;
-  onStopFocus: (completed: boolean) => void;
+  onPauseFocus: (sessionId: string) => void;
+  onResumeFocus: (sessionId: string) => void;
+  onStopFocus: (sessionId: string, completed: boolean) => void;
   onOpenPlanHabits: () => void;
+  onOpenPlanBacklog: () => void;
   onOpenModuleDrawer: () => void;
   onQuickInstallAi: () => void;
   onOpenModule: (moduleId: string, route?: string | null) => void;
@@ -116,15 +123,6 @@ function formatFocusMinutes(totalMin: number): string {
   const h = Math.floor(m / 60);
   const rem = m % 60;
   return rem > 0 ? `${h}h ${rem}m` : `${h}h`;
-}
-
-function formatStopwatch(totalSec: number): string {
-  const h = Math.floor(totalSec / 3600);
-  const m = Math.floor((totalSec % 3600) / 60);
-  const s = totalSec % 60;
-  const mm = String(m).padStart(2, "0");
-  const ss = String(s).padStart(2, "0");
-  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
 }
 
 function statusDotColor(status: PulseWidget["status"]): string {
@@ -154,10 +152,9 @@ export const TimetableView = memo(function TimetableView({
   aiInstalling = false,
   todayFocusMin,
   selectedId,
-  activeFocus,
-  focusPaused,
-  focusPausedTotalMs,
-  focusPausedAtMs,
+  activeFocusSessions,
+  selectedFocusSessionId,
+  onSelectFocusSession,
   onSelectItem,
   onCompleteItem,
   onStartEarlyItem,
@@ -165,13 +162,15 @@ export const TimetableView = memo(function TimetableView({
   onQuickAddTodo,
   onQuickAddUntimed,
   onQuickAddIdea,
-  onOpenIdeasDrawer,
+  onOpenIdeasPage,
   onScheduleDrop,
   onCreateAtSlot,
   onStartFocus,
-  onToggleFocusPause,
+  onPauseFocus,
+  onResumeFocus,
   onStopFocus,
   onOpenPlanHabits,
+  onOpenPlanBacklog,
   onQuickInstallAi,
   onOpenModule,
   onActSignal,
@@ -179,12 +178,12 @@ export const TimetableView = memo(function TimetableView({
   const [mode, setMode] = useState<ScheduleMode>("day");
   const [anchorDate, setAnchorDate] = useState<Date>(() => startOfLocalDay(new Date()));
   const [nowTick, setNowTick] = useState<Date>(() => new Date());
+  const [timerNowMs, setTimerNowMs] = useState<number>(() => Date.now());
   const [todoDraft, setTodoDraft] = useState("");
   const [untimedDraft, setUntimedDraft] = useState("");
   const [ideaDraft, setIdeaDraft] = useState("");
   const [untimedFilter, setUntimedFilter] = useState<UntimedFilter>("all");
   const [dragDayIdx, setDragDayIdx] = useState<number | null>(null);
-  const [elapsedSec, setElapsedSec] = useState(0);
   const [focusCursor, setFocusCursor] = useState(0);
   const [doneExpanded, setDoneExpanded] = useState(false);
   const [farExpanded, setFarExpanded] = useState(false);
@@ -194,22 +193,22 @@ export const TimetableView = memo(function TimetableView({
     return () => window.clearInterval(t);
   }, []);
 
+  const hasRunningTimer = activeFocusSessions.some((s) => !isSessionPaused(s));
   useEffect(() => {
-    if (!activeFocus) {
-      setElapsedSec(0);
-      return;
-    }
-    const sync = () => {
-      const refNow = focusPaused && focusPausedAtMs !== null ? focusPausedAtMs : Date.now();
-      setElapsedSec(
-        Math.max(0, Math.floor((refNow - activeFocus.started_at - focusPausedTotalMs) / 1000)),
-      );
-    };
-    sync();
-    if (focusPaused) return;
-    const t = window.setInterval(sync, 1000);
+    setTimerNowMs(Date.now());
+    if (!hasRunningTimer) return;
+    const t = window.setInterval(() => setTimerNowMs(Date.now()), 1000);
     return () => window.clearInterval(t);
-  }, [activeFocus, focusPaused, focusPausedTotalMs, focusPausedAtMs]);
+  }, [hasRunningTimer, activeFocusSessions.length]);
+
+  const primaryFocus = useMemo(
+    () => pickPrimaryFocusSession(activeFocusSessions, selectedFocusSessionId),
+    [activeFocusSessions, selectedFocusSessionId],
+  );
+  const primaryFocusPaused = primaryFocus ? isSessionPaused(primaryFocus) : false;
+  const primaryElapsedSec = primaryFocus
+    ? computeSessionElapsedSec(primaryFocus, timerNowMs)
+    : 0;
 
   const nowMs = nowTick.getTime();
 
@@ -296,8 +295,8 @@ export const TimetableView = memo(function TimetableView({
 
   const currentCandidate = pickNowCandidate(focusCandidates, focusCursor);
 
-  const activeFocusItem = activeFocus?.item_id
-    ? items.find((i) => i.id === activeFocus.item_id) ?? null
+  const activeFocusItem = primaryFocus?.item_id
+    ? items.find((i) => i.id === primaryFocus.item_id) ?? null
     : null;
 
   const connectedAiClients = useMemo(
@@ -394,14 +393,63 @@ export const TimetableView = memo(function TimetableView({
   const hasPlugins = activePulseTiles.length > 0;
   const unsettledCount = rollover.unsettled_occurrences.length;
 
+  const renderCardTimerControl = (it: Item) => {
+    const sess = findFocusSessionForItem(activeFocusSessions, it.id);
+    if (sess) {
+      const paused = isSessionPaused(sess);
+      const sec = computeSessionElapsedSec(sess, timerNowMs);
+      return (
+        <Tooltip label={paused ? "点击继续计时" : "点击暂停计时"} side="top">
+          <button
+            type="button"
+            aria-label={paused ? `继续计时 ${it.title}` : `暂停计时 ${it.title}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelectFocusSession(sess.id);
+              if (paused) onResumeFocus(sess.id);
+              else onPauseFocus(sess.id);
+            }}
+            className={`h-6.5 px-2 rounded-full border inline-flex items-center gap-1.5 text-[11px] font-mono tabular font-semibold shrink-0 cursor-pointer transition-colors ${
+              paused
+                ? "bg-[var(--warn-soft)] border-[var(--warn)]/40 text-[var(--warn)]"
+                : "bg-[var(--ok-soft)] border-[var(--ok)]/40 text-[var(--ok)]"
+            }`}
+          >
+            <span
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                paused ? "bg-[var(--warn)]" : "bg-[var(--ok)] open-pulse"
+              }`}
+            />
+            <span>{formatStopwatch(sec)}</span>
+            {paused ? <Play className="w-2.5 h-2.5 shrink-0" /> : <Pause className="w-2.5 h-2.5 shrink-0" />}
+          </button>
+        </Tooltip>
+      );
+    }
+    return (
+      <Tooltip label="开始计时" side="top">
+        <button
+          type="button"
+          aria-label={`开始计时 ${it.title}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onStartFocus(it.id);
+          }}
+          className="opacity-55 group-hover:opacity-100 w-7 h-7 rounded-full bg-[var(--glass-surface-soft)] hover:bg-[var(--glass-active-pill)] border border-[var(--hairline-strong)] shadow-[inset_0_1px_0_var(--rim-top)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] flex items-center justify-center shrink-0 transition-[opacity,background-color,color] cursor-pointer"
+        >
+          <Play className="w-3 h-3 ml-0.5" />
+        </button>
+      </Tooltip>
+    );
+  };
+
   const renderStartedTodoCard = (it: Item) => {
-    const ag = getAgentStyle(it.source.agent);
-    const showAg = isAiAgent(it.source.agent);
     const due = it.due_at ? formatDueRelative(it.due_at, nowMs) : null;
     const isOverdue = it.status === "overdue" || due?.state === "overdue";
     const steps = it.playbook?.steps ?? [];
     const doneSteps = steps.filter((s) => s.done).length;
     const isSel = selectedId === it.id;
+    const isTimingThis = Boolean(findFocusSessionForItem(activeFocusSessions, it.id));
     const dotTone = getFlexibleDotTone(it, due?.state);
     const startText = it.start_at ? formatSmartTime(it.start_at, nowMs, false) : null;
     const dueText = it.due_at ? formatSmartTime(it.due_at, nowMs, true) : null;
@@ -415,12 +463,14 @@ export const TimetableView = memo(function TimetableView({
           e.dataTransfer.effectAllowed = "move";
         }}
         onClick={() => onSelectItem(it.id)}
-        className={`group rounded-2xl px-3.5 py-[8px] border transition-colors cursor-pointer select-none flex items-center justify-between gap-2.5 min-w-0 ${
+        className={`group rounded-2xl px-3.5 py-[6px] border transition-colors cursor-pointer select-none flex items-center justify-between gap-2.5 min-w-0 ${
           isSel
             ? "bg-[var(--glass-active-pill)] border-[var(--text-primary)]"
-            : isOverdue
-              ? "bg-[var(--danger-soft)] border-[var(--danger)]/35 hover:brightness-110"
-              : "lg-sub hover:bg-[var(--glass-surface-hover)]"
+            : isTimingThis
+              ? "lg-sub border-[var(--ok)]/40 hover:bg-[var(--glass-surface-hover)]"
+              : isOverdue
+                ? "bg-[var(--danger-soft)] border-[var(--danger)]/35 hover:brightness-110"
+                : "lg-sub hover:bg-[var(--glass-surface-hover)]"
         }`}
       >
         <div className="flex items-start gap-2.5 min-w-0 flex-1">
@@ -439,10 +489,17 @@ export const TimetableView = memo(function TimetableView({
           </Tooltip>
 
           <div className="min-w-0 flex-1">
-            <div className="text-[13px] font-semibold leading-[1.38] text-[var(--text-primary)] truncate">
-              {it.title}
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-[13px] font-semibold leading-[1.38] text-[var(--text-primary)] truncate">
+                {it.title}
+              </span>
+              {it.is_demo && (
+                <span className="px-1.5 py-[1px] rounded-md text-[11px] font-medium bg-[var(--glass-surface-soft)] border border-[var(--hairline)] text-[var(--text-muted)] shrink-0">
+                  示例
+                </span>
+              )}
             </div>
-            <div className="mt-1 flex items-center gap-2 flex-wrap text-[11.5px] text-[var(--text-muted)] tabular">
+            <div className="mt-0.5 flex items-center gap-2 flex-wrap text-[11.5px] text-[var(--text-muted)] tabular">
               {startText && dueText && (
                 <span className="px-1.5 py-[1px] rounded-md font-mono text-[11px] bg-[var(--glass-surface-soft)] border border-[var(--hairline)] text-[var(--text-secondary)]">
                   {startText} → {dueText}
@@ -453,7 +510,7 @@ export const TimetableView = memo(function TimetableView({
                   {doneSteps}/{steps.length} 步
                 </span>
               )}
-              {showAg && <span className="font-mono">{ag.short}</span>}
+              <AgentBadge agent={it.source.agent} size="xs" />
               {it.has_detail && steps.length === 0 && <FileText className="w-3 h-3 shrink-0" />}
             </div>
           </div>
@@ -476,30 +533,17 @@ export const TimetableView = memo(function TimetableView({
               {due.text}
             </span>
           )}
-          <Tooltip label="开始计时" side="top">
-            <button
-              type="button"
-              aria-label={`开始计时 ${it.title}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                onStartFocus(it.id);
-              }}
-              className="opacity-0 group-hover:opacity-100 w-6.5 h-6.5 rounded-full bg-[var(--glass-popover)] border border-[var(--hairline-strong)] flex items-center justify-center shrink-0 transition-opacity cursor-pointer"
-            >
-              <Play className="w-3 h-3 ml-0.5 text-[var(--text-primary)]" />
-            </button>
-          </Tooltip>
+          {renderCardTimerControl(it)}
         </div>
       </div>
     );
   };
 
   const renderUpcomingTodoCard = (it: Item) => {
-    const ag = getAgentStyle(it.source.agent);
-    const showAg = isAiAgent(it.source.agent);
     const steps = it.playbook?.steps ?? [];
     const doneSteps = steps.filter((s) => s.done).length;
     const isSel = selectedId === it.id;
+    const sess = findFocusSessionForItem(activeFocusSessions, it.id);
     const startText = it.start_at ? formatSmartTime(it.start_at, nowMs, true) : null;
 
     return (
@@ -511,10 +555,12 @@ export const TimetableView = memo(function TimetableView({
           e.dataTransfer.effectAllowed = "move";
         }}
         onClick={() => onSelectItem(it.id)}
-        className={`group rounded-2xl px-3.5 py-[8px] border transition-colors cursor-pointer select-none flex items-center justify-between gap-2.5 min-w-0 ${
+        className={`group rounded-2xl px-3.5 py-[6px] border transition-colors cursor-pointer select-none flex items-center justify-between gap-2.5 min-w-0 ${
           isSel
             ? "bg-[var(--glass-active-pill)] border-[var(--text-primary)]"
-            : "bg-[var(--glass-surface-soft)] border-[var(--hairline)] hover:bg-[var(--glass-surface-hover)]"
+            : sess
+              ? "bg-[var(--glass-surface-soft)] border-[var(--ok)]/40 hover:bg-[var(--glass-surface-hover)]"
+              : "bg-[var(--glass-surface-soft)] border-[var(--hairline)] hover:bg-[var(--glass-surface-hover)]"
         }`}
       >
         <div className="flex items-start gap-2.5 min-w-0 flex-1">
@@ -533,10 +579,17 @@ export const TimetableView = memo(function TimetableView({
           </Tooltip>
 
           <div className="min-w-0 flex-1">
-            <div className="text-[13px] font-medium leading-[1.38] text-[var(--text-primary)] truncate">
-              {it.title}
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="text-[13px] font-medium leading-[1.38] text-[var(--text-primary)] truncate">
+                {it.title}
+              </span>
+              {it.is_demo && (
+                <span className="px-1.5 py-[1px] rounded-md text-[11px] font-medium bg-[var(--glass-surface-soft)] border border-[var(--hairline)] text-[var(--text-muted)] shrink-0">
+                  示例
+                </span>
+              )}
             </div>
-            <div className="mt-1 flex items-center gap-2 flex-wrap text-[11.5px] text-[var(--text-muted)] tabular">
+            <div className="mt-0.5 flex items-center gap-2 flex-wrap text-[11.5px] text-[var(--text-muted)] tabular">
               {startText && (
                 <span className="px-1.5 py-[1px] rounded-md font-mono text-[11px] bg-[var(--glass-surface-soft)] border border-[var(--hairline)] text-[var(--text-secondary)]">
                   {startText} 开始
@@ -547,31 +600,34 @@ export const TimetableView = memo(function TimetableView({
                   {doneSteps}/{steps.length} 步
                 </span>
               )}
-              {showAg && <span className="font-mono">{ag.short}</span>}
+              <AgentBadge agent={it.source.agent} size="xs" />
             </div>
           </div>
         </div>
 
-        {/* Upcoming tasks intentionally omit right-side deadline countdown; offer hover quick-start */}
-        <Tooltip label="提前开始" side="top">
-          <button
-            type="button"
-            aria-label={`提前开始 ${it.title}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              onStartEarlyItem(it.id);
-            }}
-            className="hidden group-hover:inline-flex w-6.5 h-6.5 rounded-full bg-[var(--glass-popover)] border border-[var(--hairline-strong)] items-center justify-center shrink-0 cursor-pointer"
-          >
-            <Play className="w-3 h-3 ml-0.5 text-[var(--text-primary)]" />
-          </button>
-        </Tooltip>
+        {sess ? (
+          renderCardTimerControl(it)
+        ) : (
+          <Tooltip label="提前开始" side="top">
+            <button
+              type="button"
+              aria-label={`提前开始 ${it.title}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onStartEarlyItem(it.id);
+              }}
+              className="opacity-55 group-hover:opacity-100 w-7 h-7 rounded-full bg-[var(--glass-surface-soft)] hover:bg-[var(--glass-active-pill)] border border-[var(--hairline-strong)] shadow-[inset_0_1px_0_var(--rim-top)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center justify-center shrink-0 transition-[opacity,background-color,color] cursor-pointer"
+            >
+              <Play className="w-3 h-3 ml-0.5" />
+            </button>
+          </Tooltip>
+        )}
       </div>
     );
   };
 
   const heroOverdueBadge =
-    !activeFocus &&
+    !primaryFocus &&
     currentCandidate?.kind === "item" &&
     currentCandidate.urgent &&
     currentCandidate.item.due_at
@@ -706,11 +762,13 @@ export const TimetableView = memo(function TimetableView({
                 <div className="flex items-center gap-2 min-w-0">
                   <span
                     className={`w-2 h-2 rounded-full shrink-0 ${
-                      activeFocus && !focusPaused ? "open-pulse" : ""
+                      primaryFocus && !primaryFocusPaused ? "open-pulse" : ""
                     }`}
                     style={{
-                      background: activeFocus
-                        ? "var(--ok)"
+                      background: primaryFocus
+                        ? primaryFocusPaused
+                          ? "var(--warn)"
+                          : "var(--ok)"
                         : currentCandidate?.kind === "item" && currentCandidate.urgent
                           ? "var(--danger)"
                           : currentCandidate?.kind === "signal" &&
@@ -727,14 +785,19 @@ export const TimetableView = memo(function TimetableView({
                       {heroOverdueBadge}
                     </span>
                   )}
-                  {activeFocus && (
+                  {primaryFocus && activeFocusSessions.length === 1 && (
                     <span className="text-[11.5px] text-[var(--text-muted)]">
-                      {focusPaused ? "已暂停" : "计时中"}
+                      {primaryFocusPaused ? "已暂停" : "计时中"}
+                    </span>
+                  )}
+                  {activeFocusSessions.length >= 2 && (
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold tabular bg-[var(--ok-soft)] border border-[var(--ok)]/35 text-[var(--ok)] whitespace-nowrap">
+                      {activeFocusSessions.length} 项计时中
                     </span>
                   )}
                 </div>
 
-                {!activeFocus && focusCandidates.length > 1 && (
+                {!primaryFocus && focusCandidates.length > 1 && (
                   <button
                     type="button"
                     onClick={() => setFocusCursor((c) => c + 1)}
@@ -745,67 +808,143 @@ export const TimetableView = memo(function TimetableView({
                 )}
               </div>
 
-              {activeFocus ? (
-                <div className="flex items-center justify-between gap-3 flex-wrap">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-baseline gap-2.5 flex-wrap">
-                      <span className="tabular font-mono text-[22px] font-bold tracking-tight text-[var(--text-primary)] leading-none">
-                        {formatStopwatch(elapsedSec)}
-                      </span>
+              {primaryFocus ? (
+                <div className="flex flex-col gap-2">
+                  <div className="flex items-center justify-between gap-3 flex-wrap">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-baseline gap-2.5 flex-wrap">
+                        <span className="tabular font-mono text-[22px] font-bold tracking-tight text-[var(--text-primary)] leading-none">
+                          {formatStopwatch(primaryElapsedSec)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => activeFocusItem && onSelectItem(activeFocusItem.id)}
+                          className="text-[14px] font-semibold text-[var(--text-primary)] hover:opacity-85 truncate text-left cursor-pointer"
+                        >
+                          {activeFocusItem?.title || "自由计时"}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
-                        onClick={() => activeFocusItem && onSelectItem(activeFocusItem.id)}
-                        className="text-[14px] font-semibold text-[var(--text-primary)] hover:opacity-85 truncate text-left cursor-pointer"
+                        onClick={() =>
+                          primaryFocusPaused
+                            ? onResumeFocus(primaryFocus.id)
+                            : onPauseFocus(primaryFocus.id)
+                        }
+                        className="h-8 px-3 rounded-full text-[12px] font-medium bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
                       >
-                        {activeFocusItem?.title || "自由计时"}
+                        {primaryFocusPaused ? (
+                          <>
+                            <Play className="w-3 h-3" /> 继续
+                          </>
+                        ) : (
+                          <>
+                            <Pause className="w-3 h-3" /> 暂停
+                          </>
+                        )}
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (activeFocusItem) {
+                            if (activeFocusItem.is_daily) {
+                              onStopFocus(primaryFocus.id, true);
+                              onToggleDaily(activeFocusItem.id, true);
+                            } else if (activeFocusItem.status !== "completed") {
+                              onCompleteItem(activeFocusItem.id);
+                            } else {
+                              onStopFocus(primaryFocus.id, true);
+                            }
+                          } else {
+                            onStopFocus(primaryFocus.id, true);
+                          }
+                        }}
+                        className="h-8 px-3.5 rounded-full text-[12px] font-semibold bg-[var(--accent)] text-[var(--text-on-accent)] hover:opacity-90 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      >
+                        <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                        {activeFocusItem?.is_daily ? "完成打卡" : "完成"}
+                      </button>
+                      <Tooltip label="仅结束计时" side="top">
+                        <button
+                          type="button"
+                          aria-label="结束计时"
+                          onClick={() => onStopFocus(primaryFocus.id, true)}
+                          className="h-8 w-8 rounded-full bg-[var(--glass-surface-soft)] border border-[var(--hairline)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] inline-flex items-center justify-center cursor-pointer"
+                        >
+                          <Square className="w-3 h-3 fill-current" />
+                        </button>
+                      </Tooltip>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={onToggleFocusPause}
-                      className="h-8 px-3 rounded-full text-[12px] font-medium bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                    >
-                      {focusPaused ? (
-                        <>
-                          <Play className="w-3 h-3" /> 继续
-                        </>
-                      ) : (
-                        <>
-                          <Pause className="w-3 h-3" /> 暂停
-                        </>
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onStopFocus(true);
-                        if (activeFocusItem) {
-                          if (activeFocusItem.is_daily) {
-                            onToggleDaily(activeFocusItem.id, true);
-                          } else if (activeFocusItem.status !== "completed") {
-                            onCompleteItem(activeFocusItem.id);
-                          }
-                        }
-                      }}
-                      className="h-8 px-3.5 rounded-full text-[12px] font-semibold bg-[var(--accent)] text-[var(--text-on-accent)] hover:opacity-90 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                    >
-                      <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-                      {activeFocusItem?.is_daily ? "完成打卡" : "完成"}
-                    </button>
-                    <Tooltip label="仅结束计时" side="top">
-                      <button
-                        type="button"
-                        aria-label="结束计时"
-                        onClick={() => onStopFocus(true)}
-                        className="h-8 w-8 rounded-full bg-[var(--glass-surface-soft)] border border-[var(--hairline)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] inline-flex items-center justify-center cursor-pointer"
-                      >
-                        <Square className="w-3 h-3 fill-current" />
-                      </button>
-                    </Tooltip>
-                  </div>
+                  {/* Concurrent live timer switcher strip (only shown when 2+ timers run) */}
+                  {activeFocusSessions.length >= 2 && (
+                    <div className="flex items-center gap-1.5 overflow-x-auto glass-scroll pt-1 border-t border-[var(--hairline)]">
+                      {activeFocusSessions.map((sess) => {
+                        const isSelected = sess.id === primaryFocus.id;
+                        const paused = isSessionPaused(sess);
+                        const sec = computeSessionElapsedSec(sess, timerNowMs);
+                        const title = sess.item_id
+                          ? items.find((i) => i.id === sess.item_id)?.title ?? "任务计时"
+                          : "自由计时";
+                        return (
+                          <div
+                            key={sess.id}
+                            className={`h-7 pl-2.5 pr-1 rounded-full border inline-flex items-center gap-1.5 text-[11.5px] shrink-0 transition-colors ${
+                              isSelected
+                                ? "bg-[var(--glass-active-pill)] border-[var(--rim-bright)] text-[var(--text-primary)]"
+                                : "bg-[var(--glass-surface-soft)] border-[var(--hairline)] text-[var(--text-secondary)] hover:bg-[var(--glass-surface-hover)]"
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => onSelectFocusSession(sess.id)}
+                              className="inline-flex items-center gap-1.5 cursor-pointer bg-transparent border-none p-0 text-inherit min-w-0"
+                            >
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                  paused ? "bg-[var(--warn)]" : "bg-[var(--ok)] open-pulse"
+                                }`}
+                              />
+                              <span className="max-w-[112px] truncate font-medium">{title}</span>
+                              <span className="font-mono tabular text-[11px] text-[var(--text-muted)]">
+                                {formatStopwatch(sec)}
+                              </span>
+                            </button>
+                            <Tooltip label={paused ? "继续" : "暂停"} side="top">
+                              <button
+                                type="button"
+                                aria-label={paused ? `继续 ${title}` : `暂停 ${title}`}
+                                onClick={() =>
+                                  paused ? onResumeFocus(sess.id) : onPauseFocus(sess.id)
+                                }
+                                className="w-5 h-5 rounded-full inline-flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer"
+                              >
+                                {paused ? (
+                                  <Play className="w-2.5 h-2.5" />
+                                ) : (
+                                  <Pause className="w-2.5 h-2.5" />
+                                )}
+                              </button>
+                            </Tooltip>
+                            <Tooltip label="结束计时" side="top">
+                              <button
+                                type="button"
+                                aria-label={`结束计时 ${title}`}
+                                onClick={() => onStopFocus(sess.id, true)}
+                                className="w-5 h-5 rounded-full inline-flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--glass-surface-hover)] cursor-pointer"
+                              >
+                                <X className="w-2.5 h-2.5" />
+                              </button>
+                            </Tooltip>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               ) : currentCandidate?.kind === "item" ? (
                 <div className="flex flex-col gap-1.5">
@@ -935,7 +1074,7 @@ export const TimetableView = memo(function TimetableView({
                   </div>
                   <button
                     type="button"
-                    onClick={onOpenIdeasDrawer}
+                    onClick={onOpenIdeasPage}
                     className="text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] inline-flex items-center gap-0.5 cursor-pointer whitespace-nowrap"
                   >
                     全部 <ArrowRight className="w-3 h-3" />
@@ -962,7 +1101,7 @@ export const TimetableView = memo(function TimetableView({
                       <button
                         key={idea.id}
                         type="button"
-                        onClick={onOpenIdeasDrawer}
+                        onClick={onOpenIdeasPage}
                         className="w-full px-2 py-1 rounded-lg bg-[var(--glass-surface-soft)]/70 hover:bg-[var(--glass-surface-hover)] flex items-center justify-between gap-2 text-left cursor-pointer transition-colors min-w-0 shrink-0"
                       >
                         <span className="text-[12px] text-[var(--text-secondary)] truncate">
@@ -1026,7 +1165,7 @@ export const TimetableView = memo(function TimetableView({
                 {activePulseTiles.length < 3 && (
                   <button
                     type="button"
-                    onClick={onOpenIdeasDrawer}
+                    onClick={onOpenIdeasPage}
                     className="lg-card rounded-[18px] px-3.5 py-3 text-left flex flex-col justify-between gap-1.5 hover:bg-[var(--glass-surface-hover)] transition-colors cursor-pointer min-w-0"
                   >
                     <div className="flex items-center justify-between gap-1.5">
@@ -1094,7 +1233,7 @@ export const TimetableView = memo(function TimetableView({
               </div>
 
               {/* Independent scrollable list inside 待办任务 */}
-              <div className="flex-1 min-h-0 overflow-y-auto glass-scroll pr-1 flex flex-col gap-2.5">
+              <div className="flex-1 min-h-0 overflow-y-auto glass-scroll pr-1 flex flex-col gap-1.5">
                 {todayFeed.actionableSignals.length > 0 && (
                   <div className="flex flex-col gap-1.5 shrink-0">
                     {todayFeed.actionableSignals.map((sig) => {
@@ -1356,31 +1495,40 @@ export const TimetableView = memo(function TimetableView({
               {/* Bottom: 不限时任务 (replaces 长期事项; always guaranteed >= 54% height + own scrollbar) */}
               <div className="lg-card rounded-[18px] px-4 py-3 flex-1 min-h-0 flex flex-col gap-2 overflow-hidden">
                 <div className="flex items-center justify-between gap-2 shrink-0">
-                  <span className="text-[13.5px] font-semibold text-[var(--text-primary)]">
-                    不限时任务
-                  </span>
-                  <div className="inline-flex rounded-full p-0.5 bg-[var(--glass-surface-soft)] border border-[var(--hairline)]">
-                    {(
-                      [
-                        { k: "all", label: "全部" },
-                        { k: "long", label: "长期" },
-                        { k: "short", label: "短期" },
-                      ] as const
-                    ).map((opt) => (
-                      <button
-                        key={opt.k}
-                        type="button"
-                        onClick={() => setUntimedFilter(opt.k)}
-                        className={`h-5.5 px-2.5 rounded-full text-[11px] cursor-pointer transition-colors ${
-                          untimedFilter === opt.k
-                            ? "bg-[var(--accent-soft)] text-[var(--text-primary)] font-semibold"
-                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-[13.5px] font-semibold text-[var(--text-primary)] whitespace-nowrap">
+                      不限时任务
+                    </span>
+                    <div className="inline-flex rounded-full p-0.5 bg-[var(--glass-surface-soft)] border border-[var(--hairline)]">
+                      {(
+                        [
+                          { k: "all", label: "全部" },
+                          { k: "long", label: "长期" },
+                          { k: "short", label: "短期" },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.k}
+                          type="button"
+                          onClick={() => setUntimedFilter(opt.k)}
+                          className={`h-5.5 px-2 rounded-full text-[11px] cursor-pointer transition-colors whitespace-nowrap ${
+                            untimedFilter === opt.k
+                              ? "bg-[var(--accent-soft)] text-[var(--text-primary)] font-semibold"
+                              : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
+                  <button
+                    type="button"
+                    onClick={onOpenPlanBacklog}
+                    className="text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] inline-flex items-center gap-0.5 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    全部 <ArrowRight className="w-3 h-3" />
+                  </button>
                 </div>
 
                 {/* Fixed quick capture input for manual short untimed errands */}
@@ -1415,14 +1563,19 @@ export const TimetableView = memo(function TimetableView({
 
                       if (isLong) {
                         const dNum = it.start_at ? daysElapsed(it.start_at) : 1;
+                        const isTimingLong = Boolean(
+                          findFocusSessionForItem(activeFocusSessions, it.id),
+                        );
                         return (
                           <div
                             key={it.id}
                             onClick={() => onSelectItem(it.id)}
-                            className={`rounded-xl px-3 py-2 border transition-colors cursor-pointer select-none flex flex-col gap-1.5 shrink-0 ${
+                            className={`group rounded-xl px-3 py-2 border transition-colors cursor-pointer select-none flex flex-col gap-1.5 shrink-0 ${
                               isSel
                                 ? "bg-[var(--glass-active-pill)] border-[var(--text-primary)]"
-                                : "bg-[var(--glass-sub-bg)] border-[var(--hairline-strong)] hover:bg-[var(--glass-surface-hover)]"
+                                : isTimingLong
+                                  ? "bg-[var(--glass-sub-bg)] border-[var(--ok)]/40 hover:bg-[var(--glass-surface-hover)]"
+                                  : "bg-[var(--glass-sub-bg)] border-[var(--hairline-strong)] hover:bg-[var(--glass-surface-hover)]"
                             }`}
                           >
                             <div className="flex items-start gap-2.5 min-w-0">
@@ -1440,8 +1593,15 @@ export const TimetableView = memo(function TimetableView({
                                 </button>
                               </Tooltip>
                               <div className="min-w-0 flex-1">
-                                <div className="text-[12.5px] font-semibold leading-snug text-[var(--text-primary)] truncate">
-                                  {it.title}
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <span className="text-[12.5px] font-semibold leading-snug text-[var(--text-primary)] truncate">
+                                    {it.title}
+                                  </span>
+                                  {it.is_demo && (
+                                    <span className="px-1.5 py-[1px] rounded-md text-[11px] font-medium bg-[var(--glass-surface-soft)] border border-[var(--hairline)] text-[var(--text-muted)] shrink-0">
+                                      示例
+                                    </span>
+                                  )}
                                 </div>
                                 <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] tabular">
                                   <span className="w-1.5 h-1.5 rounded-full bg-[var(--ok)] shrink-0" />
@@ -1454,8 +1614,10 @@ export const TimetableView = memo(function TimetableView({
                                       </span>
                                     </>
                                   )}
+                                  <AgentBadge agent={it.source.agent} size="xs" />
                                 </div>
                               </div>
+                              {renderCardTimerControl(it)}
                             </div>
                             {steps.length > 0 && (
                               <div className="h-[3px] rounded-full bg-[var(--glass-surface-soft)] overflow-hidden">
@@ -1470,6 +1632,9 @@ export const TimetableView = memo(function TimetableView({
                       }
 
                       // Short untimed task: crisp single-line row
+                      const isTimingShort = Boolean(
+                        findFocusSessionForItem(activeFocusSessions, it.id),
+                      );
                       return (
                         <div
                           key={it.id}
@@ -1477,7 +1642,9 @@ export const TimetableView = memo(function TimetableView({
                           className={`group rounded-xl px-3 py-1.5 border transition-colors cursor-pointer select-none flex items-center justify-between gap-2 min-w-0 shrink-0 ${
                             isSel
                               ? "bg-[var(--glass-active-pill)] border-[var(--text-primary)]"
-                              : "bg-[var(--glass-surface-soft)]/75 border-[var(--hairline)] hover:bg-[var(--glass-surface-hover)]"
+                              : isTimingShort
+                                ? "bg-[var(--glass-surface-soft)]/75 border-[var(--ok)]/40 hover:bg-[var(--glass-surface-hover)]"
+                                : "bg-[var(--glass-surface-soft)]/75 border-[var(--hairline)] hover:bg-[var(--glass-surface-hover)]"
                           }`}
                         >
                           <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -1497,12 +1664,16 @@ export const TimetableView = memo(function TimetableView({
                             <span className="text-[12.5px] font-medium text-[var(--text-primary)] truncate">
                               {it.title}
                             </span>
+                            {it.is_demo && (
+                              <span className="px-1.5 py-[1px] rounded-md text-[11px] font-medium bg-[var(--glass-surface-soft)] border border-[var(--hairline)] text-[var(--text-muted)] shrink-0">
+                                示例
+                              </span>
+                            )}
                           </div>
-                          {isAiAgent(it.source.agent) && (
-                            <span className="text-[11px] font-mono text-[var(--text-muted)] shrink-0">
-                              {getAgentStyle(it.source.agent).short}
-                            </span>
-                          )}
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <AgentBadge agent={it.source.agent} size="xs" />
+                            {renderCardTimerControl(it)}
+                          </div>
                         </div>
                       );
                     })
@@ -1602,8 +1773,6 @@ export const TimetableView = memo(function TimetableView({
 
                   {active.map((it) => {
                     const slotIdx = getEventPaletteSlot(it.id);
-                    const ag = getAgentStyle(it.source.agent);
-                    const showAg = isAiAgent(it.source.agent);
                     const isSel = selectedId === it.id;
                     const isAppt =
                       it.start_at != null && it.start_at - it.created_at > 15 * 60_000;
@@ -1646,7 +1815,7 @@ export const TimetableView = memo(function TimetableView({
                                 e.stopPropagation();
                                 onStartFocus(it.id);
                               }}
-                              className="opacity-0 group-hover:opacity-100 w-5.5 h-5.5 rounded-full bg-[var(--glass-popover)] border border-[var(--hairline-strong)] flex items-center justify-center shrink-0 transition-opacity cursor-pointer"
+                              className="opacity-55 group-hover:opacity-100 w-6 h-6 rounded-full bg-[var(--glass-surface-soft)] hover:bg-[var(--glass-active-pill)] border border-[var(--hairline-strong)] shadow-[inset_0_1px_0_var(--rim-top)] flex items-center justify-center shrink-0 transition-[opacity,background-color] cursor-pointer"
                             >
                               <Play className="w-2.5 h-2.5 ml-0.5 text-[var(--text-primary)]" />
                             </button>
@@ -1664,8 +1833,8 @@ export const TimetableView = memo(function TimetableView({
                                 : `${formatHM(anchor)} 截止`}
                             </span>
                           )}
-                          {showAg && mode === "three_day" && (
-                            <span className="font-mono">{ag.short}</span>
+                          {mode === "three_day" && (
+                            <AgentBadge agent={it.source.agent} size="xs" />
                           )}
                         </div>
                       </div>

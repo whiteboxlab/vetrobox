@@ -2,6 +2,7 @@ import { memo } from "react";
 import { History, RotateCcw, Terminal } from "lucide-react";
 import type { AuditEntry } from "../lib/types";
 import { formatDateShort, getAgentStyle } from "../lib/agentMeta";
+import { AgentBadge } from "./AgentBadge";
 
 interface AuditViewProps {
   entries: AuditEntry[];
@@ -71,9 +72,7 @@ export const AuditView = memo(function AuditView({
                   />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-[11px] font-mono font-medium px-2 py-0.5 rounded-md bg-[var(--glass-surface-hover)] text-[var(--text-secondary)]">
-                        {ag.short}
-                      </span>
+                      <AgentBadge agent={e.actor} showManual size="xs" />
                       {e.session_id && (
                         <span className="inline-flex items-center gap-1 text-[11px] font-mono text-[var(--text-muted)]">
                           <Terminal className="w-3 h-3" /> {e.session_id}

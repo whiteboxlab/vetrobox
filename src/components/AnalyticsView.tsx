@@ -1,16 +1,21 @@
-import { memo, useEffect, useRef, useState } from "react";
-import { BarChart3, Clock, Copy, Flame, History, Sparkles, Target, TrendingDown } from "lucide-react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { BarChart3, Clock, Flame, History, Sparkles, Target, TrendingDown } from "lucide-react";
 import type { AnalyticsReport, AuditEntry } from "../lib/types";
 import { getAgentStyle } from "../lib/agentMeta";
+import { COPY_BUTTON_META, buildAnalyticsSummaryPrompt } from "../lib/aiPrompts";
 import { AuditView } from "./AuditView";
+import { AgentIcon } from "./AgentIcon";
 import { Tooltip } from "./Tooltip";
+import { CopyPromptButton } from "./CopyPromptButton";
 
 interface AnalyticsViewProps {
   report: AnalyticsReport;
   auditEntries: AuditEntry[];
   rangeDays: number;
   onChangeRange: (days: number) => void;
-  onCopyReviewPrompt: () => void;
+  onCopyReviewPrompt?: () => void;
+  onNotify?: (msg: string) => void;
+  onError?: (msg: string) => void;
   onUndo: (txId?: string) => void;
   onSelectItem: (id: string) => void;
 }
@@ -20,33 +25,70 @@ export const AnalyticsView = memo(function AnalyticsView({
   auditEntries,
   rangeDays,
   onChangeRange,
-  onCopyReviewPrompt,
+  onNotify,
+  onError,
   onUndo,
   onSelectItem,
 }: AnalyticsViewProps) {
   const [subTab, setSubTab] = useState<"overview" | "audit">("overview");
-  const heatmapScrollRef = useRef<HTMLDivElement>(null);
+  const heatmapBoxRef = useRef<HTMLDivElement>(null);
+  const [heatmapWidth, setHeatmapWidth] = useState(0);
 
-  // Align first heatmap cell to real ISO weekday (Mon=0 .. Sun=6) so rows match 一/三/五/日 accurately
-  const leadingEmptyDays = (() => {
-    const first = report.heatmap[0]?.date;
-    if (!first) return 0;
-    const [y, m, d] = first.split("-").map(Number);
-    if (!y || !m || !d) return 0;
-    const dow = new Date(y, m - 1, d).getDay(); // 0=Sun..6=Sat
-    return (dow + 6) % 7;
-  })();
-
-  // Always default-scroll to the rightmost edge (latest dates / today) when long ranges overflow
+  // Track heatmap container width via ResizeObserver so cells & visible weeks fill the card cleanly
   useEffect(() => {
-    const el = heatmapScrollRef.current;
-    if (el) {
-      el.scrollLeft = el.scrollWidth;
-    }
-  }, [report.heatmap.length]);
+    const el = heatmapBoxRef.current;
+    if (!el) return;
+    const measure = () => {
+      const next = Math.floor(el.getBoundingClientRect().width);
+      if (next > 0) setHeatmapWidth((prev) => (prev === next ? prev : next));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => measure());
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [subTab]);
 
-  const heatmapStartLabel = report.heatmap[0]?.date?.slice(5) ?? "";
-  const heatmapEndLabel = report.heatmap[report.heatmap.length - 1]?.date?.slice(5) ?? "";
+  const heatmapLayout = useMemo(() => {
+    const isoWeekday = (dateStr?: string): number => {
+      if (!dateStr) return 0;
+      const [y, m, d] = dateStr.split("-").map(Number);
+      if (!y || !m || !d) return 0;
+      return (new Date(y, m - 1, d).getDay() + 6) % 7; // 0=Mon..6=Sun
+    };
+
+    const all = report.heatmap;
+    const width = heatmapWidth > 0 ? heatmapWidth : 480;
+    const gap = width < 360 ? 4 : width < 520 ? 5 : 6;
+    const minCell = 14;
+    const maxCell = 28;
+
+    const fullLeading = all.length > 0 ? isoWeekday(all[0].date) : 0;
+    const totalCols = Math.max(1, Math.ceil((fullLeading + all.length) / 7));
+    const maxFitCols = Math.max(1, Math.floor((width + gap) / (minCell + gap)));
+
+    let visible = all;
+    if (all.length > 0 && totalCols > maxFitCols) {
+      const lastDow = isoWeekday(all[all.length - 1].date);
+      const keepDays = Math.min(all.length, (maxFitCols - 1) * 7 + (lastDow + 1));
+      visible = all.slice(all.length - keepDays);
+    }
+
+    const leadingEmptyDays = visible.length > 0 ? isoWeekday(visible[0].date) : 0;
+    const colCount = Math.max(1, Math.ceil((leadingEmptyDays + visible.length) / 7));
+    const rawCellW = (width - Math.max(0, colCount - 1) * gap) / colCount;
+    const cellHeight = Math.round(Math.min(maxCell, Math.max(minCell, rawCellW)));
+
+    return {
+      visible,
+      leadingEmptyDays,
+      colCount,
+      gap,
+      cellHeight,
+      startLabel: visible[0]?.date?.slice(5) ?? "",
+      endLabel: visible[visible.length - 1]?.date?.slice(5) ?? "",
+    };
+  }, [report.heatmap, heatmapWidth]);
 
   const completionPct =
     report.total_items > 0
@@ -158,13 +200,16 @@ export const AnalyticsView = memo(function AnalyticsView({
                   </button>
                 ))}
               </div>
-              <button
-                type="button"
-                onClick={onCopyReviewPrompt}
-                className="h-8 px-3.5 rounded-full text-[12px] font-semibold inline-flex items-center gap-1.5 bg-[var(--accent-soft)] border border-[var(--accent)]/40 text-[var(--text-primary)] hover:brightness-110 cursor-pointer whitespace-nowrap"
-              >
-                <Copy className="w-3.5 h-3.5" /> 复制统计摘要
-              </button>
+              <CopyPromptButton
+                text={buildAnalyticsSummaryPrompt(report, rangeDays)}
+                label={COPY_BUTTON_META.analyticsSummary.label}
+                summary={COPY_BUTTON_META.analyticsSummary.description}
+                variant="subtle"
+                className="!rounded-full !bg-[var(--accent-soft)] !border-[var(--accent)]/40 !text-[var(--text-primary)] !font-semibold hover:brightness-110"
+                side="bottom"
+                onCopied={() => onNotify?.(COPY_BUTTON_META.analyticsSummary.toast)}
+                onError={(m) => onError?.(m)}
+              />
             </>
           )}
         </div>
@@ -239,11 +284,11 @@ export const AnalyticsView = memo(function AnalyticsView({
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-baseline gap-2 min-w-0">
               <span className="text-[13px] font-semibold whitespace-nowrap">
-                近 {report.heatmap.length} 天活跃度
+                近 {heatmapLayout.visible.length} 天活跃度
               </span>
-              {heatmapStartLabel && heatmapEndLabel && (
+              {heatmapLayout.startLabel && heatmapLayout.endLabel && (
                 <span className="tabular font-mono text-[11px] text-[var(--text-muted)] truncate">
-                  {heatmapStartLabel} – {heatmapEndLabel}
+                  {heatmapLayout.startLabel} – {heatmapLayout.endLabel}
                 </span>
               )}
             </div>
@@ -264,23 +309,35 @@ export const AnalyticsView = memo(function AnalyticsView({
               <span>多</span>
             </div>
           </div>
-          <div className="relative z-10 flex items-start gap-2">
-            <div className="grid grid-rows-7 gap-2 text-[11px] text-[var(--text-muted)] pr-1 shrink-0">
+          <div className="relative z-10 flex items-start gap-2 w-full min-w-0">
+            <div
+              className="grid text-[11px] text-[var(--text-muted)] pr-0.5 shrink-0"
+              style={{
+                gridTemplateRows: `repeat(7, ${heatmapLayout.cellHeight}px)`,
+                gap: `${heatmapLayout.gap}px`,
+              }}
+            >
               {["一", "", "三", "", "五", "", "日"].map((l, i) => (
-                <span key={i} className="h-[24px] flex items-center">
+                <span key={i} className="h-full flex items-center leading-none">
                   {l}
                 </span>
               ))}
             </div>
-            <div
-              ref={heatmapScrollRef}
-              className="flex-1 min-w-0 overflow-x-auto glass-scroll pb-1"
-            >
-              <div className="grid grid-flow-col grid-rows-7 gap-2 w-max">
-                {Array.from({ length: leadingEmptyDays }).map((_, i) => (
-                  <div key={`pad-${i}`} className="w-[24px] h-[24px]" aria-hidden="true" />
+            <div ref={heatmapBoxRef} className="flex-1 min-w-0">
+              <div
+                style={{
+                  display: "grid",
+                  gridAutoFlow: "column",
+                  gridTemplateRows: `repeat(7, ${heatmapLayout.cellHeight}px)`,
+                  gridTemplateColumns: `repeat(${heatmapLayout.colCount}, minmax(0, 1fr))`,
+                  gap: `${heatmapLayout.gap}px`,
+                  width: "100%",
+                }}
+              >
+                {Array.from({ length: heatmapLayout.leadingEmptyDays }).map((_, i) => (
+                  <div key={`pad-${i}`} className="w-full h-full" aria-hidden="true" />
                 ))}
-                {report.heatmap.map((h) => {
+                {heatmapLayout.visible.map((h) => {
                   const level =
                     h.completed === 0
                       ? 0
@@ -302,16 +359,20 @@ export const AnalyticsView = memo(function AnalyticsView({
                             ? "color-mix(in srgb, var(--accent) 75%, transparent)"
                             : "var(--accent)";
                   return (
-                    <Tooltip
+                    <div
                       key={h.date}
-                      side="top"
-                      label={`${h.date} · 完成 ${h.completed} 项 · 用时 ${h.focus_min}m${h.missed ? ` · 未完成 ${h.missed}` : ""}${h.skipped ? ` · 跳过 ${h.skipped}` : ""}`}
+                      className="w-full h-full min-w-0 min-h-0 flex [&>span]:w-full [&>span]:h-full"
                     >
-                      <div
-                        className="w-[24px] h-[24px] rounded-[6px] border border-[var(--hairline)] transition-transform hover:scale-110"
-                        style={{ background: bg }}
-                      />
-                    </Tooltip>
+                      <Tooltip
+                        side="top"
+                        label={`${h.date} · 完成 ${h.completed} 项 · 用时 ${h.focus_min}m${h.missed ? ` · 未完成 ${h.missed}` : ""}${h.skipped ? ` · 跳过 ${h.skipped}` : ""}`}
+                      >
+                        <div
+                          className="w-full h-full rounded-[5px] border border-[var(--hairline)] transition-transform hover:scale-105"
+                          style={{ background: bg }}
+                        />
+                      </Tooltip>
+                    </div>
                   );
                 })}
               </div>
@@ -392,7 +453,8 @@ export const AnalyticsView = memo(function AnalyticsView({
               {agentArcs.map((a) => (
                 <div key={a.key} className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 truncate">
-                    <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: a.color }} />
+                    <span className="w-2 h-2 rounded-full shrink-0" style={{ background: a.color }} />
+                    {a.key !== "manual" && <AgentIcon raw={a.key} size={13} />}
                     <span className="truncate text-[var(--text-secondary)]">{a.label}</span>
                   </span>
                   <span className="tabular font-semibold text-[var(--text-primary)] shrink-0">

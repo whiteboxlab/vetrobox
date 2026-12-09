@@ -1,0 +1,388 @@
+import { describe, expect, it } from "vitest";
+import {
+  RULE_LIMITS,
+  isCrossMidnightQuietHours,
+  isInQuietHours,
+  mergePhraseEntries,
+  parseHhmmToMinutes,
+  renderPhrasePreview,
+  tokenizePhraseTemplate,
+  validateGlobalConfig,
+  validateHhmm,
+  validateIntegerRange,
+  validatePhraseTemplate,
+  validateRulePatch,
+} from "../reminderLogic";
+import {
+  DEFAULT_REMINDER_GLOBAL,
+  reminderApi,
+  type PhraseEntry,
+  type ReminderGlobalConfig,
+} from "../reminderApi";
+
+describe("validateHhmm & quiet hours (including cross-midnight)", () => {
+  it("accepts valid 24h HH:MM boundaries and trims surrounding spaces", () => {
+    expect(validateHhmm("00:00")).toEqual({ ok: true, normalized: "00:00" });
+    expect(validateHhmm("23:59")).toEqual({ ok: true, normalized: "23:59" });
+    expect(validateHhmm("  08:30  ")).toEqual({ ok: true, normalized: "08:30" });
+    expect(parseHhmmToMinutes("00:30")).toBe(30);
+    expect(parseHhmmToMinutes("23:59")).toBe(1439);
+  });
+
+  it("rejects malformed, out-of-range, and fullwidth HH:MM values", () => {
+    const invalid = [
+      "",
+      "   ",
+      "24:00",
+      "23:60",
+      "-1:00",
+      "8:30",
+      "08:5",
+      "08:30:00",
+      "08：30",
+      "ab:cd",
+      "99:99",
+    ];
+    for (const s of invalid) {
+      expect(validateHhmm(s).ok, `expected "${s}" to be rejected`).toBe(false);
+      expect(parseHhmmToMinutes(s)).toBeNull();
+    }
+  });
+
+  it("evaluates same-day quiet hours with half-open [start, end) boundaries", () => {
+    expect(isCrossMidnightQuietHours("00:30", "08:00")).toBe(false);
+    expect(isInQuietHours(29, "00:30", "08:00")).toBe(false);
+    expect(isInQuietHours(30, "00:30", "08:00")).toBe(true);
+    expect(isInQuietHours(479, "00:30", "08:00")).toBe(true);
+    expect(isInQuietHours(480, "00:30", "08:00")).toBe(false);
+  });
+
+  it("evaluates cross-midnight quiet hours accurately at 23:59 and 00:00", () => {
+    expect(isCrossMidnightQuietHours("23:00", "07:30")).toBe(true);
+    expect(isInQuietHours(22 * 60 + 59, "23:00", "07:30")).toBe(false);
+    expect(isInQuietHours(23 * 60, "23:00", "07:30")).toBe(true);
+    expect(isInQuietHours(23 * 60 + 59, "23:00", "07:30")).toBe(true);
+    expect(isInQuietHours(0, "23:00", "07:30")).toBe(true);
+    expect(isInQuietHours(7 * 60 + 29, "23:00", "07:30")).toBe(true);
+    expect(isInQuietHours(7 * 60 + 30, "23:00", "07:30")).toBe(false);
+  });
+
+  it("handles degenerate equal window, wrap-around minutes, and non-finite inputs", () => {
+    expect(isCrossMidnightQuietHours("08:00", "08:00")).toBe(false);
+    expect(isInQuietHours(8 * 60, "08:00", "08:00")).toBe(false);
+    expect(isInQuietHours(-1, "23:00", "07:30")).toBe(true); // wraps to 23:59
+    expect(isInQuietHours(1440, "23:00", "07:30")).toBe(true); // wraps to 00:00
+    expect(isInQuietHours(Number.NaN, "23:00", "07:30")).toBe(false);
+    expect(isInQuietHours(Number.POSITIVE_INFINITY, "23:00", "07:30")).toBe(false);
+    expect(isInQuietHours(60, "bad", "08:00")).toBe(false);
+  });
+});
+
+describe("validateIntegerRange, validateRulePatch & validateGlobalConfig", () => {
+  it("enforces exact integer bounds and rejects floats, scientific notation, and junk", () => {
+    expect(validateIntegerRange(0, 0, 1440, "冷却")).toEqual({ ok: true, value: 0 });
+    expect(validateIntegerRange("1440", 0, 1440, "冷却")).toEqual({ ok: true, value: 1440 });
+    expect(validateIntegerRange(-1, 0, 1440, "冷却").ok).toBe(false);
+    expect(validateIntegerRange(1441, 0, 1440, "冷却").ok).toBe(false);
+    expect(validateIntegerRange("1.5", 0, 1440, "冷却").ok).toBe(false);
+    expect(validateIntegerRange("1e2", 0, 1440, "冷却").ok).toBe(false);
+    expect(validateIntegerRange("15min", 0, 1440, "冷却").ok).toBe(false);
+    expect(validateIntegerRange("+10", 0, 1440, "冷却").ok).toBe(false);
+    expect(validateIntegerRange("", 0, 1440, "冷却").ok).toBe(false);
+    expect(validateIntegerRange(Number.NaN, 0, 1440, "冷却").ok).toBe(false);
+    expect(validateIntegerRange(Number.POSITIVE_INFINITY, 0, 1440, "冷却").ok).toBe(false);
+  });
+
+  it("rejects unsupported fields and out-of-range rule patches", () => {
+    const beforeDueCaps = {
+      supports_time: false,
+      supports_threshold_min: true,
+      supports_threshold_count: false,
+      supports_threshold_days: false,
+    };
+
+    const bad = validateRulePatch(beforeDueCaps, {
+      time_hhmm: "09:00",
+      threshold_min: 0,
+      threshold_count: 5,
+      threshold_days: 3,
+      cooldown_min: 1441,
+      daily_cap: 0,
+      priority: 5,
+    });
+    expect(bad.ok).toBe(false);
+    expect(bad.errors.time_hhmm).toBeTruthy();
+    expect(bad.errors.threshold_min).toBeTruthy();
+    expect(bad.errors.threshold_count).toBeTruthy();
+    expect(bad.errors.threshold_days).toBeTruthy();
+    expect(bad.errors.cooldown_min).toBeTruthy();
+    expect(bad.errors.daily_cap).toBeTruthy();
+    expect(bad.errors.priority).toBeTruthy();
+
+    const good = validateRulePatch(beforeDueCaps, {
+      threshold_min: 15,
+      cooldown_min: 0,
+      daily_cap: 100,
+      priority: 1,
+    });
+    expect(good.ok).toBe(true);
+    expect(good.errors).toEqual({});
+  });
+
+  it("validates global config fields strictly", () => {
+    const valid: ReminderGlobalConfig = {
+      intensity: "moderate",
+      quiet_hours_enabled: true,
+      quiet_hours_start: "00:30",
+      quiet_hours_end: "08:00",
+      quiet_hours_allow_critical: true,
+      paused_all: false,
+      focus_suppress_ambient: true,
+      max_aggregate_items: 3,
+    };
+    expect(validateGlobalConfig(valid).ok).toBe(true);
+
+    const invalid = validateGlobalConfig({
+      ...valid,
+      intensity: "turbo" as ReminderGlobalConfig["intensity"],
+      quiet_hours_start: "25:00",
+      quiet_hours_end: "8:00",
+      max_aggregate_items: 21,
+    });
+    expect(invalid.ok).toBe(false);
+    expect(Object.keys(invalid.errors)).toEqual(
+      expect.arrayContaining([
+        "intensity",
+        "quiet_hours_start",
+        "quiet_hours_end",
+        "max_aggregate_items",
+      ]),
+    );
+  });
+});
+
+describe("validatePhraseTemplate, tokenizePhraseTemplate & renderPhrasePreview", () => {
+  it("validates required/allowed variables and rejects missing or unknown ones", () => {
+    const okOnlyReq = validatePhraseTemplate("「{title}」马上到点了", ["title", "minutes"], [
+      "title",
+    ]);
+    expect(okOnlyReq.ok).toBe(true);
+    expect(okOnlyReq.foundVars).toEqual(["title"]);
+
+    const okDup = validatePhraseTemplate(
+      "「{title}」还有 {minutes} 分，别忘「{title}」",
+      ["title", "minutes"],
+      ["title"],
+    );
+    expect(okDup.ok).toBe(true);
+    expect(okDup.foundVars).toEqual(["title", "minutes"]);
+
+    const missingReq = validatePhraseTemplate(
+      "还有 {minutes} 分钟截止",
+      ["title", "minutes"],
+      ["title"],
+    );
+    expect(missingReq.ok).toBe(false);
+    expect(missingReq.missingRequiredVars).toEqual(["title"]);
+
+    const unknownVar = validatePhraseTemplate(
+      "「{title}」由 {owner} 负责",
+      ["title", "minutes"],
+      ["title"],
+    );
+    expect(unknownVar.ok).toBe(false);
+    expect(unknownVar.unknownVars).toEqual(["owner"]);
+  });
+
+  it("rejects empty text, broken braces, nested braces, and >200 Unicode chars", () => {
+    expect(validatePhraseTemplate("   ", [], []).ok).toBe(false);
+    expect(validatePhraseTemplate("「{title 忘了闭合", ["title"], ["title"]).ok).toBe(false);
+    expect(validatePhraseTemplate("孤立闭合 } 括号", [], []).ok).toBe(false);
+    expect(validatePhraseTemplate("嵌套 {{title}}", ["title"], ["title"]).ok).toBe(false);
+    expect(validatePhraseTemplate("空变量 {}", ["title"], []).ok).toBe(false);
+    expect(validatePhraseTemplate("带空格 { title }", ["title"], ["title"]).ok).toBe(false);
+    expect(validatePhraseTemplate("大写 {TITLE}", ["title"], ["title"]).ok).toBe(false);
+
+    // Emoji surrogate pair boundary: 200 emoji = 400 UTF-16 units, must pass; 201 must fail
+    const exact200Emoji = "✨".repeat(RULE_LIMITS.phrase_max_chars);
+    const over201Emoji = "✨".repeat(RULE_LIMITS.phrase_max_chars + 1);
+    expect(validatePhraseTemplate(exact200Emoji, [], []).ok).toBe(true);
+    expect(validatePhraseTemplate(over201Emoji, [], []).ok).toBe(false);
+  });
+
+  it("tokenizes valid vars, invalid vars, and stray braces losslessly", () => {
+    const src = "「{title}」剩余 {bad} 和 { 尾巴}";
+    const tokens = tokenizePhraseTemplate(src, ["title"]);
+    expect(tokens.map((t) => t.value).join("")).toBe(src);
+    expect(tokens.filter((t) => t.kind === "var").map((t) => t.varName)).toEqual(["title"]);
+    expect(tokens.filter((t) => t.kind === "invalid").length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("renders sample variables and preserves unknown tokens", () => {
+    const rendered = renderPhrasePreview("「{title}」还有 {minutes} 分 ({unknown})", {
+      title: "发布脚本",
+    });
+    expect(rendered).toBe("「发布脚本」还有 15 分 ({unknown})");
+  });
+});
+
+describe("mergePhraseEntries (default + custom override merge)", () => {
+  const condDefault: PhraseEntry = {
+    id: "dafeiyu:before_due:1",
+    persona_id: "dafeiyu",
+    category_id: "before_due",
+    text: "「{title}」还有 {minutes} 分钟截止",
+    default_text: "「{title}」还有 {minutes} 分钟截止",
+    is_custom: false,
+    is_modified: false,
+    allow_add_delete: false,
+    vars: ["title", "minutes"],
+    required_vars: ["title"],
+  };
+
+  const genDefault: PhraseEntry = {
+    id: "dafeiyu:poke:1",
+    persona_id: "dafeiyu",
+    category_id: "poke",
+    text: "别戳我啦",
+    default_text: "别戳我啦",
+    is_custom: false,
+    is_modified: false,
+    allow_add_delete: true,
+    vars: [],
+    required_vars: [],
+  };
+
+  const meta = {
+    before_due: { allow_add_delete: false, vars: ["title", "minutes"], required_vars: ["title"] },
+    poke: { allow_add_delete: true, vars: [], required_vars: [] },
+  };
+
+  it("tracks is_modified accurately and blocks illegal conditional add/delete overrides", () => {
+    const merged = mergePhraseEntries(
+      [condDefault, genDefault],
+      [
+        // Attempt to delete conditional default — must be ignored!
+        {
+          id: condDefault.id,
+          persona_id: "dafeiyu",
+          category_id: "before_due",
+          text: "「{title}」快到点啦",
+          is_custom: false,
+          deleted: true,
+        },
+        // Legitimate delete of general default
+        {
+          id: genDefault.id,
+          persona_id: "dafeiyu",
+          category_id: "poke",
+          text: genDefault.text,
+          is_custom: false,
+          deleted: true,
+        },
+        // Attempt to inject custom phrase into conditional category — must be ignored!
+        {
+          id: "dafeiyu:before_due:custom-1",
+          persona_id: "dafeiyu",
+          category_id: "before_due",
+          text: "「{title}」非法新增",
+          is_custom: true,
+        },
+        // Legitimate custom phrase in general category
+        {
+          id: "dafeiyu:poke:custom-1",
+          persona_id: "dafeiyu",
+          category_id: "poke",
+          text: "哼，今天状态不错",
+          is_custom: true,
+        },
+      ],
+      meta,
+    );
+
+    expect(merged).toHaveLength(2);
+    expect(merged[0].id).toBe(condDefault.id);
+    expect(merged[0].text).toBe("「{title}」快到点啦");
+    expect(merged[0].is_modified).toBe(true);
+
+    expect(merged[1].id).toBe("dafeiyu:poke:custom-1");
+    expect(merged[1].is_custom).toBe(true);
+    expect(merged[1].allow_add_delete).toBe(true);
+  });
+
+  it("clears is_modified when override matches default_text again", () => {
+    const merged = mergePhraseEntries(
+      [condDefault],
+      [
+        {
+          id: condDefault.id,
+          persona_id: "dafeiyu",
+          category_id: "before_due",
+          text: `  ${condDefault.text}  `,
+          is_custom: false,
+        },
+      ],
+      meta,
+    );
+    expect(merged[0].is_modified).toBe(false);
+    expect(merged[0].text).toBe(condDefault.text);
+  });
+});
+
+describe("reminderApi browser preview fallback adversarial checks", () => {
+  it("enforces validation and conditional add/delete locks in preview mode", async () => {
+    const initial = await reminderApi.resetReminderSettings();
+    expect(initial.rules.length).toBe(14);
+    expect(initial.global.intensity).toBe("moderate");
+
+    await expect(
+      reminderApi.updateReminderGlobal({
+        ...DEFAULT_REMINDER_GLOBAL,
+        quiet_hours_start: "25:00",
+      }),
+    ).rejects.toThrow();
+
+    await expect(
+      reminderApi.updateReminderRule("before_due", { cooldown_min: 9999 }),
+    ).rejects.toThrow();
+
+    const updatedRule = await reminderApi.updateReminderRule("before_due", {
+      threshold_min: 25,
+      cooldown_min: 15,
+    });
+    expect(updatedRule.threshold_min).toBe(25);
+    expect(updatedRule.cooldown_min).toBe(15);
+
+    const catalog = await reminderApi.listPetPhrases("default-prism", null);
+    expect(catalog.categories.length).toBe(19);
+
+    // Conditional category must reject add & delete
+    await expect(
+      reminderApi.addPetPhrase("default-prism", "before_due", "「{title}」非法新增"),
+    ).rejects.toThrow();
+    await expect(
+      reminderApi.deletePetPhrase("default-prism:before_due:1"),
+    ).rejects.toThrow();
+
+    // Conditional category edit rejecting broken required var
+    await expect(
+      reminderApi.updatePetPhrase("default-prism:before_due:1", "缺少标题变量"),
+    ).rejects.toThrow();
+
+    // General category supports full add -> edit -> test -> delete -> reset flow
+    const created = await reminderApi.addPetPhrase("default-prism", "poke", "自定义戳一戳回复");
+    expect(created.is_custom).toBe(true);
+    const edited = await reminderApi.updatePetPhrase(created.id, "改过的戳一戳回复");
+    expect(edited.text).toBe("改过的戳一戳回复");
+    const testRes = await reminderApi.testPetPhrase({ phraseId: created.id });
+    expect(testRes.subtitle).toBe("改过的戳一戳回复");
+    const deleted = await reminderApi.deletePetPhrase(created.id);
+    expect(deleted).toBe(true);
+
+    const resetCount = await reminderApi.resetPetPhrases({
+      personaId: "default-prism",
+      categoryId: "poke",
+    });
+    expect(resetCount).toBeGreaterThanOrEqual(0);
+  });
+});

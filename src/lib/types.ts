@@ -84,6 +84,7 @@ export interface Item {
   created_at: number;
   updated_at: number;
   deleted_at?: number | null;
+  is_demo?: boolean;
 }
 
 export interface DailyOccurrence {
@@ -135,6 +136,10 @@ export interface FocusSession {
   elapsed_sec: number;
   completed: boolean;
   note?: string | null;
+  paused?: boolean;
+  paused_at?: number | null;
+  paused_total_ms?: number | null;
+  accumulated_sec?: number | null;
 }
 
 export interface AuditEntry {
@@ -174,6 +179,7 @@ export interface AnalyticsReport {
   overdue_items: number;
   ongoing_items: number;
   daily_completion_rate: number;
+  today_focus_min?: number;
   total_focus_min: number;
   avg_planned_min: number;
   avg_actual_min: number;
@@ -464,6 +470,7 @@ export interface Idea {
   created_at: number;
   updated_at: number;
   deleted_at?: number | null;
+  is_demo?: boolean;
 }
 
 export interface CreateIdeaInput {
@@ -485,6 +492,8 @@ export interface TransientNotice {
   title?: string | null;
   message: string;
   level: "info" | "warn" | "critical" | string;
+  mood?: PetMood | null;
+  raw_agent?: string | null;
   created_at: number;
 }
 
@@ -495,6 +504,9 @@ export interface BootstrapPayload {
   dailies: DailyItemView[];
   occurrences: DailyOccurrence[];
   active_focus: FocusSession | null;
+  active_focus_sessions?: FocusSession[];
+  today_focus_sec?: number;
+  item_focus_sec?: Record<string, number>;
   audit: AuditEntry[];
   analytics: AnalyticsReport;
   packs_dir: string;
@@ -554,12 +566,23 @@ export interface ReminderPayload {
   due_or_start?: number | null;
   has_detail: boolean;
   is_overdue?: boolean;
+  rule_id?: string | null;
+  mood?: PetMood | null;
+  priority?: number | null;
+  count?: number | null;
+  level?: string | null;
+  dedup_key?: string | null;
+  is_test?: boolean;
 }
 
 export interface AiClientStatus {
   id: string;
   name: string;
-  category?: "universal" | "global" | "domestic" | "custom" | string;
+  short_label?: string;
+  icon_key?: string;
+  vendor?: string;
+  rules_path?: string | null;
+  category?: "universal" | "global" | "domestic" | "custom" | "orchestrator" | string;
   custom?: boolean;
   detected: boolean;
   installed: boolean;
@@ -613,4 +636,23 @@ export interface DemoSeedResult {
   cleared_previous: number;
 }
 
-export type ActiveTab = "timetable" | "plan" | "analytics" | "extensions" | "studio";
+export interface DemoPreviewSummary {
+  demo_items: number;
+  demo_dailies: number;
+  demo_ideas: number;
+  demo_focus_sessions: number;
+  real_items: number;
+  real_ideas: number;
+  sample_demo_titles: string[];
+}
+
+export interface DemoClearDetailedResult {
+  removed_items: number;
+  removed_dailies: number;
+  removed_ideas: number;
+  removed_focus_sessions: number;
+  preserved_real_items: number;
+  preserved_real_ideas: number;
+}
+
+export type ActiveTab = "timetable" | "plan" | "ideas" | "analytics" | "extensions" | "studio";

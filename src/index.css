@@ -77,7 +77,7 @@
   --ok-soft: rgba(94, 234, 212, 0.13);
   --warn: #f5b951;
   --warn-soft: rgba(245, 185, 81, 0.14);
-  --danger: #ff6b57;
+  --danger: #ff7c6a;
   --danger-soft: rgba(255, 107, 87, 0.14);
   --rail-ai: rgba(244, 246, 250, 0.82);
   --rail-manual: rgba(255, 255, 255, 0.22);
@@ -180,10 +180,10 @@
   --selection-bg: rgba(56, 114, 206, 0.22);
 
   --now-line: #181a1f;
-  --ok: #0d9488;
-  --ok-soft: rgba(13, 148, 136, 0.11);
-  --warn: #9a5406;
-  --warn-soft: rgba(154, 84, 6, 0.12);
+  --ok: #075750;
+  --ok-soft: rgba(7, 87, 80, 0.10);
+  --warn: #8a4a04;
+  --warn-soft: rgba(138, 74, 4, 0.12);
   --danger: #b92318;
   --danger-soft: rgba(185, 35, 24, 0.10);
   --rail-ai: #1f242d;

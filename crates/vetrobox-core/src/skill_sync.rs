@@ -8,6 +8,9 @@
 //!   - Windows watcher-safe temp-file + atomic rename with retry backoff
 //!   - L2 On-demand `vb mod <id> help --json` payload builder with untrusted-community boundary warnings
 
+use crate::agent_registry::{
+    find_agent_spec, resolve_agent_skill_path, AgentSpec, AGENT_REGISTRY,
+};
 use crate::models::{ModuleKind, ModuleRecord, ModuleSource};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -23,204 +26,13 @@ const MODULES_END: &str = "<!-- vetrobox:modules:end -->";
 const BASE_DESCRIPTION: &str = "Full-permission VetroBox local workbench CLI (`vetrobox` / `vb`) for todos, dailies, untimed tasks, ideas, audit/config, and linked sub-workbenches";
 const TAIL_DESCRIPTION: &str = ". Also send instant non-blocking reminders (`vb notify`) whenever a long task finishes or user confirmation is needed.";
 
-#[derive(Debug, Clone, Copy)]
-pub struct ClientSpec {
-    pub id: &'static str,
-    pub aliases: &'static [&'static str],
-    pub name: &'static str,
-    pub category: &'static str, // "universal" | "global" | "domestic"
-    pub probe_dirs: &'static [&'static str],
-    pub skill_rel: &'static str,
+/// Iterate over all agents in the unified registry that have an official global `SKILL.md` path.
+pub fn skill_capable_agents() -> impl Iterator<Item = &'static AgentSpec> {
+    AGENT_REGISTRY.iter().filter(|s| s.skill_rel.is_some())
 }
 
-/// 2026 mainstream domestic & global AI coding/agent clients following the open AAIF `SKILL.md` standard.
-pub const CLIENT_SPECS: &[ClientSpec] = &[
-    // Universal open Agent Skills standard (AAIF / Linux Foundation)
-    ClientSpec {
-        id: "antigravity",
-        aliases: &["agents", "universal"],
-        name: "通用标准 (~/.agents) · Antigravity",
-        category: "universal",
-        probe_dirs: &[".agents", ".gemini"],
-        skill_rel: ".agents/skills/vetrobox/SKILL.md",
-    },
-    // Global 2026 mainstream
-    ClientSpec {
-        id: "claude",
-        aliases: &["claude-code"],
-        name: "Claude Code",
-        category: "global",
-        probe_dirs: &[".claude"],
-        skill_rel: ".claude/skills/vetrobox/SKILL.md",
-    },
-    ClientSpec {
-        id: "codex",
-        aliases: &["openai-codex"],
-        name: "OpenAI Codex",
-        category: "global",
-        probe_dirs: &[".codex"],
-        skill_rel: ".codex/skills/vetrobox/SKILL.md",
-    },
-    ClientSpec {
-        id: "grok-build",
-        aliases: &["cursor", "grok"],
-        name: "Grok Build (原 Cursor)",
-        category: "global",
-        probe_dirs: &[".cursor", ".grok"],
-        skill_rel: ".cursor/skills/vetrobox/SKILL.md",
-    },
-    ClientSpec {
-        id: "windsurf",
-        aliases: &["codeium"],
-        name: "Windsurf",
-        category: "global",
-        probe_dirs: &[".codeium/windsurf", ".windsurf"],
-        skill_rel: ".codeium/windsurf/skills/vetrobox/SKILL.md",
-    },
-    ClientSpec {
-        id: "copilot",
-        aliases: &["github-copilot"],
-        name: "GitHub Copilot",
-        category: "global",
-        probe_dirs: &[".copilot"],
-        skill_rel: ".copilot/skills/vetrobox/SKILL.md",
-    },
-    ClientSpec {
-        id: "gemini-cli",
-        aliases: &["gemini"],
-        name: "Gemini CLI",
-        category: "global",
-        probe_dirs: &[".gemini"],
-        skill_rel: ".gemini/skills/vetrobox/SKILL.md",
-    },
-    ClientSpec {
-        id: "kiro",
-        aliases: &[],
-        name: "Kiro",
-        category: "global",
-        probe_dirs: &[".kiro"],
-        skill_rel: ".kiro/skills/vetrobox/SKILL.md",
-    },
-    ClientSpec {
-        id: "opencode",
-        aliases: &[],
-        name: "OpenCode",
-        category: "global",
-        probe_dirs: &[".config/opencode", ".opencode"],
-        skill_rel: ".config/opencode/skills/vetrobox/SKILL.md",
-    },
-    ClientSpec {
-        id: "openclaw",
-        aliases: &[],
-        name: "OpenClaw",
-        category: "global",
-        probe_dirs: &[".openclaw"],
-        skill_rel: ".openclaw/skills/vetrobox/SKILL.md",
-    },
-    ClientSpec {
-        id: "cline",
-        aliases: &[],
-        name: "Cline",
-        category: "global",
-        probe_dirs: &[".cline"],
-        skill_rel: ".cline/skills/vetrobox/SKILL.md",
-    },
-    ClientSpec {
-        id: "roo",
-        aliases: &["roo-code"],
-        name: "Roo Code",
-        category: "global",
-        probe_dirs: &[".roo"],
-        skill_rel: ".roo/skills/vetrobox/SKILL.md",
-    },
-    ClientSpec {
-        id: "droid",
-        aliases: &["factory"],
-        name: "Factory Droid",
-        category: "global",
-        probe_dirs: &[".factory"],
-        skill_rel: ".factory/skills/vetrobox/SKILL.md",
-    },
-    ClientSpec {
-        id: "amp",
-        aliases: &[],
-        name: "Amp",
-        category: "global",
-        probe_dirs: &[".amp"],
-        skill_rel: ".amp/skills/vetrobox/SKILL.md",
-    },
-    ClientSpec {
-        id: "goose",
-        aliases: &[],
-        name: "Goose",
-        category: "global",
-        probe_dirs: &[".goose"],
-        skill_rel: ".goose/skills/vetrobox/SKILL.md",
-    },
-    // Domestic 2026 mainstream
-    ClientSpec {
-        id: "trae",
-        aliases: &["trae-cn"],
-        name: "Trae / Trae CN",
-        category: "domestic",
-        probe_dirs: &[".trae"],
-        skill_rel: ".trae/skills/vetrobox/SKILL.md",
-    },
-    ClientSpec {
-        id: "qoder",
-        aliases: &["qoderwork"],
-        name: "Qoder / QoderWork",
-        category: "domestic",
-        probe_dirs: &[".qoder", ".qoderwork", ".qoderworkcn"],
-        skill_rel: ".qoder/skills/vetrobox/SKILL.md",
-    },
-    ClientSpec {
-        id: "workbuddy",
-        aliases: &[],
-        name: "WorkBuddy",
-        category: "domestic",
-        probe_dirs: &[".workbuddy"],
-        skill_rel: ".workbuddy/skills/vetrobox/SKILL.md",
-    },
-    ClientSpec {
-        id: "codebuddy",
-        aliases: &[],
-        name: "CodeBuddy",
-        category: "domestic",
-        probe_dirs: &[".codebuddy"],
-        skill_rel: ".codebuddy/skills/vetrobox/SKILL.md",
-    },
-    ClientSpec {
-        id: "zcode",
-        aliases: &["zai"],
-        name: "ZCode (智谱)",
-        category: "domestic",
-        probe_dirs: &[".zcode"],
-        skill_rel: ".zcode/skills/vetrobox/SKILL.md",
-    },
-    ClientSpec {
-        id: "qwen",
-        aliases: &["qwen-code", "lingma"],
-        name: "通义灵码 / Qwen Code",
-        category: "domestic",
-        probe_dirs: &[".qwen"],
-        skill_rel: ".qwen/skills/vetrobox/SKILL.md",
-    },
-    ClientSpec {
-        id: "kimi",
-        aliases: &["kimi-cli"],
-        name: "Kimi Code CLI",
-        category: "domestic",
-        probe_dirs: &[".kimi"],
-        skill_rel: ".kimi/skills/vetrobox/SKILL.md",
-    },
-];
-
-pub fn find_client_spec(id: &str) -> Option<&'static ClientSpec> {
-    let needle = id.trim().to_ascii_lowercase();
-    CLIENT_SPECS
-        .iter()
-        .find(|s| s.id == needle || s.aliases.contains(&needle.as_str()))
+pub fn find_skill_agent(id: &str) -> Option<&'static AgentSpec> {
+    find_agent_spec(id).filter(|s| s.skill_rel.is_some())
 }
 
 /// Resolve a user-supplied custom skills directory into the concrete `.../vetrobox/SKILL.md` path.
@@ -487,6 +299,11 @@ fn find_marker_span(text: &str, start_prefix: &str, end_marker: &str) -> Option<
     Some((start, end))
 }
 
+fn yaml_double_quote(s: &str) -> String {
+    let escaped = s.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{escaped}\"")
+}
+
 fn update_frontmatter_description(content: &str, new_desc: &str) -> String {
     if !content.starts_with("---") {
         return content.to_string();
@@ -498,18 +315,21 @@ fn update_frontmatter_description(content: &str, new_desc: &str) -> String {
     };
     let fm_body = &rest[..close_idx];
     let after = &rest[close_idx..];
+    // Always wrap YAML frontmatter `description` in double quotes so colons (e.g. `[linked: ...]`)
+    // never trip strict YAML parsers like DeepSeek Harness (dsh).
+    let quoted_line = format!("description: {}", yaml_double_quote(new_desc));
     let mut new_fm_lines = Vec::new();
     let mut replaced = false;
     for line in fm_body.lines() {
         if line.trim_start().starts_with("description:") {
-            new_fm_lines.push(format!("description: {new_desc}"));
+            new_fm_lines.push(quoted_line.clone());
             replaced = true;
         } else {
             new_fm_lines.push(line.to_string());
         }
     }
     if !replaced {
-        new_fm_lines.push(format!("description: {new_desc}"));
+        new_fm_lines.push(quoted_line);
     }
     format!("---{}{}", new_fm_lines.join("\n"), after)
 }
@@ -596,7 +416,14 @@ pub fn is_skill_up_to_date(existing: &str, modules: &[ModuleRecord]) -> bool {
     let expected_core = format!("<!-- vetrobox:core:start v={CURRENT_CORE_VER} -->");
     let expected_hash = compute_modules_hash(modules);
     let expected_mods = format!("<!-- vetrobox:modules:start hash={expected_hash} -->");
-    existing.contains(&expected_core) && existing.contains(&expected_mods)
+    let desc_quoted = existing
+        .lines()
+        .take(15)
+        .any(|l| {
+            let t = l.trim();
+            t.starts_with("description: \"") && t.ends_with('"')
+        });
+    existing.contains(&expected_core) && existing.contains(&expected_mods) && desc_quoted
 }
 
 /// Windows watcher-safe atomic write (temp file in same folder + retry rename + copy fallback).
@@ -652,7 +479,7 @@ pub fn sync_all_installed_clients_with_custom(
         return SkillSyncReport {
             modules_hash: expected_hash,
             synced_clients: Vec::new(),
-            skipped_clients: CLIENT_SPECS.iter().map(|s| s.id.to_string()).collect(),
+            skipped_clients: skill_capable_agents().map(|s| s.slug.to_string()).collect(),
             warnings: vec!["无法定位用户主目录，跳过 AI 技能自动同步".to_string()],
         };
     };
@@ -661,10 +488,12 @@ pub fn sync_all_installed_clients_with_custom(
     let mut skipped_clients = Vec::new();
     let mut warnings = Vec::new();
 
-    for spec in CLIENT_SPECS {
-        let path = home_dir.join(spec.skill_rel);
+    for spec in skill_capable_agents() {
+        let Some(path) = resolve_agent_skill_path(spec, &home_dir) else {
+            continue;
+        };
         if !path.is_file() {
-            skipped_clients.push(spec.id.to_string());
+            skipped_clients.push(spec.slug.to_string());
             continue;
         }
         let existing = match std::fs::read_to_string(&path) {
@@ -675,12 +504,12 @@ pub fn sync_all_installed_clients_with_custom(
             }
         };
         if is_skill_up_to_date(&existing, modules) {
-            synced_clients.push(spec.id.to_string());
+            synced_clients.push(spec.slug.to_string());
             continue;
         }
         let (rendered, _) = render_skill_md(Some(&existing), modules);
         match atomic_write_file(&path, &rendered) {
-            Ok(()) => synced_clients.push(spec.id.to_string()),
+            Ok(()) => synced_clients.push(spec.slug.to_string()),
             Err(e) => warnings.push(format!("更新 {} 技能失败：{e}", spec.name)),
         }
     }

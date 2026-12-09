@@ -169,9 +169,9 @@ fn cli_e2e_link_syncs_fake_ai_clients_and_preserves_custom_notes() {
         .iter()
         .map(|v| v.as_str().unwrap().to_string())
         .collect();
-    assert!(synced.contains(&"claude".to_string()));
+    assert!(synced.contains(&"claude-code".to_string()));
     assert!(synced.contains(&"codex".to_string()));
-    assert!(!synced.contains(&"cursor".to_string()));
+    assert!(!synced.contains(&"grok-build".to_string()));
     assert!(!env.home_dir.join(".cursor/skills/vetrobox/SKILL.md").exists());
 
     for p in [&claude_skill, &codex_skill] {
@@ -650,4 +650,227 @@ fn cli_e2e_rejects_malformed_inputs_and_supports_edit_undo_chain() {
     let restored = env.run_json_ok(&["show", tail, "--json"]);
     assert_eq!(restored["time_kind"], "todo");
     assert!(restored["due_at"].as_i64().is_some());
+}
+
+#[test]
+fn cli_v22_parallel_focus_agents_pet_reminder_and_phrase_full_e2e_with_error_envelopes() {
+    let env = IsolatedEnv::new("v22-full");
+
+    let assert_json_err = |args: &[&str]| {
+        let out = env.run(args);
+        assert!(
+            !out.status.success(),
+            "expected non-zero exit for {:?}, got stdout={}",
+            args,
+            String::from_utf8_lossy(&out.stdout)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let v: Value = serde_json::from_str(stdout.trim()).unwrap_or_else(|e| {
+            panic!("expected JSON error envelope for {:?}, got '{}': {e}", args, stdout)
+        });
+        assert_eq!(v["ok"], false, "expected ok=false for {:?}", args);
+        assert!(!v["error"].as_str().unwrap_or("").is_empty());
+    };
+
+    // 1. Unified Agent Registry (`vb agents`) & write-path normalization + raw audit retention
+    let agents = env.run_json_ok(&["agents", "--json"]);
+    let agents_arr = agents.as_array().unwrap();
+    assert_eq!(agents_arr.len(), 38);
+    assert!(agents_arr.iter().any(|a| a["slug"] == "codex" && a["name"] == "Codex"));
+    assert!(agents_arr.iter().any(|a| a["slug"] == "dsh" && a["short_label"] == "DSH"));
+
+    let resolved = env.run_json_ok(&["agents", "--resolve", "deepseek-r1", "--json"]);
+    assert_eq!(resolved["slug"], "dsh");
+    assert_eq!(resolved["known"], true);
+
+    let created_a = env.run_json_ok(&[
+        "--agent",
+        "Claude-3.7-Sonnet",
+        "add",
+        "并行专注甲",
+        "--kind",
+        "untimed",
+        "--json",
+    ]);
+    assert_eq!(created_a["source"]["agent"], "claude-code");
+    let id_a = created_a["id"].as_str().unwrap();
+
+    let created_b = env.run_json_ok(&[
+        "--agent",
+        "gpt-5",
+        "add",
+        "并行专注乙",
+        "--kind",
+        "untimed",
+        "--json",
+    ]);
+    assert_eq!(created_b["source"]["agent"], "codex");
+    let id_b = created_b["id"].as_str().unwrap();
+
+    let audits = env.run_json_ok(&["audit", "--limit", "10", "--json"]);
+    assert!(audits
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| e["entity_id"] == id_a && e["actor"] == "Claude-3.7-Sonnet"));
+
+    // 2. Parallel focus timer (`vb focus start|list|pause|resume|stop` + auto-settle on done)
+    let f_a = env.run_json_ok(&["focus", "start", id_a, "--json"]);
+    let f_a_dup = env.run_json_ok(&["focus", "start", id_a, "--json"]);
+    assert_eq!(f_a["id"], f_a_dup["id"], "starting same item twice must be idempotent");
+    let f_b = env.run_json_ok(&["focus", "start", id_b, "--mode", "pomodoro", "--minutes", "25", "--json"]);
+    let sid_a = f_a["id"].as_str().unwrap();
+    let sid_b = f_b["id"].as_str().unwrap();
+
+    let active_list = env.run_json_ok(&["focus", "list", "--json"]);
+    assert_eq!(active_list.as_array().unwrap().len(), 2);
+
+    let paused_a = env.run_json_ok(&["focus", "pause", sid_a, "--json"]);
+    assert!(paused_a["paused_at"].as_i64().is_some());
+    let resumed_a = env.run_json_ok(&["focus", "resume", sid_a, "--json"]);
+    assert!(resumed_a["paused_at"].is_null());
+
+    // Stop B by session id, auto-settle A via `vb done`
+    let stopped_b = env.run_json_ok(&["focus", "stop", sid_b, "--completed", "--json"]);
+    assert!(stopped_b["ended_at"].as_i64().is_some());
+    assert_eq!(env.run_json_ok(&["focus", "list", "--json"]).as_array().unwrap().len(), 1);
+    env.run_json_ok(&["done", id_a, "--note", "自动结算测试", "--json"]);
+    assert_eq!(env.run_json_ok(&["focus", "list", "--json"]).as_array().unwrap().len(), 0);
+    assert_json_err(&["focus", "pause", "nonexistent-session", "--json"]);
+
+    // 3. `vb pet say` & `vb pet random`
+    let say_ok = env.run_json_ok(&[
+        "--agent",
+        "deepseek",
+        "pet",
+        "say",
+        "编译全绿啦",
+        "--mood",
+        "pout",
+        "--title",
+        "好消息",
+        "--level",
+        "warn",
+        "--json",
+    ]);
+    assert_eq!(say_ok["notice"]["agent"], "dsh");
+    assert_eq!(say_ok["notice"]["mood"], "pout");
+    assert_json_err(&["pet", "say", "坏情绪", "--mood", "angry", "--json"]);
+    assert_json_err(&["pet", "say", "   ", "--json"]);
+
+    let rand_ok = env.run_json_ok(&[
+        "pet",
+        "random",
+        "--category",
+        "poke",
+        "--persona",
+        "dafeiyu",
+        "--json",
+    ]);
+    assert_eq!(rand_ok["persona_id"], "dafeiyu");
+    assert!(!rand_ok["rendered"].as_str().unwrap_or("").is_empty());
+    assert_json_err(&["pet", "random", "--category", "no_such_cat", "--json"]);
+
+    // 4. `vb reminder list|set|test|reset`
+    let rem_list = env.run_json_ok(&["reminder", "list", "--json"]);
+    assert_eq!(rem_list["rules"].as_array().unwrap().len(), 14);
+
+    let g_set = env.run_json_ok(&[
+        "reminder",
+        "set",
+        "--intensity",
+        "lively",
+        "--quiet-start",
+        "23:30",
+        "--quiet-end",
+        "07:30",
+        "--pause",
+        "true",
+        "--json",
+    ]);
+    assert_eq!(g_set["intensity"], "lively");
+    assert_eq!(g_set["paused_all"], true);
+
+    let r_set = env.run_json_ok(&[
+        "reminder",
+        "set",
+        "before_due",
+        "--threshold-min",
+        "20",
+        "--cooldown",
+        "10",
+        "--daily-cap",
+        "15",
+        "--json",
+    ]);
+    assert_eq!(r_set["threshold_min"], 20);
+    assert_eq!(r_set["cooldown_min"], 10);
+
+    let r_test = env.run_json_ok(&["reminder", "test", "before_due", "--persona", "hajimi", "--json"]);
+    assert_eq!(r_test["reminder"]["rule_id"], "before_due");
+    assert_eq!(r_test["reminder"]["is_test"], true);
+
+    assert_json_err(&["reminder", "set", "--quiet-start", "25:99", "--json"]);
+    assert_json_err(&["reminder", "set", "before_due", "--priority", "9", "--json"]);
+    assert_json_err(&["reminder", "set", "unknown_rule", "--enabled", "false", "--json"]);
+    assert_json_err(&["reminder", "test", "unknown_rule", "--json"]);
+
+    // 5. `vb phrase list|add|edit|rm|reset` (enforces conditional vs general permissions!)
+    let ph_list = env.run_json_ok(&[
+        "phrase",
+        "list",
+        "--persona",
+        "dafeiyu",
+        "--category",
+        "before_due",
+        "--json",
+    ]);
+    assert!(!ph_list["phrases"].as_array().unwrap().is_empty());
+
+    // Conditional rule MUST reject add & rm & missing required var!
+    assert_json_err(&[
+        "phrase",
+        "add",
+        "--persona",
+        "dafeiyu",
+        "--category",
+        "before_due",
+        "「{title}」不能新增",
+        "--json",
+    ]);
+    assert_json_err(&["phrase", "rm", "dafeiyu:before_due:1", "--json"]);
+    assert_json_err(&[
+        "phrase",
+        "edit",
+        "dafeiyu:before_due:1",
+        "漏了标题变量 {minutes}",
+        "--json",
+    ]);
+
+    // Conditional rule edit & general category add/edit/rm/reset succeed
+    let ph_edit = env.run_json_ok(&[
+        "phrase",
+        "edit",
+        "dafeiyu:before_due:1",
+        "快看「{title}」，还剩 {minutes} 分！",
+        "--json",
+    ]);
+    assert_eq!(ph_edit["is_modified"], true);
+
+    let ph_add = env.run_json_ok(&[
+        "phrase",
+        "add",
+        "--persona",
+        "dafeiyu",
+        "--category",
+        "idle_chatter",
+        "水波晃一晃，起来走两步",
+        "--json",
+    ]);
+    let added_id = ph_add["id"].as_str().unwrap();
+    let ph_rm = env.run_json_ok(&["phrase", "rm", added_id, "--json"]);
+    assert_eq!(ph_rm["deleted"], true);
+
+    let ph_reset = env.run_json_ok(&["phrase", "reset", "--persona", "dafeiyu", "--json"]);
+    assert!(ph_reset["restored"].as_u64().unwrap() >= 1);
 }

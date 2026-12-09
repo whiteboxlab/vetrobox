@@ -1,5 +1,6 @@
 import { memo, useMemo, useState } from "react";
 import {
+  ArrowLeft,
   CalendarRange,
   Check,
   ChevronLeft,
@@ -15,10 +16,9 @@ import {
   daysElapsed,
   formatDueRelative,
   formatHM,
-  getAgentStyle,
   getEventPaletteSlot,
-  isAiAgent,
 } from "../lib/agentMeta";
+import { AgentBadge } from "./AgentBadge";
 import { resolveCalendarAnchorMs, sameLocalDay } from "../lib/workbenchLogic";
 import { WD_NAMES, startOfWeekMon } from "../lib/dateUtils";
 import { DailyMatrixView } from "./DailyMatrixView";
@@ -48,6 +48,7 @@ interface PlanViewProps {
   onOpenCreateDaily: () => void;
   onOpenCreateOngoing: () => void;
   onCreateAtSlot: (startMs: number, endMs: number) => void;
+  onBack?: () => void;
 }
 
 export const PlanView = memo(function PlanView({
@@ -67,6 +68,7 @@ export const PlanView = memo(function PlanView({
   onOpenCreateDaily,
   onOpenCreateOngoing,
   onCreateAtSlot,
+  onBack,
 }: PlanViewProps) {
   const [backlogFilter, setBacklogFilter] = useState<"all" | "short" | "long" | "done">("all");
   const [draft, setDraft] = useState("");
@@ -128,6 +130,18 @@ export const PlanView = memo(function PlanView({
       {/* Unified Header with Clean 3-Subtab Switcher */}
       <div className="relative z-10 pb-3 border-b border-[var(--hairline)] flex items-center justify-between gap-3 flex-wrap shrink-0">
         <div className="flex items-center gap-3 flex-wrap">
+          {onBack && (
+            <Tooltip label="返回今天" side="bottom">
+              <button
+                type="button"
+                aria-label="返回今天"
+                onClick={onBack}
+                className="w-8 h-8 rounded-xl bg-[var(--glass-surface-soft)] border border-[var(--hairline)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] inline-flex items-center justify-center cursor-pointer transition-colors"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+            </Tooltip>
+          )}
           <h1 className="text-[18px] font-bold tracking-tight m-0 text-[var(--text-primary)]">
             计划
           </h1>
@@ -275,8 +289,6 @@ export const PlanView = memo(function PlanView({
                 const due = it.due_at ? formatDueRelative(it.due_at) : null;
                 const steps = it.playbook?.steps ?? [];
                 const doneSteps = steps.filter((s) => s.done).length;
-                const ag = getAgentStyle(it.source.agent);
-                const showAg = isAiAgent(it.source.agent);
 
                 return (
                   <div
@@ -308,14 +320,21 @@ export const PlanView = memo(function PlanView({
                       </Tooltip>
 
                       <div className="min-w-0 flex-1">
-                        <div
-                          className={`text-[13.5px] font-semibold leading-snug break-words ${
-                            isDone
-                              ? "line-through text-[var(--text-muted)]"
-                              : "text-[var(--text-primary)]"
-                          }`}
-                        >
-                          {it.title}
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span
+                            className={`text-[13.5px] font-semibold leading-snug break-words ${
+                              isDone
+                                ? "line-through text-[var(--text-muted)]"
+                                : "text-[var(--text-primary)]"
+                            }`}
+                          >
+                            {it.title}
+                          </span>
+                          {it.is_demo && (
+                            <span className="px-1.5 py-[1px] rounded-md text-[11px] font-medium bg-[var(--glass-surface-soft)] border border-[var(--hairline)] text-[var(--text-muted)] shrink-0">
+                              示例
+                            </span>
+                          )}
                         </div>
                         <div className="mt-1 flex items-center gap-2 flex-wrap text-[11.5px] text-[var(--text-muted)]">
                           {isLong && (
@@ -330,7 +349,7 @@ export const PlanView = memo(function PlanView({
                               {doneSteps}/{steps.length} 步
                             </span>
                           )}
-                          {showAg && <span className="font-mono">{ag.short}</span>}
+                          <AgentBadge agent={it.source.agent} size="xs" />
                         </div>
                       </div>
                     </div>

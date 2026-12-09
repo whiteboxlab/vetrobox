@@ -1,4 +1,5 @@
 import type { ItemStatus, Priority, TaskEffort, TimeKind } from "./types";
+import { resolveAgent } from "./agentRegistry";
 
 export interface AgentStyle {
   label: string;
@@ -22,49 +23,88 @@ const MINERAL_PALETTE: Array<{ color: string; tintDark: string; tintLight: strin
   { color: "#94A3B8", tintDark: "rgba(148, 163, 184, 0.14)", tintLight: "rgba(100, 116, 139, 0.11)" },
 ];
 
+// Canonical slug -> deterministic mineral palette slot (aligned across Analytics & Badges).
+const SLUG_PALETTE_IDX: Record<string, number> = {
+  agents: 5,
+  antigravity: 5,
+  "claude-code": 2,
+  codex: 1,
+  "grok-build": 5,
+  "gemini-cli": 3,
+  opencode: 4,
+  devin: 1,
+  "github-copilot": 0,
+  kiro: 3,
+  cline: 0,
+  "roo-code": 3,
+  openclaw: 2,
+  droid: 4,
+  amp: 2,
+  goose: 5,
+  warp: 0,
+  zed: 0,
+  augment: 3,
+  crush: 2,
+  junie: 4,
+  orca: 5,
+  "t3-code": 5,
+  trae: 1,
+  "trae-cn": 1,
+  qoder: 0,
+  "qoder-cn": 0,
+  qoderwork: 0,
+  workbuddy: 4,
+  codebuddy: 4,
+  zcode: 0,
+  "qwen-code": 3,
+  "kimi-code": 1,
+  "minimax-code": 2,
+  dsh: 0,
+  comate: 0,
+  "step-code": 3,
+  "codearts-agent": 2,
+};
+
 const AGENT_ALIASES: Record<string, { label: string; short: string; paletteIdx: number }> = {
   claude: { label: "Claude", short: "Claude", paletteIdx: 2 },
   "claude-code": { label: "Claude Code", short: "Claude", paletteIdx: 2 },
-  deepseek: { label: "DeepSeek", short: "DeepSeek", paletteIdx: 0 },
+  deepseek: { label: "DeepSeek", short: "DSH", paletteIdx: 0 },
   gemini: { label: "Gemini", short: "Gemini", paletteIdx: 3 },
   "gemini-cli": { label: "Gemini CLI", short: "Gemini", paletteIdx: 3 },
-  gpt: { label: "GPT", short: "GPT", paletteIdx: 1 },
+  gpt: { label: "GPT", short: "Codex", paletteIdx: 1 },
   codex: { label: "Codex", short: "Codex", paletteIdx: 1 },
   "openai-codex": { label: "Codex", short: "Codex", paletteIdx: 1 },
   grok: { label: "Grok", short: "Grok", paletteIdx: 5 },
-  "grok-build": { label: "Grok Build", short: "Grok Build", paletteIdx: 5 },
-  cursor: { label: "Grok Build", short: "Grok Build", paletteIdx: 5 },
+  "grok-build": { label: "Grok Build", short: "Grok", paletteIdx: 5 },
+  cursor: { label: "Grok Build", short: "Grok", paletteIdx: 5 },
   antigravity: { label: "Antigravity", short: "AGY", paletteIdx: 5 },
   agy: { label: "Antigravity", short: "AGY", paletteIdx: 5 },
-  windsurf: { label: "Windsurf", short: "Windsurf", paletteIdx: 1 },
+  windsurf: { label: "Windsurf", short: "Devin", paletteIdx: 1 },
   copilot: { label: "Copilot", short: "Copilot", paletteIdx: 0 },
-  "github-copilot": { label: "Copilot", short: "Copilot", paletteIdx: 0 },
+  "github-copilot": { label: "GitHub Copilot", short: "Copilot", paletteIdx: 0 },
   kiro: { label: "Kiro", short: "Kiro", paletteIdx: 3 },
   opencode: { label: "OpenCode", short: "OpenCode", paletteIdx: 4 },
   openclaw: { label: "OpenClaw", short: "OpenClaw", paletteIdx: 2 },
   cline: { label: "Cline", short: "Cline", paletteIdx: 0 },
   roo: { label: "Roo Code", short: "Roo", paletteIdx: 3 },
   "roo-code": { label: "Roo Code", short: "Roo", paletteIdx: 3 },
-  droid: { label: "Droid", short: "Droid", paletteIdx: 4 },
+  droid: { label: "Factory Droid", short: "Droid", paletteIdx: 4 },
   amp: { label: "Amp", short: "Amp", paletteIdx: 2 },
   goose: { label: "Goose", short: "Goose", paletteIdx: 5 },
-  trae: { label: "Trae", short: "Trae", paletteIdx: 1 },
-  "trae-cn": { label: "Trae", short: "Trae", paletteIdx: 1 },
+  trae: { label: "Trae", short: "TRAE", paletteIdx: 1 },
+  "trae-cn": { label: "TRAE CN", short: "TRAE CN", paletteIdx: 1 },
   qoder: { label: "Qoder", short: "Qoder", paletteIdx: 0 },
-  qoderwork: { label: "QoderWork", short: "Qoder", paletteIdx: 0 },
-  workbuddy: { label: "WorkBuddy", short: "WorkBuddy", paletteIdx: 4 },
-  codebuddy: { label: "CodeBuddy", short: "CodeBuddy", paletteIdx: 4 },
+  qoderwork: { label: "QoderWork", short: "QoderW", paletteIdx: 0 },
+  workbuddy: { label: "WorkBuddy", short: "WorkBud", paletteIdx: 4 },
+  codebuddy: { label: "CodeBuddy", short: "CodeBud", paletteIdx: 4 },
   zcode: { label: "ZCode", short: "ZCode", paletteIdx: 0 },
-  glm: { label: "GLM", short: "GLM", paletteIdx: 0 },
-  qwen: { label: "Qwen", short: "Qwen", paletteIdx: 3 },
-  "qwen-code": { label: "Qwen Code", short: "Qwen", paletteIdx: 3 },
-  kimi: { label: "Kimi", short: "Kimi", paletteIdx: 1 },
-  "kimi-cli": { label: "Kimi", short: "Kimi", paletteIdx: 1 },
-  doubao: { label: "豆包", short: "豆包", paletteIdx: 0 },
-  minimax: { label: "MiniMax", short: "MiniMax", paletteIdx: 2 },
+  glm: { label: "ZCode", short: "ZCode", paletteIdx: 0 },
+  qwen: { label: "Qwen Code", short: "QwenCode", paletteIdx: 3 },
+  "qwen-code": { label: "Qwen Code", short: "QwenCode", paletteIdx: 3 },
+  kimi: { label: "Kimi", short: "KimiCode", paletteIdx: 1 },
+  "kimi-cli": { label: "Kimi Code CLI", short: "KimiCode", paletteIdx: 1 },
+  minimax: { label: "MiniMax Code", short: "MiniMax", paletteIdx: 2 },
 };
-
-const MANUAL_SET = new Set(["", "manual", "human", "user", "none", "unknown", "null", "undefined"]);
 
 function hashStringIdx(s: string, mod: number): number {
   let h = 2166136261 >>> 0;
@@ -95,9 +135,8 @@ function sanitizeAgentLabel(raw: string): string {
 }
 
 export function getAgentStyle(agent?: string | null): AgentStyle {
-  const raw = (agent ?? "").trim();
-  const key = raw.toLowerCase();
-  if (MANUAL_SET.has(key)) {
+  const resolved = resolveAgent(agent);
+  if (resolved.isManual) {
     return {
       label: "手动",
       short: "手动",
@@ -107,30 +146,32 @@ export function getAgentStyle(agent?: string | null): AgentStyle {
     };
   }
 
-  // Direct alias match or versioned prefix match (e.g. "grok-4", "claude-3.7", "kimi-k2", "qwen3")
+  const raw = (agent ?? "").trim();
+  const key = raw.toLowerCase();
+
+  // Preserve exact legacy display labels where existing callers/tests expect them.
   const direct = AGENT_ALIASES[key];
   if (direct) {
     const pal = MINERAL_PALETTE[direct.paletteIdx];
     return { label: direct.label, short: direct.short, ...pal };
   }
-  const prefixKey = key.split(/[-_/@:.\s]/)[0];
-  const byPrefix = prefixKey ? AGENT_ALIASES[prefixKey] : undefined;
-  if (byPrefix) {
-    const pal = MINERAL_PALETTE[byPrefix.paletteIdx];
-    const pretty = sanitizeAgentLabel(raw);
-    const short = pretty.length <= 14 ? pretty : byPrefix.short;
-    return { label: pretty || byPrefix.label, short, ...pal };
+
+  // Unified 2026-12 registry match (covers all 38 canonical harnesses, aliases, versioned slugs & model maps).
+  if (resolved.known) {
+    const palIdx =
+      SLUG_PALETTE_IDX[resolved.slug] ?? hashStringIdx(resolved.slug, MINERAL_PALETTE.length);
+    const pal = MINERAL_PALETTE[palIdx];
+    return { label: resolved.label, short: resolved.short, ...pal };
   }
 
-  const pretty = sanitizeAgentLabel(raw) || "AI";
+  const pretty = sanitizeAgentLabel(raw) || resolved.label || "AI";
   const pal = MINERAL_PALETTE[hashStringIdx(key, MINERAL_PALETTE.length)];
   const short = pretty.length <= 14 ? pretty : `${pretty.slice(0, 13)}…`;
   return { label: pretty, short, ...pal };
 }
 
 export function isAiAgent(agent?: string | null): boolean {
-  const key = (agent ?? "").trim().toLowerCase();
-  return !MANUAL_SET.has(key);
+  return !resolveAgent(agent).isManual;
 }
 
 /**

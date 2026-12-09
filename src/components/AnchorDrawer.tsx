@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import {
   Check,
-  Copy,
   ExternalLink,
   FastForward,
   FolderOpen,
@@ -11,27 +10,34 @@ import {
   Plus,
   RotateCcw,
   Sparkles,
+  Square,
   Terminal,
   Trash2,
   Wallet,
   X,
 } from "lucide-react";
-import type { ActionPlaybook, Item } from "../lib/types";
+import type { ActionPlaybook, FocusSession, Item } from "../lib/types";
 import {
   formatDateShort,
-  getAgentStyle,
   isAiAgent,
   kindLabel,
   priorityLabel,
   statusLabel,
 } from "../lib/agentMeta";
+import { AgentBadge } from "./AgentBadge";
+import { COPY_BUTTON_META, buildTaskHandoffPrompt } from "../lib/aiPrompts";
+import {
+  computeSessionElapsedSec,
+  formatStopwatch,
+  isSessionPaused,
+} from "../lib/timerLogic";
 import { api } from "../lib/api";
 import { Tooltip } from "./Tooltip";
+import { CopyPromptButton } from "./CopyPromptButton";
 
 interface AnchorDrawerProps {
   item: Item | null;
-  activeFocusItemId?: string | null;
-  focusPaused?: boolean;
+  activeFocusSession?: FocusSession | null;
   onClose: () => void;
   onUpdatePlaybook: (id: string, playbook: ActionPlaybook) => void;
   onComplete: (id: string, note?: string) => void;
@@ -40,9 +46,12 @@ interface AnchorDrawerProps {
   onDelete: (id: string) => void;
   onSaveNote: (id: string, note: string) => void;
   onStartFocus: (id: string) => void;
-  onToggleFocusPause?: () => void;
+  onPauseFocus?: (sessionId: string) => void;
+  onResumeFocus?: (sessionId: string) => void;
+  onStopFocus?: (sessionId: string, completed: boolean) => void;
   onToggleEffort?: (id: string, nextEffort: "short" | "long") => void;
   onCopySuccess: (msg: string) => void;
+  onCopyError?: (msg: string) => void;
 }
 
 function emptyPlaybook(): ActionPlaybook {
@@ -59,8 +68,7 @@ function emptyPlaybook(): ActionPlaybook {
 
 export function AnchorDrawer({
   item,
-  activeFocusItemId,
-  focusPaused,
+  activeFocusSession = null,
   onClose,
   onUpdatePlaybook,
   onComplete,
@@ -69,15 +77,18 @@ export function AnchorDrawer({
   onDelete,
   onSaveNote,
   onStartFocus,
-  onToggleFocusPause,
+  onPauseFocus,
+  onResumeFocus,
+  onStopFocus,
   onToggleEffort,
   onCopySuccess,
+  onCopyError,
 }: AnchorDrawerProps) {
   const [note, setNote] = useState("");
   const [newStep, setNewStep] = useState("");
   const [editingSummary, setEditingSummary] = useState(false);
   const [summaryDraft, setSummaryDraft] = useState("");
-  const [copiedIdx, setCopiedIdx] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
     setNote(item?.completion_note ?? "");
@@ -86,12 +97,21 @@ export function AnchorDrawer({
     setNewStep("");
   }, [item?.id, item?.completion_note, item?.playbook?.summary_md]);
 
+  const isTimingRunning = Boolean(activeFocusSession && !isSessionPaused(activeFocusSession));
+  useEffect(() => {
+    setNowMs(Date.now());
+    if (!isTimingRunning) return;
+    const t = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, [isTimingRunning, activeFocusSession?.id]);
+
   if (!item) return null;
 
-  const ag = getAgentStyle(item.source.agent);
   const pb = item.playbook ?? emptyPlaybook();
   const isDone = item.status === "completed";
-  const isTimingThis = activeFocusItemId === item.id;
+  const isTimingThis = Boolean(activeFocusSession && activeFocusSession.item_id === item.id);
+  const focusPaused = activeFocusSession ? isSessionPaused(activeFocusSession) : false;
+  const elapsedSec = activeFocusSession ? computeSessionElapsedSec(activeFocusSession, nowMs) : 0;
   const doneSteps = pb.steps.filter((s) => s.done).length;
   const pct = pb.steps.length > 0 ? Math.round((doneSteps / pb.steps.length) * 100) : 0;
 
@@ -119,24 +139,7 @@ export function AnchorDrawer({
     setEditingSummary(false);
   };
 
-  const copyText = async (key: string, text: string, label: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedIdx(key);
-      onCopySuccess(`已复制「${label}」`);
-      window.setTimeout(() => setCopiedIdx(null), 1500);
-    } catch {
-      onCopySuccess("复制失败，请手动选中");
-    }
-  };
-
-  const handoffPrompt = [
-    `请结合我在 VetroBox 里的这条任务继续跟进：`,
-    `任务 #${item.id.slice(0, 8)}「${item.title}」`,
-    note.trim() ? `我的最新备注：${note.trim()}` : null,
-  ]
-    .filter(Boolean)
-    .join("\n");
+  const handoffPrompt = buildTaskHandoffPrompt(item, note);
   const hasTimeOrCost = Boolean(
     item.start_at || item.due_at || item.planned_min || pb.cost_note || pb.materials.length > 0,
   );
@@ -152,15 +155,7 @@ export function AnchorDrawer({
           <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] mb-1.5 flex-wrap">
             {isAiAgent(item.source.agent) && (
               <>
-                <Tooltip label={`来源：${ag.label}`} side="top">
-                  <span className="inline-flex items-center gap-1.5 text-[var(--text-secondary)] font-medium max-w-[140px]">
-                    <span
-                      className="w-1.5 h-1.5 rounded-full shrink-0"
-                      style={{ background: ag.color }}
-                    />
-                    <span className="truncate">{ag.short}</span>
-                  </span>
-                </Tooltip>
+                <AgentBadge agent={item.source.agent} size="sm" tooltipSide="bottom" />
                 <span className="opacity-40">/</span>
               </>
             )}
@@ -184,6 +179,14 @@ export function AnchorDrawer({
               <>
                 <span className="opacity-40">/</span>
                 <span>{priorityLabel(item.priority)}</span>
+              </>
+            )}
+            {item.is_demo && (
+              <>
+                <span className="opacity-40">/</span>
+                <span className="px-1.5 py-[1px] rounded-md text-[11px] font-medium bg-[var(--glass-surface-soft)] border border-[var(--hairline)] text-[var(--text-muted)]">
+                  示例
+                </span>
               </>
             )}
           </div>
@@ -233,35 +236,59 @@ export function AnchorDrawer({
             <Check className="w-3.5 h-3.5 stroke-[2.5]" /> 标记完成
           </button>
         )}
-        {!isDone && (
-          <button
-            type="button"
-            onClick={() =>
-              isTimingThis && onToggleFocusPause ? onToggleFocusPause() : onStartFocus(item.id)
-            }
-            className={`h-8 px-3 rounded-xl text-[12px] font-medium inline-flex items-center gap-1.5 border cursor-pointer whitespace-nowrap transition-colors ${
-              isTimingThis
-                ? "bg-[var(--glass-active-pill)] border-[var(--rim-bright)] text-[var(--text-primary)]"
-                : "bg-[var(--glass-surface-soft)] border-[var(--hairline)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)]"
-            }`}
-          >
-            {isTimingThis ? (
-              focusPaused ? (
-                <>
-                  <Play className="w-3 h-3" /> 继续计时
-                </>
-              ) : (
-                <>
-                  <Pause className="w-3 h-3" /> 暂停计时
-                </>
-              )
-            ) : (
-              <>
-                <Play className="w-3 h-3" /> 开始计时
-              </>
-            )}
-          </button>
-        )}
+        {!isDone &&
+          (isTimingThis && activeFocusSession ? (
+            <div className="inline-flex items-center gap-1 h-8 pl-2.5 pr-1 rounded-xl bg-[var(--ok-soft)] border border-[var(--ok)]/40 text-[var(--text-primary)]">
+              <span
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                  focusPaused ? "bg-[var(--warn)]" : "bg-[var(--ok)] open-pulse"
+                }`}
+              />
+              <span className="font-mono tabular text-[12px] font-semibold pr-1">
+                {formatStopwatch(elapsedSec)}
+              </span>
+              <Tooltip label={focusPaused ? "继续计时" : "暂停计时"} side="top">
+                <button
+                  type="button"
+                  aria-label={focusPaused ? "继续计时" : "暂停计时"}
+                  onClick={() =>
+                    focusPaused
+                      ? onResumeFocus?.(activeFocusSession.id)
+                      : onPauseFocus?.(activeFocusSession.id)
+                  }
+                  className="h-6 px-2 rounded-lg text-[11px] font-medium inline-flex items-center gap-1 bg-[var(--glass-surface-soft)] hover:bg-[var(--glass-surface-hover)] text-[var(--text-primary)] cursor-pointer whitespace-nowrap"
+                >
+                  {focusPaused ? (
+                    <>
+                      <Play className="w-3 h-3" /> 继续
+                    </>
+                  ) : (
+                    <>
+                      <Pause className="w-3 h-3" /> 暂停
+                    </>
+                  )}
+                </button>
+              </Tooltip>
+              <Tooltip label="结束并保存计时" side="top">
+                <button
+                  type="button"
+                  aria-label="结束计时"
+                  onClick={() => onStopFocus?.(activeFocusSession.id, true)}
+                  className="h-6 px-2 rounded-lg text-[11px] font-medium inline-flex items-center gap-1 bg-[var(--glass-surface-soft)] hover:bg-[var(--glass-surface-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer whitespace-nowrap"
+                >
+                  <Square className="w-2.5 h-2.5 fill-current" /> 结束
+                </button>
+              </Tooltip>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onStartFocus(item.id)}
+              className="h-8 px-3 rounded-xl text-[12px] font-medium inline-flex items-center gap-1.5 border bg-[var(--glass-surface-soft)] border-[var(--hairline-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer whitespace-nowrap transition-colors"
+            >
+              <Play className="w-3 h-3" /> 开始计时
+            </button>
+          ))}
         {!isDone && (
           <button
             type="button"
@@ -507,21 +534,15 @@ export function AnchorDrawer({
                   <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--text-muted)]">
                     <Terminal className="w-3 h-3" /> {sn.label}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => copyText(`sn-${i}`, sn.content, sn.label)}
-                    className="inline-flex items-center gap-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-                  >
-                    {copiedIdx === `sn-${i}` ? (
-                      <>
-                        <Check className="w-3 h-3" /> 已复制
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3 h-3" /> 复制
-                      </>
-                    )}
-                  </button>
+                  <CopyPromptButton
+                    text={sn.content}
+                    label={COPY_BUTTON_META.taskSnippet.label}
+                    summary={`${sn.label}（${COPY_BUTTON_META.taskSnippet.description}）`}
+                    variant="ghost"
+                    className="!h-6 !px-2 !text-[11px]"
+                    onCopied={() => onCopySuccess(`已复制「${sn.label}」`)}
+                    onError={onCopyError ?? onCopySuccess}
+                  />
                 </div>
                 <code className="block text-[11px] font-mono text-[var(--text-primary)] break-all">
                   {sn.content}
@@ -550,21 +571,18 @@ export function AnchorDrawer({
             placeholder="记录完成结果、单号或后续说明…"
             className="w-full rounded-xl p-2.5 text-[12px] bg-[var(--glass-surface-soft)] border border-[var(--hairline)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--rim-bright)] transition-colors"
           />
-          <button
-            type="button"
-            onClick={() => copyText("handoff", handoffPrompt, "AI 跟进上下文")}
-            className="mt-2 w-full h-8 flex items-center justify-center gap-1.5 px-3 rounded-xl bg-[var(--glass-surface-soft)] border border-[var(--hairline)] text-[12px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer transition-colors"
-          >
-            {copiedIdx === "handoff" ? (
-              <>
-                <Check className="w-3.5 h-3.5 text-[var(--ok)]" /> 已复制，直接粘贴给 AI 即可
-              </>
-            ) : (
-              <>
-                <Sparkles className="w-3.5 h-3.5" /> 复制给 AI 继续跟进
-              </>
-            )}
-          </button>
+          <div className="mt-2">
+            <CopyPromptButton
+              text={handoffPrompt}
+              label={COPY_BUTTON_META.taskHandoff.label}
+              summary={COPY_BUTTON_META.taskHandoff.description}
+              variant="subtle"
+              icon={<Sparkles className="w-3.5 h-3.5 shrink-0" />}
+              className="w-full"
+              onCopied={() => onCopySuccess(COPY_BUTTON_META.taskHandoff.toast)}
+              onError={onCopyError ?? onCopySuccess}
+            />
+          </div>
         </div>
       </div>
     </aside>

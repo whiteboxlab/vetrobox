@@ -41,17 +41,18 @@ VetroBox gathers all of them into one local desktop schedule and task workbench 
 ### Option 1: Windows Installer (Recommended)
 
 1. Download `VetroBox_*_x64-setup.exe` from [Releases](https://github.com/whiteboxlab/vetrobox/releases) and install it.
-2. Open **Studio & Settings** in the left dock and click **One-Click Auto Setup** under **AI Assistant Integration**.
-3. VetroBox detects installed clients (**Antigravity, Claude Code, Codex, Cursor**), writes `SKILL.md` for each client, and installs the bundled `vetrobox` binary (with short alias `vb`) into your User `PATH`.
+2. Open **Settings → AI Assistants** in the left dock and click **One-Click Auto Setup**.
+3. VetroBox scans 30+ mainstream AI coding tools on your machine (**Antigravity, Claude Code, Codex, Grok Build, Devin Desktop, OpenCode, TRAE, Qoder, WorkBuddy, CodeBuddy, ZCode, Kimi Code, MiniMax Code, DeepSeek Harness**, plus the universal `~/.agents/skills/` standard), writes `SKILL.md`, and installs the bundled `vetrobox` CLI (short alias `vb`) into your User `PATH`.
+4. **Strongly recommended**: On the same page, click **Copy prompt to add rules to AGENTS.md** and send it to your agent so it merges the collaboration rules cleanly into your global `AGENTS.md` / `CLAUDE.md` / `GEMINI.md` without overwriting existing content. For tools without Skill support, use **Copy guide for other AI** instead.
 
 After setup, you never need to memorize CLI flags. Just tell your agent to add an item to VetroBox or check what is left for today.
 
 ### Option 2: Ask Your AI Agent to Install & Configure Everything
 
-Paste this directly into Claude Code, Codex, Antigravity, Grok Build, or Trae (see [docs/ai-install.md](docs/ai-install.md)):
+Paste this directly into Claude Code, Codex, Antigravity, Grok Build, TRAE, WorkBuddy, or ZCode (see [docs/ai-install.md](docs/ai-install.md)):
 
 ```text
-Read docs/ai-install.md in GitHub repo whiteboxlab/vetrobox and install VetroBox, the `vb` CLI, and SKILL.md for me. After setup, ask whether I want to append the recommended VetroBox reminder rules to global AGENTS.md (strongly recommended) and whether to download the personal non-commercial community pet & wallpaper packs.
+Read docs/ai-install.md in GitHub repo whiteboxlab/vetrobox and install VetroBox, the `vb` CLI, and SKILL.md for my current AI tool. After setup, explicitly ask me two things: 1) whether to merge the VetroBox collaboration rules into my global AGENTS.md / CLAUDE.md / GEMINI.md without overwriting existing rules (strongly recommended); 2) whether to download the community pet & 2K wallpaper packs (CC BY-NC-SA 4.0, strictly personal non-commercial use).
 ```
 
 ---
@@ -113,7 +114,7 @@ Collapse the workbench into a click-through transparent desktop companion (remem
   <img src="https://raw.githubusercontent.com/whiteboxlab/vetrobox-packs/main/showcases/06-pet-bubbles.jpg" alt="4-character transparent desktop pets with Obsidian and Daylight interactive glass bubbles" width="100%" />
 </p>
 
-Manage character packs, live/static wallpapers, continuous blur & translucency sliders, live 5-state pet previews, one-click AI client integration, and `.ics` export from **Studio & Settings**:
+Manage character packs, live/static wallpapers, continuous blur & translucency sliders, pet previews, the Reminder Center & phrase studio, one-click AI assistant integration (30+ clients + `AGENTS.md` prompt helpers), and `.ics` export from **Settings**:
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/whiteboxlab/vetrobox-packs/main/showcases/05-studio-packs.jpg" alt="Studio & Settings with 4 character packs, 5-state preview, and AI one-click setup" width="100%" />

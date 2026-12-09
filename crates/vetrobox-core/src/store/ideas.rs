@@ -1,4 +1,5 @@
 use super::{new_id, ActorContext, Store};
+use crate::agent_registry::resolve_agent;
 use crate::models::*;
 use crate::time_util::*;
 use rusqlite::{params, Connection, OptionalExtension, Row};
@@ -14,6 +15,7 @@ impl Store {
             tags: serde_json::from_str(&tags_s).unwrap_or_default(),
             source_agent: row.get("source_agent")?,
             pinned: pinned_i != 0,
+            is_demo: row.get::<_, i64>("is_demo").unwrap_or(0) != 0,
             created_at: row.get("created_at")?,
             updated_at: row.get("updated_at")?,
             deleted_at: row.get("deleted_at")?,
@@ -23,13 +25,14 @@ impl Store {
     pub(super) fn upsert_idea_row(tx: &Connection, idea: &Idea) -> Result<()> {
         let tags_json = serde_json::to_string(&idea.tags)?;
         tx.execute(
-            "INSERT INTO ideas(id, content, tags_json, source_agent, pinned, created_at, updated_at, deleted_at)
-             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            "INSERT INTO ideas(id, content, tags_json, source_agent, pinned, is_demo, created_at, updated_at, deleted_at)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT(id) DO UPDATE SET
                 content = excluded.content,
                 tags_json = excluded.tags_json,
                 source_agent = excluded.source_agent,
                 pinned = excluded.pinned,
+                is_demo = excluded.is_demo,
                 updated_at = excluded.updated_at,
                 deleted_at = excluded.deleted_at",
             params![
@@ -38,6 +41,7 @@ impl Store {
                 tags_json,
                 idea.source_agent,
                 if idea.pinned { 1i64 } else { 0i64 },
+                if idea.is_demo { 1i64 } else { 0i64 },
                 idea.created_at,
                 idea.updated_at,
                 idea.deleted_at,
@@ -124,15 +128,18 @@ impl Store {
             .map(|t| t.trim().trim_start_matches('#').to_string())
             .filter(|t| !t.is_empty())
             .collect();
+        let raw_agent = input
+            .source_agent
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| actor.actor.clone());
+        let canonical_agent = resolve_agent(&raw_agent).slug;
         let idea = Idea {
             id: new_id(),
             content,
             tags,
-            source_agent: input
-                .source_agent
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| actor.actor.clone()),
+            source_agent: canonical_agent,
             pinned: input.pinned.unwrap_or(false),
+            is_demo: false,
             created_at: now,
             updated_at: now,
             deleted_at: None,
@@ -273,7 +280,7 @@ impl Store {
     ) -> Result<Item> {
         let idea = self.get_idea(id_or_prefix)?;
         let title: String = idea.content.chars().take(220).collect();
-        let created = self.create_item(
+        let mut created = self.create_item(
             CreateItemInput {
                 title,
                 time_kind: Some(target_kind),
@@ -295,6 +302,13 @@ impl Store {
             },
             actor,
         )?;
+        if idea.is_demo {
+            created.is_demo = true;
+            self.conn.execute(
+                "UPDATE items SET is_demo = 1 WHERE id = ?1",
+                params![created.id],
+            )?;
+        }
         let _ = self.delete_idea(&idea.id, actor)?;
         Ok(created)
     }

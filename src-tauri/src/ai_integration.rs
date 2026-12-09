@@ -5,16 +5,25 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use vetrobox_core::agent_registry::resolve_agent_skill_path;
 use vetrobox_core::models::ModuleRecord;
 use vetrobox_core::skill_sync::{
-    atomic_write_file, find_client_spec, is_skill_up_to_date, render_skill_md,
-    resolve_custom_skill_file, user_home_dir, CLIENT_SPECS,
+    atomic_write_file, find_skill_agent, is_skill_up_to_date, render_skill_md,
+    resolve_custom_skill_file, skill_capable_agents, user_home_dir,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AiClientStatus {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub short_label: String,
+    #[serde(default)]
+    pub icon_key: String,
+    #[serde(default)]
+    pub vendor: String,
+    #[serde(default)]
+    pub rules_path: Option<String>,
     #[serde(default)]
     pub category: String,
     #[serde(default)]
@@ -200,21 +209,35 @@ pub fn inspect_status_with_custom_in(
     let cli_in_path = is_dir_in_user_path(&bin_dir);
     let cli_source_available = find_bundled_cli_exe().is_some();
 
-    let mut clients = Vec::with_capacity(CLIENT_SPECS.len() + custom_dirs.len());
-    for spec in CLIENT_SPECS {
-        let (detected, skill_path) = if let Some(h) = home {
+    let skill_specs: Vec<_> = skill_capable_agents().collect();
+    let mut clients = Vec::with_capacity(skill_specs.len() + custom_dirs.len());
+    for spec in skill_specs {
+        let Some(primary_rel) = spec.skill_rel else {
+            continue;
+        };
+        let (detected, skill_path, rules_path) = if let Some(h) = home {
             let det = spec.probe_dirs.iter().any(|rel| h.join(rel).exists());
-            (det, h.join(spec.skill_rel))
+            let sp = resolve_agent_skill_path(spec, h).unwrap_or_else(|| h.join(primary_rel));
+            let rp = spec.rules_rel.map(|r| h.join(r).display().to_string());
+            (det, sp, rp)
         } else {
-            (false, PathBuf::from(spec.skill_rel))
+            (
+                false,
+                PathBuf::from(primary_rel),
+                spec.rules_rel.map(str::to_string),
+            )
         };
         let (installed, up_to_date) = match std::fs::read_to_string(&skill_path) {
             Ok(existing) => (true, is_skill_up_to_date(&existing, modules)),
             Err(_) => (false, false),
         };
         clients.push(AiClientStatus {
-            id: spec.id.to_string(),
+            id: spec.slug.to_string(),
             name: spec.name.to_string(),
+            short_label: spec.short_label.to_string(),
+            icon_key: spec.icon_key.to_string(),
+            vendor: spec.vendor.to_string(),
+            rules_path,
             category: spec.category.to_string(),
             custom: false,
             detected,
@@ -240,6 +263,10 @@ pub fn inspect_status_with_custom_in(
         clients.push(AiClientStatus {
             id: format!("custom:{raw_dir}"),
             name: format!("自定义 · {folder_label}"),
+            short_label: folder_label.chars().take(8).collect(),
+            icon_key: String::new(),
+            vendor: "Custom".to_string(),
+            rules_path: None,
             category: "custom".to_string(),
             custom: true,
             detected: true,
@@ -321,13 +348,12 @@ pub fn install_integration_with_custom_in(
     }
 
     let effective_ids: Vec<String> = if targets.is_empty() {
-        let detected: Vec<String> = CLIENT_SPECS
-            .iter()
+        let detected: Vec<String> = skill_capable_agents()
             .filter(|s| s.probe_dirs.iter().any(|p| home_dir.join(p).exists()))
-            .map(|s| s.id.to_string())
+            .map(|s| s.slug.to_string())
             .collect();
         if detected.is_empty() {
-            vec!["antigravity".to_string()]
+            vec!["agents".to_string()]
         } else {
             detected
         }
@@ -346,15 +372,17 @@ pub fn install_integration_with_custom_in(
             installed_clients.push(id.clone());
             continue;
         }
-        let Some(spec) = find_client_spec(id) else {
+        let Some(spec) = find_skill_agent(id) else {
             return Err(format!("不支持的 AI 客户端目标：{id}"));
         };
-        let dst = home_dir.join(spec.skill_rel);
+        let Some(dst) = resolve_agent_skill_path(spec, home_dir) else {
+            return Err(format!("{} 不支持全局 SKILL.md 目录", spec.name));
+        };
         let existing = std::fs::read_to_string(&dst).ok();
         let (rendered, _) = render_skill_md(existing.as_deref(), modules);
         atomic_write_file(&dst, &rendered)
             .map_err(|e| format!("写入 {} 技能失败：{e}", spec.name))?;
-        installed_clients.push(spec.id.to_string());
+        installed_clients.push(spec.slug.to_string());
     }
 
     let status = inspect_status_with_custom_in(Some(home_dir), data_dir, modules, custom_dirs);
@@ -400,10 +428,11 @@ pub fn uninstall_client_skill_with_custom_in(
     let dst = if let Some(raw_custom) = target_id.strip_prefix("custom:") {
         resolve_custom_skill_file(raw_custom)?
     } else {
-        let Some(spec) = find_client_spec(target_id) else {
+        let Some(spec) = find_skill_agent(target_id) else {
             return Err(format!("未知的 AI 客户端目标：{target_id}"));
         };
-        home_dir.join(spec.skill_rel)
+        resolve_agent_skill_path(spec, home_dir)
+            .ok_or_else(|| format!("{} 不支持全局 SKILL.md 目录", spec.name))?
     };
     if dst.exists() {
         std::fs::remove_file(&dst).map_err(|e| e.to_string())?;
@@ -442,18 +471,21 @@ mod tests {
         std::fs::create_dir_all(&data).unwrap();
 
         let st0 = inspect_status_in(Some(&home), &data, &[]);
-        assert!(st0.clients.iter().find(|c| c.id == "claude").unwrap().detected);
-        assert!(!st0.clients.iter().find(|c| c.id == "claude").unwrap().installed);
+        assert!(st0.clients.iter().find(|c| c.id == "claude-code").unwrap().detected);
+        assert!(!st0.clients.iter().find(|c| c.id == "claude-code").unwrap().installed);
+        // Orchestrators without independent global SKILL.md dirs are excluded from installer list
+        assert!(st0.clients.iter().all(|c| c.id != "orca" && c.id != "t3-code"));
 
         let res = install_integration_in(Some(&home), &data, &[], false, &[]).unwrap();
-        assert_eq!(res.installed_clients, vec!["claude".to_string()]);
-        let cl = res.status.clients.iter().find(|c| c.id == "claude").unwrap();
+        assert_eq!(res.installed_clients, vec!["claude-code".to_string()]);
+        let cl = res.status.clients.iter().find(|c| c.id == "claude-code").unwrap();
         assert!(cl.installed && cl.up_to_date);
 
         assert!(install_integration_in(Some(&home), &data, &["../evil".into()], false, &[]).is_err());
 
+        // Legacy alias "claude" resolves cleanly on uninstall too
         let st2 = uninstall_client_skill_in(Some(&home), &data, "claude", &[]).unwrap();
-        assert!(!st2.clients.iter().find(|c| c.id == "claude").unwrap().installed);
+        assert!(!st2.clients.iter().find(|c| c.id == "claude-code").unwrap().installed);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -468,6 +500,8 @@ mod tests {
         std::fs::create_dir_all(home.join(".trae")).unwrap();
         std::fs::create_dir_all(home.join(".workbuddy")).unwrap();
         std::fs::create_dir_all(home.join(".openclaw")).unwrap();
+        std::fs::create_dir_all(home.join(".lingma")).unwrap();
+        std::fs::create_dir_all(home.join(".dsh")).unwrap();
         std::fs::create_dir_all(&data).unwrap();
 
         let custom_s = custom_dir.display().to_string();
@@ -477,12 +511,14 @@ mod tests {
             &[],
             std::slice::from_ref(&custom_s),
         );
-        assert!(st0.clients.len() >= 22);
-        // Grok Build detected via .grok AND accepts legacy "cursor" alias
+        assert!(st0.clients.len() >= 36);
+        // Grok Build detected via .grok AND accepts legacy "cursor" alias; Qoder CN detects .lingma
         assert!(st0.clients.iter().find(|c| c.id == "grok-build").unwrap().detected);
         assert!(st0.clients.iter().find(|c| c.id == "trae").unwrap().detected);
         assert!(st0.clients.iter().find(|c| c.id == "workbuddy").unwrap().detected);
         assert!(st0.clients.iter().find(|c| c.id == "openclaw").unwrap().detected);
+        assert!(st0.clients.iter().find(|c| c.id == "qoder-cn").unwrap().detected);
+        assert!(st0.clients.iter().find(|c| c.id == "dsh").unwrap().detected);
 
         let res = install_integration_with_custom_in(
             Some(&home),
@@ -490,6 +526,8 @@ mod tests {
             &[
                 "cursor".to_string(), // legacy alias -> grok-build
                 "trae".to_string(),
+                "lingma".to_string(), // legacy alias -> qoder-cn (falls back to .lingma when .qoder-cn absent)
+                "dsh".to_string(),
                 format!("custom:{custom_s}"),
             ],
             false,
@@ -499,8 +537,16 @@ mod tests {
         .unwrap();
         assert!(res.installed_clients.contains(&"grok-build".to_string()));
         assert!(res.installed_clients.contains(&"trae".to_string()));
-        assert!(home.join(".cursor/skills/vetrobox/SKILL.md").is_file());
+        assert!(res.installed_clients.contains(&"qoder-cn".to_string()));
+        assert!(res.installed_clients.contains(&"dsh".to_string()));
+        assert!(home.join(".grok/skills/vetrobox/SKILL.md").is_file());
         assert!(home.join(".trae/skills/vetrobox/SKILL.md").is_file());
+        assert!(home.join(".lingma/skills/vetrobox/SKILL.md").is_file());
+        let dsh_md = std::fs::read_to_string(home.join(".dsh/skills/vetrobox/SKILL.md")).unwrap();
+        assert!(
+            dsh_md.lines().any(|l| l.starts_with("description: \"") && l.ends_with('"')),
+            "DSH SKILL.md frontmatter description must be double-quoted for YAML safety"
+        );
         assert!(custom_dir.join("vetrobox/SKILL.md").is_file());
 
         // Path traversal & relative paths strictly blocked on custom skill dir

@@ -1,13 +1,22 @@
+pub mod agent_registry;
 pub mod ics;
 pub mod ipc;
 pub mod models;
+pub mod phrases;
+pub mod reminder;
 pub mod schema;
 pub mod skill_sync;
 pub mod store;
 pub mod time_util;
 
+pub use agent_registry::*;
 pub use models::*;
-pub use store::{default_data_dir, new_id, ActorContext, Store};
+pub use phrases::*;
+pub use reminder::*;
+pub use store::{default_data_dir, merge_intervals_ms, new_id, union_duration_ms, ActorContext, Store};
+
+#[cfg(test)]
+mod tests_v22;
 
 #[cfg(test)]
 mod adversarial_tests {
@@ -701,7 +710,7 @@ mod adversarial_tests {
         let mods = s.list_modules(true).unwrap();
 
         let report = skill_sync::sync_all_installed_clients(&mods, Some(&tmp));
-        assert_eq!(report.synced_clients, vec!["claude".to_string()]);
+        assert_eq!(report.synced_clients, vec!["claude-code".to_string()]);
         assert!(report.skipped_clients.contains(&"grok-build".to_string()));
         assert!(
             !tmp.join(".cursor").join("skills").join("vetrobox").join("SKILL.md").exists(),
@@ -1432,7 +1441,7 @@ mod adversarial_tests {
         std::fs::create_dir_all(tmp.join(".codex")).unwrap();
         let report = skill_sync::sync_all_installed_clients(&[], Some(&tmp));
         assert!(report.synced_clients.is_empty());
-        assert_eq!(report.skipped_clients.len(), skill_sync::CLIENT_SPECS.len());
+        assert_eq!(report.skipped_clients.len(), skill_sync::skill_capable_agents().count());
         assert!(!tmp.join(".agents").join("skills").exists());
         let _ = std::fs::remove_dir_all(&tmp);
     }

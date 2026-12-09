@@ -300,6 +300,8 @@ pub struct Item {
     pub source: SourceAnchor,
     pub has_detail: bool,
     pub playbook: Option<ActionPlaybook>,
+    #[serde(default)]
+    pub is_demo: bool,
     pub version: i64,
     pub device_id: String,
     pub created_at: i64,
@@ -342,9 +344,24 @@ pub struct FocusSession {
     pub target_min: Option<i64>,
     pub started_at: i64,
     pub ended_at: Option<i64>,
+    #[serde(default)]
+    pub paused_at: Option<i64>,
+    #[serde(default)]
+    pub paused_total_ms: i64,
     pub elapsed_sec: i64,
     pub completed: bool,
     pub note: Option<String>,
+}
+
+impl FocusSession {
+    /// Authoritative active elapsed milliseconds at `at_ms`.
+    pub fn active_elapsed_ms(&self, at_ms: i64) -> i64 {
+        if self.ended_at.is_some() {
+            return (self.elapsed_sec.max(0)).saturating_mul(1000);
+        }
+        let eff_end = self.paused_at.unwrap_or(at_ms);
+        (eff_end - self.started_at - self.paused_total_ms).max(0)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -512,6 +529,8 @@ pub struct AnalyticsReport {
     pub ongoing_items: i64,
     pub daily_completion_rate: f64,
     pub total_focus_min: i64,
+    #[serde(default)]
+    pub today_focus_min: i64,
     pub avg_planned_min: f64,
     pub avg_actual_min: f64,
     /// Positive means finished after deadline; negative means finished early.
@@ -531,6 +550,27 @@ pub struct DemoSeedResult {
     pub occurrences_created: usize,
     pub focus_sessions_created: usize,
     pub cleared_previous: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DemoPreview {
+    pub demo_items: usize,
+    pub demo_dailies: usize,
+    pub demo_ideas: usize,
+    pub demo_focus_sessions: usize,
+    pub real_items: usize,
+    pub real_ideas: usize,
+    pub sample_demo_titles: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DemoClearResult {
+    pub removed_items: usize,
+    pub removed_dailies: usize,
+    pub removed_ideas: usize,
+    pub removed_focus_sessions: usize,
+    pub preserved_real_items: usize,
+    pub preserved_real_ideas: usize,
 }
 
 /// Ultra-compact summary line for LLM CLI queries (`--compact`) to minimize context token burn.
@@ -581,6 +621,8 @@ pub struct Idea {
     pub source_agent: String,
     #[serde(default)]
     pub pinned: bool,
+    #[serde(default)]
+    pub is_demo: bool,
     pub created_at: i64,
     pub updated_at: i64,
     pub deleted_at: Option<i64>,
@@ -614,6 +656,10 @@ pub struct TransientNotice {
     pub message: String,
     #[serde(default = "default_notice_level")]
     pub level: String, // "info" | "warn" | "critical"
+    #[serde(default)]
+    pub mood: Option<String>, // optional override: "idle" | "focus" | "remind" | "pout" | "sleep"
+    #[serde(default)]
+    pub raw_agent: Option<String>,
     pub created_at: i64,
 }
 

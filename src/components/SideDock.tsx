@@ -12,7 +12,6 @@ import {
   Globe,
   Layers,
   LayoutGrid,
-  ListChecks,
   Moon,
   Plus,
   Radio,
@@ -46,7 +45,8 @@ interface SideDockProps {
   packs: PetPack[];
   activePack: PetPack;
   onOpenCreate: () => void;
-  unsettledBadge: number;
+  onOpenAppearance?: () => void;
+  unsettledBadge?: number;
 }
 
 const CORE_TABS: Array<{
@@ -56,8 +56,7 @@ const CORE_TABS: Array<{
   icon: typeof CalendarDays;
 }> = [
   { id: "timetable", label: "今天", shortcut: "Ctrl+1", icon: CalendarDays },
-  { id: "plan", label: "计划", shortcut: "Ctrl+2", icon: ListChecks },
-  { id: "analytics", label: "统计", shortcut: "Ctrl+3", icon: BarChart3 },
+  { id: "analytics", label: "统计", shortcut: "Ctrl+2", icon: BarChart3 },
 ];
 
 function renderModuleIcon(icon?: string | null, shortLabel?: string | null) {
@@ -104,7 +103,7 @@ export function SideDock({
   packs,
   activePack,
   onOpenCreate,
-  unsettledBadge,
+  onOpenAppearance,
 }: SideDockProps) {
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [allModulesOpen, setAllModulesOpen] = useState(false);
@@ -206,16 +205,15 @@ export function SideDock({
       data-glass-region="dock"
       className="lg-panel lg-sheen w-[56px] shrink-0 rounded-[20px] py-2.5 flex flex-col items-center justify-between gap-2 select-none z-20"
     >
-      {/* ZONE 1: Host Core (locked at 3 items) + Fixed Create Action */}
+      {/* ZONE 1: Host Core (精简：今天 + 统计) + Fixed Create Action */}
       <div className="relative z-10 flex flex-col items-center gap-1.5 shrink-0">
         {CORE_TABS.map(({ id, label, shortcut, icon: Icon }) => {
-          const active = !activeModuleId && activeTab === id;
-          const tipLabel =
-            id === "plan" && unsettledBadge > 0
-              ? `${label}（昨晚 ${unsettledBadge} 项未打卡）`
-              : label;
+          const active =
+            !activeModuleId &&
+            (activeTab === id ||
+              (id === "timetable" && (activeTab === "plan" || activeTab === "ideas")));
           return (
-            <Tooltip key={id} label={tipLabel} shortcut={shortcut} side="right">
+            <Tooltip key={id} label={label} shortcut={shortcut} side="right">
               <button
                 type="button"
                 aria-label={label}
@@ -228,9 +226,6 @@ export function SideDock({
                 }`}
               >
                 <Icon className="w-[17px] h-[17px]" />
-                {id === "plan" && unsettledBadge > 0 && !active && (
-                  <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-[var(--warn)]" />
-                )}
               </button>
             </Tooltip>
           );
@@ -262,7 +257,7 @@ export function SideDock({
             <Tooltip
               key={m.id}
               label={label}
-              shortcut={idx < 5 ? `Ctrl+${idx + 4}` : undefined}
+              shortcut={idx < 5 ? `Ctrl+${idx + 3}` : undefined}
               side="right"
             >
               <button
@@ -308,11 +303,11 @@ export function SideDock({
           </Tooltip>
         )}
 
-        {/* Full-stage Extensions Hub button (Sub-workbenches + 2026 AI Assistants) */}
-        <Tooltip label="扩展与 AI 助手" side="right">
+        {/* Full-stage Extensions Hub button (Sub-workbenches only) */}
+        <Tooltip label="扩展" side="right">
           <button
             type="button"
-            aria-label="扩展与 AI 助手"
+            aria-label="扩展"
             aria-current={!activeModuleId && activeTab === "extensions" ? "page" : undefined}
             onClick={onOpenModuleDrawer}
             className={`w-9 h-9 rounded-xl border inline-flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
@@ -462,11 +457,12 @@ export function SideDock({
                 type="button"
                 onClick={() => {
                   setAppearanceOpen(false);
-                  onTabChange("studio");
+                  if (onOpenAppearance) onOpenAppearance();
+                  else onTabChange("studio");
                 }}
                 className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
               >
-                更多设置
+                更多外观
               </button>
             </div>
 

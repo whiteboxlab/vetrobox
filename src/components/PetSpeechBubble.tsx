@@ -1,5 +1,6 @@
 import { Bell, Check, Clock, ExternalLink, Heart, VolumeX, X } from "lucide-react";
 import { getAgentStyle } from "../lib/agentMeta";
+import { AgentBadge } from "./AgentBadge";
 import type { PetBubbleKind, PetPack } from "../lib/types";
 
 export type { PetBubbleKind };
@@ -102,7 +103,6 @@ export function PetSpeechBubble({
   const isAlert = bubble.kind === "alert";
   const isDigest = bubble.kind === "digest";
   const isPrism = pack.id === "default-prism";
-  const ag = bubble.agent ? getAgentStyle(bubble.agent) : null;
   const avatarSrc = pack.avatarUrl || (isPrism ? "/favicon.png" : undefined);
 
   const renderAvatar = (ringTone: "none" | "warn" | "danger" = "none") => {
@@ -285,10 +285,8 @@ export function PetSpeechBubble({
                 {!bubble.moduleLabel && !isPrism && (
                   <span className="text-[11px] text-[var(--text-muted)] shrink-0">提醒</span>
                 )}
-                {ag && (
-                  <span className="px-1.5 py-0.5 rounded-md text-[11px] font-mono bg-[var(--bubble-inset-bg)] border border-[var(--hairline)] text-[var(--text-muted)] truncate">
-                    {ag.short}
-                  </span>
+                {bubble.agent && (
+                  <AgentBadge agent={bubble.agent} size="xs" disableTooltip />
                 )}
                 {bubble.hitCount && bubble.hitCount > 1 && (
                   <span className="px-1.5 py-0.5 rounded-md text-[11px] font-mono tabular-nums bg-[var(--bubble-inset-bg)] border border-[var(--hairline)] text-[var(--text-muted)] shrink-0">
@@ -424,10 +422,8 @@ export function PetSpeechBubble({
                 <span className="text-[11.5px] font-medium text-[var(--text-secondary)] truncate">
                   {bubble.title}
                 </span>
-                {ag && (
-                  <span className="text-[11px] font-mono text-[var(--text-muted)] shrink-0">
-                    {ag.short}
-                  </span>
+                {bubble.agent && (
+                  <AgentBadge agent={bubble.agent} size="xs" disableTooltip />
                 )}
               </div>
             )}

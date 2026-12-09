@@ -1,8 +1,7 @@
 use super::Store;
 use crate::models::*;
 use crate::time_util::*;
-use chrono::{Datelike, Duration, Local, TimeZone, Timelike, Utc};
-use rusqlite::params;
+use chrono::{Datelike, Duration, Local, Timelike, Utc};
 use std::collections::BTreeMap;
 
 impl Store {
@@ -174,26 +173,29 @@ impl Store {
             }
         }
 
-        // Focus sessions
-        let mut fstmt = self.conn.prepare(
-            "SELECT started_at, elapsed_sec FROM focus_sessions WHERE started_at >= ?1",
-        )?;
-        let heat_cutoff = Local
-            .from_local_datetime(&heatmap_start_d.and_hms_opt(0, 0, 0).unwrap())
-            .earliest()
-            .map(|d| d.timestamp_millis())
-            .unwrap_or(0);
-        let frows: Vec<(i64, i64)> = fstmt
-            .query_map(params![heat_cutoff], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-        let mut total_focus_sec = 0i64;
-        for (st, sec) in frows {
-            let ld = logical_date_for_ms(st, settings.rollover_hour, settings.rollover_minute);
-            if let Some(he) = heat.get_mut(&ld) {
-                he.3 += sec / 60;
-            }
-            if st >= cutoff_ms {
-                total_focus_sec += sec;
+        // Focus sessions: exact de-overlapped interval union per logical day & across range
+        // (3 parallel 1-hour timers count as 1 hour total, while per-item timers remain independent).
+        let (today_win_start, today_win_end) =
+            day_range_ms(&logical_today, settings.rollover_hour, settings.rollover_minute)
+                .unwrap_or((now - 86_400_000, now + 1));
+        let today_focus_ms = self.focus_union_ms_in_window(today_win_start, today_win_end, now)?;
+        let today_focus_min = today_focus_ms / 60_000;
+
+        let range_start_ms =
+            day_range_ms(&start_str, settings.rollover_hour, settings.rollover_minute)
+                .map(|(s, _)| s)
+                .unwrap_or(cutoff_ms)
+                .min(cutoff_ms);
+        let range_end_ms = today_win_end.max(now + 1);
+        let total_focus_ms = self.focus_union_ms_in_window(range_start_ms, range_end_ms, now)?;
+        let total_focus_min = total_focus_ms / 60_000;
+
+        for (ld, he) in heat.iter_mut() {
+            if let Some((d_start, d_end)) =
+                day_range_ms(ld, settings.rollover_hour, settings.rollover_minute)
+            {
+                let day_ms = self.focus_union_ms_in_window(d_start, d_end, now)?;
+                he.3 = day_ms / 60_000;
             }
         }
 
@@ -243,7 +245,8 @@ impl Store {
             overdue_items,
             ongoing_items,
             daily_completion_rate,
-            total_focus_min: total_focus_sec / 60,
+            total_focus_min,
+            today_focus_min,
             avg_planned_min: if planned_cnt > 0 {
                 ((planned_sum / planned_cnt as f64) * 10.0).round() / 10.0
             } else {

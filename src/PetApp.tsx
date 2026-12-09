@@ -493,7 +493,11 @@ export default function PetApp() {
 
         const hasOverdue = boot.items.some((i) => i.status === "overdue");
         const calmingDown = Date.now() < soothedUntilRef.current;
-        if (boot.active_focus) {
+        const hasActiveFocus =
+          (Array.isArray(boot.active_focus_sessions) &&
+            boot.active_focus_sessions.some((s) => s.ended_at == null && s.paused_at == null)) ||
+          Boolean(boot.active_focus && boot.active_focus.paused_at == null);
+        if (hasActiveFocus) {
           setBaseMood("focus");
         } else if (hasOverdue && !calmingDown) {
           setBaseMood("pout");
@@ -676,25 +680,51 @@ export default function PetApp() {
           submitArbiterBubble(
             prio,
             {
-              kind: "chat",
-              moduleLabel: ag.label,
+              kind: n.mood === "pout" ? "pout" : "chat",
+              moduleLabel: n.agent && n.agent !== "manual" ? ag.label : undefined,
               title: n.title || undefined,
               message: n.message,
               tone,
               autoHideMs: n.level === "critical" ? 12000 : 7500,
             },
-            { moodOverride: "remind", bounce: true },
+            { moodOverride: n.mood ?? "remind", bounce: true },
           );
         }),
       );
       unsubs.push(
         await listen<ReminderPayload>("vetrobox://reminder", (ev) => {
-          if (!petVisibleRef.current) {
+          const payload = ev.payload;
+          if (!petVisibleRef.current && !payload.is_test) {
             dirtyRef.current = true;
             return;
           }
-          const payload = ev.payload;
           const voice = getCharacterVoice(packRef.current.id);
+          const resolvedMood: PetMood =
+            payload.mood ?? (payload.is_overdue ? "pout" : "remind");
+
+          // Test pops from Phrase Studio / Reminder Center always render immediately with rendered custom text
+          if (payload.is_test) {
+            triggerBounce();
+            presentBubble(
+              {
+                kind:
+                  resolvedMood === "pout"
+                    ? "pout"
+                    : payload.item_id
+                      ? "remind"
+                      : "chat",
+                title: payload.item_id ? payload.title : undefined,
+                subtitle: payload.item_id ? payload.subtitle : undefined,
+                message: payload.subtitle || payload.title || voice.remindLead,
+                itemId: payload.item_id || undefined,
+                agent: payload.agent || undefined,
+                autoHideMs: 8500,
+              },
+              resolvedMood,
+            );
+            return;
+          }
+
           if (payload.is_overdue) {
             const ago = formatOverdueAgo(payload.due_or_start);
             submitArbiterBubble(
@@ -702,27 +732,35 @@ export default function PetApp() {
               {
                 kind: "pout",
                 title: payload.title,
-                message: voice.overdue(ago),
-                itemId: payload.item_id,
+                message: payload.subtitle || voice.overdue(ago),
+                itemId: payload.item_id || undefined,
                 agent: payload.agent,
                 overdueLabel: ago,
                 autoHideMs: 15000,
               },
-              { moodOverride: "pout", dedupKey: `item:${payload.item_id}`, bounce: true },
+              {
+                moodOverride: resolvedMood,
+                dedupKey: payload.dedup_key || `item:${payload.item_id}`,
+                bounce: true,
+              },
             );
           } else {
             submitArbiterBubble(
               2,
               {
-                kind: "remind",
-                title: payload.title,
-                subtitle: payload.subtitle,
-                message: voice.remindLead,
-                itemId: payload.item_id,
+                kind: payload.item_id ? "remind" : "chat",
+                title: payload.title || undefined,
+                subtitle: payload.subtitle || undefined,
+                message: payload.subtitle || voice.remindLead,
+                itemId: payload.item_id || undefined,
                 agent: payload.agent,
                 autoHideMs: 14000,
               },
-              { moodOverride: "remind", dedupKey: `item:${payload.item_id}`, bounce: true },
+              {
+                moodOverride: resolvedMood,
+                dedupKey: payload.dedup_key || `item:${payload.item_id}`,
+                bounce: true,
+              },
             );
           }
         }),

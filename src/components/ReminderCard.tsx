@@ -1,6 +1,6 @@
 import { BellRing, Check, Clock, ExternalLink, Flame, X } from "lucide-react";
 import type { PetPack, ReminderPayload } from "../lib/types";
-import { getAgentStyle } from "../lib/agentMeta";
+import { AgentBadge } from "./AgentBadge";
 import { PetMedia } from "./PetMedia";
 
 interface ReminderCardProps {
@@ -21,7 +21,6 @@ export function ReminderCard({
   onOpenDetail,
 }: ReminderCardProps) {
   if (!reminder) return null;
-  const ag = getAgentStyle(reminder.agent);
   const isOverdue = Boolean(reminder.is_overdue);
   const mediaVideo = isOverdue
     ? pack.chibiPoutVideoUrl ?? pack.chibiRemindVideoUrl ?? pack.chibiVideoUrl
@@ -68,8 +67,9 @@ export function ReminderCard({
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="text-[12px] text-[var(--text-muted)]">
-              来源 · <span className="font-mono text-[var(--text-secondary)]">{ag.short}</span>
+            <div className="flex items-center gap-1.5 text-[12px] text-[var(--text-muted)]">
+              <span>来源</span>
+              <AgentBadge agent={reminder.agent} showManual size="xs" />
             </div>
             <h2 className="text-[19px] font-bold leading-snug mt-1.5 mb-1 text-[var(--text-primary)]">
               {reminder.title}

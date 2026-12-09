@@ -10,8 +10,8 @@ import {
   X,
 } from "lucide-react";
 import type { Idea, TaskEffort, TimeKind } from "../lib/types";
-import { getAgentStyle, isAiAgent } from "../lib/agentMeta";
 import { defaultTodayDueMs, formatRelativeAgo } from "../lib/dateUtils";
+import { AgentBadge } from "./AgentBadge";
 import { Tooltip } from "./Tooltip";
 
 interface IdeaDrawerProps {
@@ -173,8 +173,6 @@ export function IdeaDrawer({
           ) : (
             filtered.map((idea) => {
               const isEditing = editingId === idea.id;
-              const showAg = isAiAgent(idea.source_agent);
-              const ag = showAg ? getAgentStyle(idea.source_agent) : null;
               return (
                 <div
                   key={idea.id}
@@ -215,8 +213,13 @@ export function IdeaDrawer({
                     )}
                     <div className="mt-1 flex items-center gap-2 text-[11px] text-[var(--text-muted)] tabular">
                       <span>{formatRelativeAgo(idea.created_at)}</span>
-                      {ag && <span className="font-mono">{ag.short}</span>}
+                      <AgentBadge agent={idea.source_agent} size="xs" />
                       {idea.pinned && <span className="text-[var(--warn)]">置顶</span>}
+                      {idea.is_demo && (
+                        <span className="px-1.5 py-[1px] rounded-md text-[11px] font-medium bg-[var(--glass-surface-soft)] border border-[var(--hairline)] text-[var(--text-muted)]">
+                          示例
+                        </span>
+                      )}
                     </div>
                   </div>
 
