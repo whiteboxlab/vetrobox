@@ -1179,15 +1179,15 @@ export const TimetableView = memo(function TimetableView({
                                     key={entry.key}
                                     className="shrink-0 grid grid-cols-[58px_18px_1fr] gap-x-1.5 items-stretch select-none"
                                   >
-                                    <div className="text-right pr-0.5 pt-[3px]">
-                                      <span className="tabular font-mono text-[11px] font-semibold text-[var(--now-line)] leading-tight">
+                                    <div className="text-right pr-0.5 pt-[2px]">
+                                      <span className="tabular font-mono text-[12px] font-semibold text-[var(--now-line)] leading-tight">
                                         {formatHM(nowMs)}
                                       </span>
                                     </div>
                                     <div className="flex flex-col items-center">
                                       <span
                                         aria-hidden="true"
-                                        className={`w-px h-[4px] shrink-0 ${topRailClass}`}
+                                        className={`w-px h-[5px] shrink-0 ${topRailClass}`}
                                       />
                                       <span
                                         aria-hidden="true"

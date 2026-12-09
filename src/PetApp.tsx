@@ -1223,8 +1223,8 @@ export default function PetApp() {
       {bubble && (
         <div
           ref={bubbleRef}
-          className={`z-20 flex w-full -mb-3 ${
-            isLeftEdge ? "justify-end pl-9 pr-1" : "justify-start pl-1 pr-9"
+          className={`z-20 flex w-full -mb-8 ${
+            isLeftEdge ? "justify-start pl-[68px] pr-1" : "justify-end pl-1 pr-[68px]"
           }`}
         >
           <PetSpeechBubble

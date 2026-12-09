@@ -170,7 +170,7 @@ export function PetSpeechBubble({
     return raw;
   })();
 
-  const renderActionIcon = (actionType?: string, isSecondary = false) => {
+  const renderActionIcon = (actionType?: string, label?: string, isSecondary = false) => {
     if (actionType === "enqueue" || actionType === "promote_to_item" || actionType === "webhook") {
       return <Check className="w-3.5 h-3.5 stroke-[2.4]" />;
     }
@@ -183,6 +183,16 @@ export function PetSpeechBubble({
     if (actionType === "open_url" || actionType === "navigate_module") {
       return <ExternalLink className="w-3 h-3" />;
     }
+    const text = (label ?? "").trim();
+    if (/放行|确认|批准|完成|同意|通过/.test(text)) {
+      return <Check className="w-3.5 h-3.5 stroke-[2.4]" />;
+    }
+    if (/暂不|拒绝|取消|忽略|跳过/.test(text)) {
+      return <X className="w-3.5 h-3.5" />;
+    }
+    if (/延后|静音|\d+m$/i.test(text)) {
+      return <Clock className="w-3 h-3" />;
+    }
     return isSecondary ? <Clock className="w-3 h-3" /> : <ExternalLink className="w-3 h-3" />;
   };
 
@@ -193,7 +203,7 @@ export function PetSpeechBubble({
       onMouseLeave={() => onHoverChange?.(false)}
       onClick={(e) => e.stopPropagation()}
       className={`relative anim-bubble-in select-none ${widthClass}`}
-      style={{ marginBottom: 4 }}
+      style={{ marginBottom: placement === "top-center" ? 4 : 0 }}
     >
       {/* Pure architectural neutral smoked-glass bubble surface */}
       <div
@@ -323,7 +333,7 @@ export function PetSpeechBubble({
                     onClick={() => onSignalPrimary(bubble)}
                     className="flex-1 h-7.5 px-3 rounded-xl text-[11.5px] font-semibold inline-flex items-center justify-center gap-1 bg-[var(--text-primary)] text-[var(--bg-base)] hover:opacity-90 cursor-pointer whitespace-nowrap transition-opacity"
                   >
-                    {renderActionIcon(bubble.primaryActionType, false)}
+                    {renderActionIcon(bubble.primaryActionType, bubble.primaryLabel, false)}
                     {bubble.primaryLabel || "去处理"}
                   </button>
                   {onSignalMute && (
@@ -332,7 +342,7 @@ export function PetSpeechBubble({
                       onClick={() => onSignalMute(bubble, 15)}
                       className="h-7.5 px-2.5 rounded-xl text-[11.5px] font-medium inline-flex items-center justify-center gap-1 bg-[var(--bubble-inset-bg)] border border-[var(--hairline)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer whitespace-nowrap tabular-nums"
                     >
-                      {renderActionIcon(bubble.secondaryActionType, true)}
+                      {renderActionIcon(bubble.secondaryActionType, bubble.secondaryLabel, true)}
                       {bubble.secondaryLabel || "15m"}
                     </button>
                   )}
