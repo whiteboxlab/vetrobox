@@ -4,6 +4,7 @@ import type { CreateItemInput, Priority, ReminderTier, TaskEffort } from "../lib
 import { deriveCreateInput, type CreateBucket } from "../lib/workbenchLogic";
 import { defaultTodayDueMs, toLocalDateTimeInput } from "../lib/dateUtils";
 import { CustomSelect } from "./CustomSelect";
+import { GlassDateTimePicker, GlassDurationInput, GlassTimePicker } from "./GlassPickers";
 import { Tooltip } from "./Tooltip";
 
 interface CreateModalProps {
@@ -31,7 +32,7 @@ export function CreateModal({
   const [startStr, setStartStr] = useState("");
   const [dueStr, setDueStr] = useState("");
   const [dailyHhmm, setDailyHhmm] = useState("");
-  const [dailyMin, setDailyMin] = useState("30");
+  const [dailyMin, setDailyMin] = useState("");
   const [effort, setEffort] = useState<TaskEffort>("short");
 
   const [priority, setPriority] = useState<Priority>("normal");
@@ -60,19 +61,24 @@ export function CreateModal({
     const now = Date.now();
     if (defaultDaily) {
       setBucket("daily");
-      setDailyHhmm("08:00");
+      setDailyHhmm("");
+      setDailyMin("");
       setCustomStart(false);
       setStartStr("");
       setDueStr("");
     } else if (defaultOngoing) {
       setBucket("untimed");
       setEffort("long");
+      setDailyHhmm("");
+      setDailyMin("");
       setCustomStart(false);
       setStartStr("");
       setDueStr("");
     } else {
       setBucket("todo");
       setEffort("short");
+      setDailyHhmm("");
+      setDailyMin("");
       const isFuture = defaultStartMs != null && defaultStartMs > now + 10 * 60_000;
       setCustomStart(isFuture);
       setStartStr(defaultStartMs ? toLocalDateTimeInput(defaultStartMs) : toLocalDateTimeInput(now + 3_600_000));
@@ -259,51 +265,59 @@ export function CreateModal({
 
             <div className={`grid gap-2.5 ${customStart ? "grid-cols-2" : "grid-cols-1"}`}>
               {customStart && (
-                <label className="flex flex-col gap-1 text-[12px]">
+                <div className="flex flex-col gap-1 text-[12px]">
                   <span className="text-[var(--text-muted)]">开始时间</span>
-                  <input
-                    type="datetime-local"
+                  <GlassDateTimePicker
+                    ariaLabel="开始时间"
                     value={startStr}
-                    onChange={(e) => setStartStr(e.target.value)}
-                    required
-                    className="tabular h-9 px-2.5 rounded-xl bg-[var(--glass-surface)] border border-[var(--hairline-strong)] text-[var(--text-primary)] text-[12px]"
+                    onChange={(nextStart) => {
+                      setStartStr(nextStart);
+                      if (formError) setFormError(null);
+                      const sMs = nextStart ? new Date(nextStart).getTime() : NaN;
+                      const dMs = dueStr ? new Date(dueStr).getTime() : NaN;
+                      if (Number.isFinite(sMs) && (!Number.isFinite(dMs) || dMs <= sMs)) {
+                        setDueStr(toLocalDateTimeInput(sMs + 60 * 60_000));
+                      }
+                    }}
                   />
-                </label>
+                </div>
               )}
-              <label className="flex flex-col gap-1 text-[12px]">
+              <div className="flex flex-col gap-1 text-[12px]">
                 <span className="text-[var(--text-muted)]">截止时间</span>
-                <input
-                  type="datetime-local"
+                <GlassDateTimePicker
+                  ariaLabel="截止时间"
                   value={dueStr}
-                  onChange={(e) => setDueStr(e.target.value)}
-                  required
-                  className="tabular h-9 px-2.5 rounded-xl bg-[var(--glass-surface)] border border-[var(--hairline-strong)] text-[var(--text-primary)] text-[12px]"
+                  onChange={(nextDue) => {
+                    setDueStr(nextDue);
+                    if (formError) setFormError(null);
+                  }}
                 />
-              </label>
+              </div>
             </div>
           </div>
         ) : bucket === "daily" ? (
           <div className="grid grid-cols-2 gap-2.5">
-            <label className="flex flex-col gap-1 text-[12px]">
+            <div className="flex flex-col gap-1 text-[12px]">
               <span className="text-[var(--text-muted)]">开始时间（可留空）</span>
-              <input
-                type="time"
+              <GlassTimePicker
+                ariaLabel="每日开始时间"
                 value={dailyHhmm}
-                onChange={(e) => setDailyHhmm(e.target.value)}
-                className="tabular h-9 px-3 rounded-xl bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-primary)]"
+                onChange={setDailyHhmm}
+                clearable
+                placeholder="不限时间"
+                clearLabel="不限时间"
               />
-            </label>
-            <label className="flex flex-col gap-1 text-[12px]">
-              <span className="text-[var(--text-muted)]">预计用时（分钟）</span>
-              <input
-                type="number"
-                min={5}
-                max={480}
+            </div>
+            <div className="flex flex-col gap-1 text-[12px]">
+              <span className="text-[var(--text-muted)]">预计用时（可留空）</span>
+              <GlassDurationInput
+                ariaLabel="预计用时"
                 value={dailyMin}
-                onChange={(e) => setDailyMin(e.target.value)}
-                className="tabular h-9 px-3 rounded-xl bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-primary)]"
+                onChange={setDailyMin}
+                clearable
+                placeholder="不设时长"
               />
-            </label>
+            </div>
           </div>
         ) : (
           <div className="grid grid-cols-2 gap-2">
@@ -392,14 +406,14 @@ export function CreateModal({
               value={summaryMd}
               onChange={(e) => setSummaryMd(e.target.value)}
               placeholder="执行说明（支持 Markdown）"
-              className="resize-none rounded-xl p-2.5 text-[12px] bg-[var(--glass-surface)] border border-[var(--hairline)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--rim-bright)]"
+              className="resize-none rounded-xl p-2.5 text-[12px] bg-[var(--glass-sub-bg)] border border-[var(--hairline)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--rim-bright)]"
             />
             <textarea
               rows={2}
               value={stepsText}
               onChange={(e) => setStepsText(e.target.value)}
               placeholder="分步清单（每行一步）"
-              className="resize-none rounded-xl p-2.5 text-[12px] bg-[var(--glass-surface)] border border-[var(--hairline)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--rim-bright)]"
+              className="resize-none rounded-xl p-2.5 text-[12px] bg-[var(--glass-sub-bg)] border border-[var(--hairline)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--rim-bright)]"
             />
             <div className="grid grid-cols-2 gap-2">
               <input
@@ -407,14 +421,14 @@ export function CreateModal({
                 value={linkText}
                 onChange={(e) => setLinkText(e.target.value)}
                 placeholder="链接：名称|https://..."
-                className="h-8.5 px-2.5 rounded-xl text-[12px] bg-[var(--glass-surface)] border border-[var(--hairline)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                className="h-8.5 px-2.5 rounded-xl text-[12px] bg-[var(--glass-sub-bg)] border border-[var(--hairline)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
               />
               <input
                 type="text"
                 value={costNote}
                 onChange={(e) => setCostNote(e.target.value)}
                 placeholder="费用备注（可选）"
-                className="h-8.5 px-2.5 rounded-xl text-[12px] bg-[var(--glass-surface)] border border-[var(--hairline)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                className="h-8.5 px-2.5 rounded-xl text-[12px] bg-[var(--glass-sub-bg)] border border-[var(--hairline)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
               />
             </div>
           </div>

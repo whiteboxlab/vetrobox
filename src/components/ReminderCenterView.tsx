@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import type { PetMood, PetPack } from "../lib/types";
 import { CustomSelect } from "./CustomSelect";
+import { GlassTimePicker } from "./GlassPickers";
 import { PetMedia } from "./PetMedia";
 import { PetSpeechBubble, type PetBubbleState } from "./PetSpeechBubble";
 import { Tooltip } from "./Tooltip";
@@ -196,9 +197,7 @@ export function ReminderCenterView({
     Record<string, Record<string, string>>
   >({});
 
-  // Global form draft inputs for validated text/number fields
-  const [quietStartDraft, setQuietStartDraft] = useState("00:30");
-  const [quietEndDraft, setQuietEndDraft] = useState("08:00");
+  // Global form draft input for validated numeric field
   const [aggMaxDraft, setAggMaxDraft] = useState("3");
   const [globalErrors, setGlobalErrors] = useState<Record<string, string>>({});
   const [savingGlobal, setSavingGlobal] = useState(false);
@@ -227,6 +226,17 @@ export function ReminderCenterView({
   const globalSeqRef = useRef(0);
   const ruleSeqRef = useRef<Record<string, number>>({});
   const previewSeqRef = useRef(0);
+  const prevActivePackIdRef = useRef(activePack.id);
+
+  // When user switches active pack via the left quick-appearance popover without leaving Reminder Center,
+  // immediately follow the new active pack and clear any stale floating preview.
+  useEffect(() => {
+    if (prevActivePackIdRef.current !== activePack.id) {
+      prevActivePackIdRef.current = activePack.id;
+      setSelectedPersonaId(activePack.id);
+      setLivePreview(null);
+    }
+  }, [activePack.id]);
 
   const syncRulesState = useCallback((nextRules: ReminderRuleConfig[]) => {
     setRules(nextRules);
@@ -240,8 +250,6 @@ export function ReminderCenterView({
 
   const syncGlobalState = useCallback((nextGlobal: ReminderGlobalConfig) => {
     setGlobalCfg(nextGlobal);
-    setQuietStartDraft(nextGlobal.quiet_hours_start);
-    setQuietEndDraft(nextGlobal.quiet_hours_end);
     setAggMaxDraft(String(nextGlobal.max_aggregate_items));
     setGlobalErrors({});
   }, []);
@@ -346,28 +354,8 @@ export function ReminderCenterView({
     }
   };
 
-  const handleGlobalFieldBlur = async (field: "quiet_hours_start" | "quiet_hours_end" | "max_aggregate_items") => {
+  const handleGlobalFieldBlur = async () => {
     if (!globalCfg) return;
-    if (field === "quiet_hours_start" || field === "quiet_hours_end") {
-      const raw = field === "quiet_hours_start" ? quietStartDraft : quietEndDraft;
-      const check = validateHhmm(raw);
-      if (!check.ok || !check.normalized) {
-        setGlobalErrors((prev) => ({
-          ...prev,
-          [field]: check.error ?? "时间格式需为 HH:MM",
-        }));
-        onError(check.error ?? "时间格式需为 HH:MM");
-        return;
-      }
-      setGlobalErrors((prev) => {
-        const next = { ...prev };
-        delete next[field];
-        return next;
-      });
-      if (check.normalized === globalCfg[field]) return;
-      await commitGlobalConfig({ ...globalCfg, [field]: check.normalized }, "已更新勿扰时段");
-      return;
-    }
 
     const aggCheck = validateIntegerRange(
       aggMaxDraft,
@@ -528,7 +516,7 @@ export function ReminderCenterView({
   const handleTestRule = async (rule: ReminderRuleConfig) => {
     setBusyRuleId(rule.rule_id);
     try {
-      const targetPersona = selectedPersonaId;
+      const targetPersona = activePack.id;
       const payload = await reminderApi.testReminderRule(rule.rule_id, targetPersona);
       const pack = resolvePreviewPack(targetPersona);
       const previewId = `rule-${rule.rule_id}-${++previewSeqRef.current}`;
@@ -993,62 +981,38 @@ export function ReminderCenterView({
                   </div>
                   <div className="flex items-center gap-2">
                     <div className="flex-1 min-w-0">
-                      <input
-                        type="text"
-                        aria-label="勿扰开始时间"
+                      <GlassTimePicker
+                        compact
+                        ariaLabel="勿扰开始时间"
                         disabled={!globalCfg.quiet_hours_enabled}
-                        value={quietStartDraft}
-                        onChange={(e) => setQuietStartDraft(e.target.value)}
-                        onBlur={() => void handleGlobalFieldBlur("quiet_hours_start")}
-                        onKeyDown={(e) => {
-                          if (e.nativeEvent.isComposing) return;
-                          if (e.key === "Enter") {
-                            e.currentTarget.blur();
-                          } else if (e.key === "Escape") {
-                            setQuietStartDraft(globalCfg.quiet_hours_start);
-                            setGlobalErrors((prev) => {
-                              const next = { ...prev };
-                              delete next.quiet_hours_start;
-                              return next;
-                            });
-                          }
+                        value={globalCfg.quiet_hours_start}
+                        invalid={Boolean(globalErrors.quiet_hours_start)}
+                        presets={["22:30", "23:00", "23:30", "00:30"]}
+                        onChange={(nextVal) => {
+                          if (!nextVal || nextVal === globalCfg.quiet_hours_start) return;
+                          void commitGlobalConfig(
+                            { ...globalCfg, quiet_hours_start: nextVal },
+                            "已更新勿扰时段",
+                          );
                         }}
-                        placeholder="00:30"
-                        className={`w-full h-8 px-2.5 rounded-xl font-mono tabular text-[12.5px] bg-[var(--glass-surface-soft)] border text-[var(--text-primary)] focus:outline-none disabled:opacity-45 ${
-                          globalErrors.quiet_hours_start
-                            ? "border-[var(--danger)]"
-                            : "border-[var(--hairline-strong)] focus:border-[var(--accent)]"
-                        }`}
                       />
                     </div>
                     <span className="text-[12px] text-[var(--text-muted)] shrink-0">至</span>
                     <div className="flex-1 min-w-0">
-                      <input
-                        type="text"
-                        aria-label="勿扰结束时间"
+                      <GlassTimePicker
+                        compact
+                        ariaLabel="勿扰结束时间"
                         disabled={!globalCfg.quiet_hours_enabled}
-                        value={quietEndDraft}
-                        onChange={(e) => setQuietEndDraft(e.target.value)}
-                        onBlur={() => void handleGlobalFieldBlur("quiet_hours_end")}
-                        onKeyDown={(e) => {
-                          if (e.nativeEvent.isComposing) return;
-                          if (e.key === "Enter") {
-                            e.currentTarget.blur();
-                          } else if (e.key === "Escape") {
-                            setQuietEndDraft(globalCfg.quiet_hours_end);
-                            setGlobalErrors((prev) => {
-                              const next = { ...prev };
-                              delete next.quiet_hours_end;
-                              return next;
-                            });
-                          }
+                        value={globalCfg.quiet_hours_end}
+                        invalid={Boolean(globalErrors.quiet_hours_end)}
+                        presets={["07:00", "07:30", "08:00", "09:00"]}
+                        onChange={(nextVal) => {
+                          if (!nextVal || nextVal === globalCfg.quiet_hours_end) return;
+                          void commitGlobalConfig(
+                            { ...globalCfg, quiet_hours_end: nextVal },
+                            "已更新勿扰时段",
+                          );
                         }}
-                        placeholder="08:00"
-                        className={`w-full h-8 px-2.5 rounded-xl font-mono tabular text-[12.5px] bg-[var(--glass-surface-soft)] border text-[var(--text-primary)] focus:outline-none disabled:opacity-45 ${
-                          globalErrors.quiet_hours_end
-                            ? "border-[var(--danger)]"
-                            : "border-[var(--hairline-strong)] focus:border-[var(--accent)]"
-                        }`}
                       />
                     </div>
                   </div>
@@ -1157,7 +1121,7 @@ export function ReminderCenterView({
                     aria-label="单次合并上限"
                     value={aggMaxDraft}
                     onChange={(e) => setAggMaxDraft(e.target.value)}
-                    onBlur={() => void handleGlobalFieldBlur("max_aggregate_items")}
+                    onBlur={() => void handleGlobalFieldBlur()}
                     onKeyDown={(e) => {
                       if (e.nativeEvent.isComposing) return;
                       if (e.key === "Enter") {
@@ -1289,31 +1253,29 @@ export function ReminderCenterView({
                         {/* Parameter Controls Row */}
                         <div className="flex items-end gap-2 flex-wrap pt-1 border-t border-[var(--hairline)]">
                           {rule.supports_time && (
-                            <label className="flex flex-col gap-1">
+                            <div className="flex flex-col gap-1">
                               <span className="text-[11px] text-[var(--text-muted)]">触发时间</span>
-                              <input
-                                type="text"
-                                aria-label={`${rule.label}触发时间`}
-                                value={draft.time_hhmm}
-                                onChange={(e) =>
-                                  handleRuleDraftChange(rule.rule_id, "time_hhmm", e.target.value)
+                              <GlassTimePicker
+                                compact
+                                ariaLabel={`${rule.label}触发时间`}
+                                value={rule.time_hhmm ?? ""}
+                                invalid={Boolean(errs.time_hhmm)}
+                                presets={
+                                  rule.rule_id === "morning_briefing"
+                                    ? ["07:30", "08:00", "08:30", "09:00"]
+                                    : ["21:00", "21:30", "22:30", "23:30"]
                                 }
-                                onBlur={() => void handleRuleFieldCommit(rule, "time_hhmm")}
-                                onKeyDown={(e) => {
-                                  if (e.nativeEvent.isComposing) return;
-                                  if (e.key === "Enter") e.currentTarget.blur();
-                                  else if (e.key === "Escape") {
-                                    handleRuleDraftChange(rule.rule_id, "time_hhmm", rule.time_hhmm ?? "");
-                                  }
+                                onChange={(nextVal) => {
+                                  if (!nextVal || nextVal === rule.time_hhmm) return;
+                                  void commitRulePatch(
+                                    rule,
+                                    { time_hhmm: nextVal },
+                                    `已更新「${rule.label}」时间`,
+                                  );
                                 }}
-                                placeholder="21:30"
-                                className={`w-[74px] h-8 px-2 rounded-xl font-mono tabular text-[12px] bg-[var(--glass-surface-soft)] border text-[var(--text-primary)] focus:outline-none ${
-                                  errs.time_hhmm
-                                    ? "border-[var(--danger)]"
-                                    : "border-[var(--hairline-strong)] focus:border-[var(--accent)]"
-                                }`}
+                                className="w-[96px]"
                               />
-                            </label>
+                            </div>
                           )}
 
                           {rule.supports_threshold_min && (

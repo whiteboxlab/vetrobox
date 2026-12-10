@@ -619,5 +619,16 @@ describe("Adversarial stress, year-boundary & edge-case guarantees", () => {
     if (dailyNanMin.ok) {
       expect(dailyNanMin.input.recurrence?.duration_min).toBe(30);
     }
+    // Daily task with BOTH start_hhmm and duration_min left empty must preserve explicit null (never force 08:00 / 30m)
+    const dailyBothEmpty = deriveCreateInput(
+      form({ bucket: "daily", title: "续火花", dailyHhmm: "", dailyMin: "" }),
+      BASE_NOW,
+    );
+    expect(dailyBothEmpty.ok).toBe(true);
+    if (dailyBothEmpty.ok) {
+      expect(dailyBothEmpty.input.planned_min).toBeNull();
+      expect(dailyBothEmpty.input.recurrence?.start_hhmm).toBeNull();
+      expect(dailyBothEmpty.input.recurrence?.duration_min).toBeNull();
+    }
   });
 });

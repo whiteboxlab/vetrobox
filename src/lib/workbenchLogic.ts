@@ -494,8 +494,16 @@ export function deriveCreateInput(
     : null;
 
   if (form.bucket === "daily") {
-    const rawMin = Number(form.dailyMin);
-    const plannedMin = Number.isFinite(rawMin) ? Math.max(5, Math.min(480, Math.round(rawMin))) : 30;
+    const cleanMin = form.dailyMin.trim();
+    const plannedMin: number | null =
+      cleanMin === ""
+        ? null
+        : (() => {
+            const rawMin = Number(cleanMin);
+            return Number.isFinite(rawMin)
+              ? Math.max(5, Math.min(480, Math.round(rawMin)))
+              : 30;
+          })();
     const cleanHhmm = form.dailyHhmm.trim();
     return {
       ok: true,
