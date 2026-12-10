@@ -97,14 +97,6 @@ export function ReminderCard({
         {/* Unified hero companion + title + frosted spoken line */}
         <div className="relative z-10 px-5 pt-1.5 pb-4 flex items-center gap-4">
           <div className="relative shrink-0 w-[108px] h-[108px] flex items-center justify-center">
-            <div
-              aria-hidden="true"
-              className="absolute inset-2 rounded-full pointer-events-none"
-              style={{
-                background:
-                  "radial-gradient(circle, rgba(255,255,255,0.11) 0%, rgba(255,255,255,0.03) 48%, transparent 74%)",
-              }}
-            />
             <PetMedia
               videoUrl={mediaVideo}
               imageUrl={mediaImg}

@@ -2021,14 +2021,6 @@ export function ReminderCenterView({
                 key={livePreview.id}
                 className="pet-bounce relative w-[140px] h-[140px] flex items-center justify-center"
               >
-                <div
-                  aria-hidden="true"
-                  className="absolute inset-3 rounded-full pointer-events-none"
-                  style={{
-                    background:
-                      "radial-gradient(circle, rgba(14,16,22,0.52) 0%, rgba(14,16,22,0.18) 54%, transparent 76%)",
-                  }}
-                />
                 <PetMedia
                   videoUrl={media.videoUrl}
                   imageUrl={media.imageUrl}
