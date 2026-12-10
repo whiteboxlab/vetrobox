@@ -19,7 +19,7 @@ import {
   getEventPaletteSlot,
 } from "../lib/agentMeta";
 import { AgentBadge } from "./AgentBadge";
-import { resolveCalendarAnchorMs, sameLocalDay } from "../lib/workbenchLogic";
+import { getUntimedEmptyCopy, resolveCalendarAnchorMs, sameLocalDay } from "../lib/workbenchLogic";
 import { WD_NAMES, startOfWeekMon } from "../lib/dateUtils";
 import { DailyMatrixView } from "./DailyMatrixView";
 import { Tooltip } from "./Tooltip";
@@ -270,7 +270,7 @@ export const PlanView = memo(function PlanView({
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.nativeEvent.isComposing) submitDraft();
                 }}
-                placeholder="记一条备忘事项，回车保存…"
+                placeholder="记一条不限时任务，回车保存…"
                 className="flex-1 min-w-0 bg-transparent border-none text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
               />
             </div>
@@ -278,9 +278,19 @@ export const PlanView = memo(function PlanView({
 
           <div className="flex-1 min-h-0 overflow-y-auto glass-scroll flex flex-col gap-2 pr-1">
             {backlogItems.length === 0 ? (
-              <div className="flex-1 flex items-center justify-center text-[13px] text-[var(--text-muted)] py-12">
-                当前分类下没有事项
-              </div>
+              (() => {
+                const emptyCopy = getUntimedEmptyCopy(backlogFilter);
+                return (
+                  <div className="flex-1 flex flex-col items-center justify-center text-center py-12 px-4 gap-1">
+                    <div className="text-[13.5px] font-semibold text-[var(--text-primary)]">
+                      {emptyCopy.title}
+                    </div>
+                    <div className="text-[12px] text-[var(--text-muted)]">
+                      {emptyCopy.hint}
+                    </div>
+                  </div>
+                );
+              })()
             ) : (
               backlogItems.map((it) => {
                 const isSel = selectedId === it.id;

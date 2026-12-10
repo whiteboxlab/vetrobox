@@ -45,6 +45,7 @@ import {
   buildUnifiedTodayFeed,
   formatSignalActionLabel,
   getFlexibleDotTone,
+  getUntimedEmptyCopy,
   pickNowCandidate,
   resolveCalendarAnchorMs,
   sameLocalDay,
@@ -107,6 +108,7 @@ export interface TimetableViewProps {
   onStopFocus: (sessionId: string, completed: boolean) => void;
   onOpenPlanHabits: () => void;
   onOpenPlanBacklog: () => void;
+  onOpenCreateDaily: () => void;
   onOpenModuleDrawer: () => void;
   onQuickInstallAi: () => void;
   onOpenModule: (moduleId: string, route?: string | null) => void;
@@ -171,6 +173,7 @@ export const TimetableView = memo(function TimetableView({
   onStopFocus,
   onOpenPlanHabits,
   onOpenPlanBacklog,
+  onOpenCreateDaily,
   onQuickInstallAi,
   onOpenModule,
   onActSignal,
@@ -1051,13 +1054,18 @@ export const TimetableView = memo(function TimetableView({
                 </div>
               ) : (
                 <div className="flex items-center justify-between gap-3 flex-wrap">
-                  <div className="text-[14.5px] font-semibold text-[var(--text-primary)]">
-                    暂无待办
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[14.5px] font-semibold text-[var(--text-primary)]">
+                      此刻没有紧迫任务
+                    </div>
+                    <div className="mt-0.5 text-[11.5px] text-[var(--text-muted)] truncate">
+                      有快到期或正在进行的任务时，会自动推到这里方便专注
+                    </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => onStartFocus(null)}
-                    className="h-8 px-3.5 rounded-full text-[12px] font-semibold bg-[var(--accent)] text-[var(--text-on-accent)] hover:opacity-90 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    className="h-8 px-3.5 rounded-full text-[12px] font-semibold bg-[var(--accent)] text-[var(--text-on-accent)] hover:opacity-90 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <Timer className="w-3.5 h-3.5" /> 自由计时
                   </button>
@@ -1103,7 +1111,7 @@ export const TimetableView = memo(function TimetableView({
                   className="h-7.5 px-2.5 rounded-xl text-[12px] bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--rim-bright)] shrink-0"
                 />
 
-                {sortedIdeas.length > 0 && (
+                {sortedIdeas.length > 0 ? (
                   <div className="flex-1 min-h-0 overflow-y-auto glass-scroll flex flex-col gap-1 pr-0.5">
                     {sortedIdeas.slice(0, 6).map((idea) => (
                       <button
@@ -1120,6 +1128,10 @@ export const TimetableView = memo(function TimetableView({
                         </span>
                       </button>
                     ))}
+                  </div>
+                ) : (
+                  <div className="px-1 py-1 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
+                    任何想法都能随手记下来，需要时也能转成任务
                   </div>
                 )}
               </div>
@@ -1318,9 +1330,14 @@ export const TimetableView = memo(function TimetableView({
                 )}
 
                 {todayFeed.startedTodos.length === 0 && todayFeed.upcomingTodos.length === 0 ? (
-                  <div className="flex-1 flex flex-col items-center justify-center text-center py-8 gap-1">
+                  <div className="flex-1 flex flex-col items-center justify-center text-center py-8 px-4 gap-1.5">
                     <div className="text-[13.5px] font-semibold text-[var(--text-primary)]">
-                      {todayDoneList.length > 0 ? "待办已清空" : "暂无待办"}
+                      {todayDoneList.length > 0 ? "今天的待办都清完了" : "暂无待办"}
+                    </div>
+                    <div className="text-[12px] text-[var(--text-muted)] max-w-[320px] leading-relaxed">
+                      {todayDoneList.length > 0
+                        ? "有新的截止任务，随时在下方回车补一条"
+                        : "有明确截止时间的任务放这里，快到期会自动提醒"}
                     </div>
                   </div>
                 ) : (
@@ -1402,7 +1419,7 @@ export const TimetableView = memo(function TimetableView({
                       submitTodoDraft();
                     }
                   }}
-                  placeholder="+ 记一条待办…"
+                  placeholder="+ 记一条待办，默认今天截止，回车保存…"
                   className="w-full h-9 px-3.5 rounded-xl text-[12.5px] bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--rim-bright)]"
                 />
               </div>
@@ -1446,8 +1463,25 @@ export const TimetableView = memo(function TimetableView({
                 )}
 
                 {sortedDailies.length === 0 ? (
-                  <div className="py-4 text-center text-[12px] text-[var(--text-muted)]">
-                    暂无每日任务
+                  <div className="py-3.5 px-2 flex flex-col items-center justify-center text-center gap-2">
+                    <div className="flex flex-col gap-1">
+                      <div className="text-[13px] font-semibold text-[var(--text-primary)]">
+                        还没有每日任务
+                      </div>
+                      <div className="text-[11.5px] text-[var(--text-muted)] leading-relaxed">
+                        每天自动刷新并记录连续打卡，
+                        <br />
+                        适合背单词、喝水、运动这类天天要做的事
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="empty-add-daily"
+                      onClick={onOpenCreateDaily}
+                      className="h-7 px-3 rounded-full text-[11.5px] font-medium bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] inline-flex items-center gap-1 cursor-pointer transition-colors"
+                    >
+                      <Plus className="w-3 h-3" /> 添加每日任务
+                    </button>
                   </div>
                 ) : (
                   <div className="min-h-0 overflow-y-auto glass-scroll pr-1 grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -1557,9 +1591,19 @@ export const TimetableView = memo(function TimetableView({
                 {/* Independent scrollable untimed list (clean, restrained long vs crisp single-line short) */}
                 <div className="flex-1 min-h-0 overflow-y-auto glass-scroll pr-1 flex flex-col gap-1.5">
                   {visibleUntimed.length === 0 ? (
-                    <div className="flex-1 flex items-center justify-center py-6 text-[12px] text-[var(--text-muted)]">
-                      暂无不限时任务
-                    </div>
+                    (() => {
+                      const emptyCopy = getUntimedEmptyCopy(untimedFilter);
+                      return (
+                        <div className="flex-1 flex flex-col items-center justify-center text-center py-6 px-4 gap-1">
+                          <div className="text-[13px] font-semibold text-[var(--text-primary)]">
+                            {emptyCopy.title}
+                          </div>
+                          <div className="text-[11.5px] text-[var(--text-muted)] leading-relaxed max-w-[300px]">
+                            {emptyCopy.hint}
+                          </div>
+                        </div>
+                      );
+                    })()
                   ) : (
                     visibleUntimed.map((it) => {
                       const isSel = selectedId === it.id;

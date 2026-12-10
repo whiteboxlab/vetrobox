@@ -180,7 +180,7 @@ export const DailyMatrixView = memo(function DailyMatrixView({
         <div>
           <h1 className="text-[18px] font-bold tracking-tight m-0 flex items-center gap-2">
             <Repeat className="w-4.5 h-4.5 text-[var(--accent)]" />
-            每日习惯
+            每日任务
           </h1>
           <p className="text-[12px] text-[var(--text-muted)] m-0 mt-1 tabular">
             每天 <strong className="text-[var(--text-primary)]">{rolloverHhmm}</strong> 重置 · 今日点击直接打卡，历史日期点击可补打卡或修改
@@ -200,7 +200,7 @@ export const DailyMatrixView = memo(function DailyMatrixView({
             onClick={onOpenCreateDaily}
             className="h-8.5 px-3.5 rounded-full bg-[var(--accent)] text-[var(--text-on-accent)] text-[12px] font-semibold inline-flex items-center gap-1.5 hover:opacity-90 cursor-pointer whitespace-nowrap"
           >
-            <Plus className="w-3.5 h-3.5" /> 新建习惯
+            <Plus className="w-3.5 h-3.5" /> 新建每日任务
           </button>
         </div>
       </div>
@@ -211,7 +211,7 @@ export const DailyMatrixView = memo(function DailyMatrixView({
           <thead>
             <tr className="border-b border-[var(--hairline)]">
               <th className="text-left text-[12px] font-semibold text-[var(--text-muted)] px-4 py-3 w-[270px]">
-                习惯
+                每日任务
               </th>
               <th className="text-center text-[11px] font-semibold text-[var(--text-muted)] px-2 py-3 w-[82px]">
                 <Tooltip label="当前连续天数 / 历史最高天数" side="top">
@@ -236,8 +236,13 @@ export const DailyMatrixView = memo(function DailyMatrixView({
           <tbody>
             {dailies.length === 0 ? (
               <tr>
-                <td colSpan={16} className="py-16 text-center text-[13px] text-[var(--text-muted)]">
-                  还没有每日习惯，点击右上角「新建习惯」添加第一条。
+                <td colSpan={16} className="py-16 text-center px-6">
+                  <div className="text-[13.5px] font-semibold text-[var(--text-primary)]">
+                    还没有每日任务
+                  </div>
+                  <div className="mt-1 text-[12px] text-[var(--text-muted)]">
+                    每天会自动刷新并记录连续打卡，点击右上角「新建每日任务」添加第一条
+                  </div>
                 </td>
               </tr>
             ) : (

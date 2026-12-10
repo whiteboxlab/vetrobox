@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CalendarClock, ChevronDown, Flag, Plus, Repeat, X } from "lucide-react";
+import { CalendarClock, ChevronDown, ChevronRight, Flag, Plus, Repeat, Sparkles, X } from "lucide-react";
 import type { CreateItemInput, Priority, ReminderTier, TaskEffort } from "../lib/types";
 import { deriveCreateInput, type CreateBucket } from "../lib/workbenchLogic";
 import { defaultTodayDueMs, toLocalDateTimeInput } from "../lib/dateUtils";
@@ -13,6 +13,8 @@ interface CreateModalProps {
   defaultEndMs?: number | null;
   defaultDaily?: boolean;
   defaultOngoing?: boolean;
+  aiConnected?: boolean;
+  onOpenAiSettings?: () => void;
   onClose: () => void;
   onSubmit: (input: CreateItemInput) => void;
 }
@@ -23,6 +25,8 @@ export function CreateModal({
   defaultEndMs,
   defaultDaily = false,
   defaultOngoing = false,
+  aiConnected = false,
+  onOpenAiSettings,
   onClose,
   onSubmit,
 }: CreateModalProps) {
@@ -431,6 +435,34 @@ export function CreateModal({
                 className="h-8.5 px-2.5 rounded-xl text-[12px] bg-[var(--glass-sub-bg)] border border-[var(--hairline)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
               />
             </div>
+          </div>
+        )}
+
+        {onOpenAiSettings && (
+          <div
+            data-testid="create-ai-hint"
+            className="flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-[var(--glass-surface-soft)] border border-[var(--hairline)]"
+          >
+            <div className="flex items-center gap-2 min-w-0 text-[12px] text-[var(--text-secondary)]">
+              <Sparkles className="w-3.5 h-3.5 shrink-0 text-[var(--text-primary)] opacity-80" />
+              <span className="truncate">
+                {aiConnected
+                  ? "手动建任务太麻烦？已接入 AI，下次直接让它帮你建"
+                  : "手动建任务太麻烦？接入 AI，下次直接让它帮你建"}
+              </span>
+            </div>
+            <button
+              type="button"
+              data-testid="create-ai-hint-action"
+              onClick={() => {
+                onClose();
+                onOpenAiSettings();
+              }}
+              className="shrink-0 inline-flex items-center gap-0.5 px-2.5 py-1 rounded-lg text-[11.5px] font-medium text-[var(--text-primary)] bg-[var(--accent-soft)] border border-[var(--hairline-strong)] hover:bg-[var(--glass-surface-hover)] transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <span>{aiConnected ? "管理接入" : "去设置接入"}</span>
+              <ChevronRight className="w-3 h-3" />
+            </button>
           </div>
         )}
 

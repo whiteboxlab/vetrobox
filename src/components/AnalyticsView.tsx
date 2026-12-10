@@ -232,7 +232,7 @@ export const AnalyticsView = memo(function AnalyticsView({
           },
           {
             icon: Flame,
-            label: "习惯打卡率",
+            label: "每日打卡率",
             value: `${report.daily_completion_rate.toFixed(1)}%`,
             sub: `当前最长连续 ${report.best_active_streak} 天`,
             accent: "var(--ok)",
@@ -373,6 +373,11 @@ export const AnalyticsView = memo(function AnalyticsView({
               </div>
             </div>
           </div>
+          {report.heatmap.every((h) => h.completed === 0 && h.focus_min === 0) && (
+            <div className="relative z-10 text-[11.5px] text-[var(--text-muted)]">
+              完成任务或专注计时后，这里会自动点亮活跃记录
+            </div>
+          )}
         </div>
 
         <div className="lg:col-span-6 lg-card rounded-[18px] p-4 flex flex-col gap-3">

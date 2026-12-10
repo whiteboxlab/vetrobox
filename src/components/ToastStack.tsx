@@ -49,7 +49,7 @@ export function ToastStack({ toasts, onDismiss }: ToastStackProps) {
                 </div>
               )}
               <div
-                className={`leading-snug ${
+                className={`leading-relaxed ${
                   t.title ? "text-[12px] text-[var(--text-secondary)] mt-0.5" : ""
                 }`}
               >

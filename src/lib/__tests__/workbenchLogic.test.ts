@@ -5,6 +5,7 @@ import {
   deriveCreateInput,
   formatSignalActionLabel,
   getFlexibleDotTone,
+  getUntimedEmptyCopy,
   pickNowCandidate,
   resolveCalendarAnchorMs,
   selectHomePulseTiles,
@@ -630,5 +631,21 @@ describe("Adversarial stress, year-boundary & edge-case guarantees", () => {
       expect(dailyBothEmpty.input.recurrence?.start_hhmm).toBeNull();
       expect(dailyBothEmpty.input.recurrence?.duration_min).toBeNull();
     }
+  });
+
+  it("returns distinct beginner-friendly empty-state copy for every untimed filter", () => {
+    const all = getUntimedEmptyCopy("all");
+    const longCopy = getUntimedEmptyCopy("long");
+    const shortCopy = getUntimedEmptyCopy("short");
+    const doneCopy = getUntimedEmptyCopy("done");
+
+    expect(all.title).toContain("不限时任务");
+    expect(all.hint).toContain("截止日期");
+    expect(longCopy.title).toContain("长期任务");
+    expect(longCopy.hint).toContain("步骤");
+    expect(shortCopy.title).toContain("短期任务");
+    expect(shortCopy.hint).toContain("速记");
+    expect(doneCopy.title).toContain("已完成");
+    expect(new Set([all.hint, longCopy.hint, shortCopy.hint, doneCopy.hint]).size).toBe(4);
   });
 });

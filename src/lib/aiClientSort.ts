@@ -1,4 +1,16 @@
-import type { AiClientStatus } from "./types";
+import type { AiClientStatus, AiIntegrationStatus } from "./types";
+
+/**
+ * True when at least one AI assistant is connected — either via the shared
+ * `~/.agents/skills` pool or any individual dedicated-directory client.
+ */
+export function hasConnectedAi(
+  status: Pick<AiIntegrationStatus, "clients" | "shared_pool"> | null | undefined,
+): boolean {
+  if (!status) return false;
+  if (status.shared_pool?.installed) return true;
+  return (status.clients ?? []).some((c) => Boolean(c.installed));
+}
 
 export type AiClientTier = "connected" | "detected" | "undetected";
 

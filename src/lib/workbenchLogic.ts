@@ -584,3 +584,40 @@ export function deriveCreateInput(
     },
   };
 }
+
+export type UntimedEmptyFilter = "all" | "long" | "short" | "done";
+
+export interface EmptyStateCopy {
+  title: string;
+  hint: string;
+}
+
+/**
+ * Shared empty-state guidance for Untimed Tasks across Home and Plan views,
+ * tailored to the currently active filter tab.
+ */
+export function getUntimedEmptyCopy(filter: UntimedEmptyFilter): EmptyStateCopy {
+  switch (filter) {
+    case "long":
+      return {
+        title: "暂无长期任务",
+        hint: "跨天推进的大事可以拆成步骤，一点点做完",
+      };
+    case "short":
+      return {
+        title: "暂无短期任务",
+        hint: "顺手一次就能办完的小事，在上方直接回车速记",
+      };
+    case "done":
+      return {
+        title: "还没有已完成的不限时任务",
+        hint: "完成后的不限时任务会收纳在这里方便回看",
+      };
+    case "all":
+    default:
+      return {
+        title: "还没有不限时任务",
+        hint: "没有截止日期的事放这里，有空再慢慢做",
+      };
+  }
+}

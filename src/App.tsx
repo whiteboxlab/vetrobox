@@ -26,6 +26,7 @@ import type {
   UpdateIdeaInput,
 } from "./lib/types";
 import { getAgentStyle } from "./lib/agentMeta";
+import { hasConnectedAi } from "./lib/aiClientSort";
 import { syncAgentRegistryFromBackend } from "./lib/agentRegistry";
 import { defaultTodayDueMs } from "./lib/dateUtils";
 import {
@@ -1871,6 +1872,7 @@ export default function App() {
                         setPlanSubTab("backlog");
                         selectTab("plan");
                       }}
+                      onOpenCreateDaily={handleOpenCreateDaily}
                       onOpenModuleDrawer={openExtensions}
                       onQuickInstallAi={() => void handleQuickInstallAi()}
                       onOpenModule={(modId, route) => handleOpenModule(modId, route)}
@@ -2082,6 +2084,8 @@ export default function App() {
             defaultEndMs={createSlot.end}
             defaultDaily={createSlot.daily}
             defaultOngoing={createSlot.ongoing}
+            aiConnected={hasConnectedAi(aiStatus)}
+            onOpenAiSettings={() => openSettings("ai")}
             onClose={() => setCreateOpen(false)}
             onSubmit={handleCreate}
           />

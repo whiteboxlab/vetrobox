@@ -8,7 +8,7 @@ import {
   normalizeActiveFocuses,
   pickPrimaryFocusSession,
 } from "../timerLogic";
-import { getAiClientTier, groupAiClients, sortAiClients } from "../aiClientSort";
+import { getAiClientTier, groupAiClients, hasConnectedAi, sortAiClients } from "../aiClientSort";
 import { buildCopyPreviewSnippet } from "../../components/CopyPromptButton";
 import { api } from "../api";
 import type { AiClientStatus, FocusSession } from "../types";
@@ -180,6 +180,46 @@ describe("aiClientSort (3-tier ordering adversarial)", () => {
       "detected",
       "undetected",
     ]);
+  });
+
+  it("treats any single installed client or shared pool as connected", () => {
+    const mkPool = (installed: boolean) => ({
+      id: "agents",
+      skill_path: "~/.agents/skills/vetrobox/SKILL.md",
+      installed,
+      up_to_date: installed,
+      detected_count: 1,
+      total_count: 28,
+      members: [],
+      legacy_duplicates: [],
+    });
+
+    expect(hasConnectedAi(null)).toBe(false);
+    expect(hasConnectedAi(undefined)).toBe(false);
+    expect(hasConnectedAi({ clients: [], shared_pool: undefined })).toBe(false);
+    expect(
+      hasConnectedAi({
+        clients: [mk("codex", "Codex", { detected: true, installed: false })],
+        shared_pool: mkPool(false),
+      }),
+    ).toBe(false);
+    // Shared pool installed alone counts as connected
+    expect(
+      hasConnectedAi({
+        clients: [],
+        shared_pool: mkPool(true),
+      }),
+    ).toBe(true);
+    // A single dedicated-directory client installed counts as connected
+    expect(
+      hasConnectedAi({
+        clients: [
+          mk("cursor", "Cursor", { detected: true, installed: false }),
+          mk("claude", "Claude Code", { detected: true, installed: true }),
+        ],
+        shared_pool: mkPool(false),
+      }),
+    ).toBe(true);
   });
 });
 
