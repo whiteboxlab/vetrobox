@@ -8,6 +8,7 @@ import {
   Clock,
   Loader2,
   MessageSquareText,
+  Minimize2,
   Moon,
   PauseCircle,
   Play,
@@ -20,6 +21,8 @@ import {
 } from "lucide-react";
 import type { PetMood, PetPack } from "../lib/types";
 import { CustomSelect } from "./CustomSelect";
+import { PetMedia } from "./PetMedia";
+import { PetSpeechBubble, type PetBubbleState } from "./PetSpeechBubble";
 import { Tooltip } from "./Tooltip";
 import {
   reminderApi,
@@ -33,9 +36,11 @@ import {
 } from "../lib/reminderApi";
 import {
   RULE_LIMITS,
+  buildLivePreviewBubble,
   isCrossMidnightQuietHours,
   isInQuietHours,
   renderPhrasePreview,
+  resolvePackMediaForMood,
   tokenizePhraseTemplate,
   validateGlobalConfig,
   validateHhmm,
@@ -48,8 +53,17 @@ export interface ReminderCenterViewProps {
   packs: PetPack[];
   activePack: PetPack;
   onBack: () => void;
+  onCollapseToPet?: () => Promise<void> | void;
   onNotify: (msg: string) => void;
   onError: (msg: string) => void;
+}
+
+interface LivePetPreview {
+  id: string;
+  pack: PetPack;
+  mood: PetMood;
+  bubble: PetBubbleState;
+  replayOnDesktop: () => Promise<void>;
 }
 
 const INTENSITY_OPTIONS: Array<{
@@ -116,12 +130,12 @@ function ToggleSwitch({
       aria-label={ariaLabel}
       disabled={disabled}
       onClick={onToggle}
-      className={`w-9 h-5 rounded-full p-0.5 transition-colors shrink-0 cursor-pointer disabled:opacity-45 ${
+      className={`w-9 h-5 rounded-full p-0.5 transition-[background-color,opacity] duration-200 ease-out shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
         checked ? "bg-[var(--ok)]" : "bg-[var(--hairline-strong)]"
       }`}
     >
       <span
-        className={`block w-4 h-4 rounded-full bg-white transition-transform ${
+        className={`block w-4 h-4 rounded-full bg-white shadow-xs transition-transform duration-200 ease-out will-change-transform ${
           checked ? "translate-x-4" : "translate-x-0"
         }`}
       />
@@ -170,6 +184,7 @@ export function ReminderCenterView({
   packs,
   activePack,
   onBack,
+  onCollapseToPet,
   onNotify,
   onError,
 }: ReminderCenterViewProps) {
@@ -202,8 +217,16 @@ export function ReminderCenterView({
   const [phraseBusyKey, setPhraseBusyKey] = useState<string | null>(null);
   const [confirmResetCat, setConfirmResetCat] = useState(false);
 
+  // Floating Live Pet Preview Stage state (lets users audition rules & phrases directly inside Workbench)
+  const [livePreview, setLivePreview] = useState<LivePetPreview | null>(null);
+  const [previewHovered, setPreviewHovered] = useState(false);
+  const [collapsingPreview, setCollapsingPreview] = useState(false);
+
   const editAreaRef = useRef<HTMLTextAreaElement>(null);
   const newAreaRef = useRef<HTMLTextAreaElement>(null);
+  const globalSeqRef = useRef(0);
+  const ruleSeqRef = useRef<Record<string, number>>({});
+  const previewSeqRef = useRef(0);
 
   const syncRulesState = useCallback((nextRules: ReminderRuleConfig[]) => {
     setRules(nextRules);
@@ -264,6 +287,36 @@ export function ReminderCenterView({
     setConfirmResetCat(false);
   }, [selectedPersonaId, loadPhrases]);
 
+  useEffect(() => {
+    if (!livePreview || previewHovered) return;
+    const timer = window.setTimeout(() => {
+      setLivePreview(null);
+    }, 10_000);
+    return () => window.clearTimeout(timer);
+  }, [livePreview, previewHovered]);
+
+  const resolvePreviewPack = useCallback(
+    (personaId: string): PetPack => packs.find((p) => p.id === personaId) ?? activePack,
+    [packs, activePack],
+  );
+
+  const handleDesktopReplay = useCallback(async () => {
+    if (!livePreview || !onCollapseToPet || collapsingPreview) return;
+    const replay = livePreview.replayOnDesktop;
+    setCollapsingPreview(true);
+    setLivePreview(null);
+    try {
+      await onCollapseToPet();
+      window.setTimeout(() => {
+        void replay().catch(() => {});
+      }, 420);
+    } catch (err) {
+      onError(`收起到桌面实弹失败：${String(err)}`);
+    } finally {
+      setCollapsingPreview(false);
+    }
+  }, [livePreview, onCollapseToPet, collapsingPreview, onError]);
+
   // -------------------------------------------------------------------------
   // Global controls handlers
   // -------------------------------------------------------------------------
@@ -275,15 +328,21 @@ export function ReminderCenterView({
       if (first) onError(first);
       return;
     }
-    setSavingGlobal(true);
+    const prev = globalCfg;
+    const seq = ++globalSeqRef.current;
+    // Optimistic instant update so toggling never flashes sibling controls or stalls 1-2 frames
+    syncGlobalState(next);
     try {
       const saved = await reminderApi.updateReminderGlobal(next);
-      syncGlobalState(saved);
+      if (globalSeqRef.current === seq) {
+        syncGlobalState(saved);
+      }
       if (successMsg) onNotify(successMsg);
     } catch (err) {
+      if (globalSeqRef.current === seq && prev) {
+        syncGlobalState(prev);
+      }
       onError(`保存总控设置失败：${String(err)}`);
-    } finally {
-      setSavingGlobal(false);
     }
   };
 
@@ -366,21 +425,33 @@ export function ReminderCenterView({
       if (first) onError(`${rule.label}：${first}`);
       return;
     }
-    setBusyRuleId(rule.rule_id);
+    const seq = (ruleSeqRef.current[rule.rule_id] ?? 0) + 1;
+    ruleSeqRef.current[rule.rule_id] = seq;
+    const optimistic: ReminderRuleConfig = {
+      ...rule,
+      ...patch,
+      priority: (patch.priority ?? rule.priority) as ReminderRuleConfig["priority"],
+    };
+    setRules((prev) => prev.map((r) => (r.rule_id === rule.rule_id ? optimistic : r)));
+    setRuleDrafts((prev) => ({ ...prev, [rule.rule_id]: buildRuleDraft(optimistic) }));
+    setRuleFieldErrors((prev) => {
+      const next = { ...prev };
+      delete next[rule.rule_id];
+      return next;
+    });
     try {
       const updated = await reminderApi.updateReminderRule(rule.rule_id, patch);
-      setRules((prev) => prev.map((r) => (r.rule_id === rule.rule_id ? updated : r)));
-      setRuleDrafts((prev) => ({ ...prev, [rule.rule_id]: buildRuleDraft(updated) }));
-      setRuleFieldErrors((prev) => {
-        const next = { ...prev };
-        delete next[rule.rule_id];
-        return next;
-      });
+      if (ruleSeqRef.current[rule.rule_id] === seq) {
+        setRules((prev) => prev.map((r) => (r.rule_id === rule.rule_id ? updated : r)));
+        setRuleDrafts((prev) => ({ ...prev, [rule.rule_id]: buildRuleDraft(updated) }));
+      }
       if (successMsg) onNotify(successMsg);
     } catch (err) {
+      if (ruleSeqRef.current[rule.rule_id] === seq) {
+        setRules((prev) => prev.map((r) => (r.rule_id === rule.rule_id ? rule : r)));
+        setRuleDrafts((prev) => ({ ...prev, [rule.rule_id]: buildRuleDraft(rule) }));
+      }
       onError(`更新「${rule.label}」失败：${String(err)}`);
-    } finally {
-      setBusyRuleId(null);
     }
   };
 
@@ -457,8 +528,20 @@ export function ReminderCenterView({
   const handleTestRule = async (rule: ReminderRuleConfig) => {
     setBusyRuleId(rule.rule_id);
     try {
-      const payload = await reminderApi.testReminderRule(rule.rule_id, selectedPersonaId);
-      onNotify(`已试弹「${rule.label}」：${payload.subtitle}`);
+      const targetPersona = selectedPersonaId;
+      const payload = await reminderApi.testReminderRule(rule.rule_id, targetPersona);
+      const pack = resolvePreviewPack(targetPersona);
+      const previewId = `rule-${rule.rule_id}-${++previewSeqRef.current}`;
+      const { mood, bubble } = buildLivePreviewBubble(payload, pack, rule.mood, previewId);
+      setLivePreview({
+        id: previewId,
+        pack,
+        mood,
+        bubble,
+        replayOnDesktop: async () => {
+          await reminderApi.testReminderRule(rule.rule_id, activePack.id);
+        },
+      });
     } catch (err) {
       onError(`试弹「${rule.label}」失败：${String(err)}`);
     } finally {
@@ -672,13 +755,30 @@ export function ReminderCenterView({
     }
     setPhraseBusyKey(`test:${entry.id}`);
     try {
+      const targetMood: PetMood = activeCategory?.mood ?? "remind";
       const payload = await reminderApi.testPetPhrase({
         phraseId: overrideText ? null : entry.id,
         text: raw,
         categoryId: entry.category_id,
-        mood: activeCategory?.mood ?? "remind",
+        mood: targetMood,
       });
-      onNotify(`桌宠试弹：${payload.subtitle}`);
+      const pack = resolvePreviewPack(entry.persona_id || selectedPersonaId);
+      const previewId = `phrase-${entry.id}-${++previewSeqRef.current}`;
+      const { mood, bubble } = buildLivePreviewBubble(payload, pack, targetMood, previewId);
+      setLivePreview({
+        id: previewId,
+        pack,
+        mood,
+        bubble,
+        replayOnDesktop: async () => {
+          await reminderApi.testPetPhrase({
+            phraseId: overrideText ? null : entry.id,
+            text: raw,
+            categoryId: entry.category_id,
+            mood: targetMood,
+          });
+        },
+      });
     } catch (err) {
       onError(`试弹失败：${String(err)}`);
     } finally {
@@ -844,7 +944,6 @@ export function ReminderCenterView({
                           type="button"
                           role="radio"
                           aria-checked={active}
-                          disabled={savingGlobal}
                           onClick={() =>
                             void commitGlobalConfig(
                               { ...globalCfg, intensity: opt.value },
@@ -880,7 +979,6 @@ export function ReminderCenterView({
                     </div>
                     <ToggleSwitch
                       checked={globalCfg.quiet_hours_enabled}
-                      disabled={savingGlobal}
                       ariaLabel="启用勿扰时段"
                       onToggle={() =>
                         void commitGlobalConfig(
@@ -898,7 +996,7 @@ export function ReminderCenterView({
                       <input
                         type="text"
                         aria-label="勿扰开始时间"
-                        disabled={!globalCfg.quiet_hours_enabled || savingGlobal}
+                        disabled={!globalCfg.quiet_hours_enabled}
                         value={quietStartDraft}
                         onChange={(e) => setQuietStartDraft(e.target.value)}
                         onBlur={() => void handleGlobalFieldBlur("quiet_hours_start")}
@@ -928,7 +1026,7 @@ export function ReminderCenterView({
                       <input
                         type="text"
                         aria-label="勿扰结束时间"
-                        disabled={!globalCfg.quiet_hours_enabled || savingGlobal}
+                        disabled={!globalCfg.quiet_hours_enabled}
                         value={quietEndDraft}
                         onChange={(e) => setQuietEndDraft(e.target.value)}
                         onBlur={() => void handleGlobalFieldBlur("quiet_hours_end")}
@@ -976,7 +1074,6 @@ export function ReminderCenterView({
                     </span>
                     <ToggleSwitch
                       checked={globalCfg.paused_all}
-                      disabled={savingGlobal}
                       ariaLabel="暂停全部提醒"
                       onToggle={() =>
                         void commitGlobalConfig(
@@ -1007,7 +1104,7 @@ export function ReminderCenterView({
                   </div>
                   <ToggleSwitch
                     checked={globalCfg.quiet_hours_allow_critical}
-                    disabled={savingGlobal || !globalCfg.quiet_hours_enabled}
+                    disabled={!globalCfg.quiet_hours_enabled}
                     ariaLabel="勿扰时放行紧急提醒"
                     onToggle={() =>
                       void commitGlobalConfig({
@@ -1029,7 +1126,6 @@ export function ReminderCenterView({
                   </div>
                   <ToggleSwitch
                     checked={globalCfg.focus_suppress_ambient}
-                    disabled={savingGlobal}
                     ariaLabel="专注时压低闲聊"
                     onToggle={() =>
                       void commitGlobalConfig({
@@ -1176,7 +1272,6 @@ export function ReminderCenterView({
                             </Tooltip>
                             <ToggleSwitch
                               checked={rule.enabled}
-                              disabled={isBusy}
                               ariaLabel={`开关规则 ${rule.label}`}
                               onToggle={() =>
                                 void commitRulePatch(
@@ -1428,7 +1523,7 @@ export function ReminderCenterView({
                   </h2>
                 </div>
                 <span className="text-[11.5px] text-[var(--text-muted)]">
-                  按形象与规则定制桌宠台词，点「试一下」直接看桌宠弹出效果
+                  按形象与规则定制桌宠台词，点「试一下」立即在右下角实时试看桌宠效果
                 </span>
               </div>
 
@@ -1898,6 +1993,84 @@ export function ReminderCenterView({
           </>
         )}
       </div>
+
+      {/* Floating Live Pet Preview Stage — mirrors real desktop pet 1:1 right inside Workbench */}
+      {livePreview && (() => {
+        const media = resolvePackMediaForMood(livePreview.pack, livePreview.mood);
+        return (
+          <div
+            data-live-pet-stage="true"
+            onMouseEnter={() => setPreviewHovered(true)}
+            onMouseLeave={() => setPreviewHovered(false)}
+            className="fixed bottom-6 right-7 z-[960] pointer-events-none flex flex-col items-end"
+          >
+            <div className="pointer-events-auto mr-14 mb-1">
+              <PetSpeechBubble
+                bubble={livePreview.bubble}
+                pack={livePreview.pack}
+                placement="top-left"
+                compact
+                frosted
+                onClose={() => setLivePreview(null)}
+                onHoverChange={setPreviewHovered}
+              />
+            </div>
+
+            <div className="pointer-events-auto flex flex-col items-center">
+              <div
+                key={livePreview.id}
+                className="pet-bounce relative w-[140px] h-[140px] flex items-center justify-center"
+              >
+                <div
+                  aria-hidden="true"
+                  className="absolute inset-3 rounded-full pointer-events-none"
+                  style={{
+                    background:
+                      "radial-gradient(circle, rgba(14,16,22,0.52) 0%, rgba(14,16,22,0.18) 54%, transparent 76%)",
+                  }}
+                />
+                <PetMedia
+                  videoUrl={media.videoUrl}
+                  imageUrl={media.imageUrl}
+                  alt={livePreview.pack.name}
+                  active={true}
+                  width={140}
+                  height={140}
+                  orbSize={92}
+                />
+              </div>
+
+              <div className="mt-1 lg-popover rounded-full pl-3 pr-1.5 py-1 flex items-center gap-2 text-[11.5px] text-[var(--text-secondary)]">
+                <span className="w-1.5 h-1.5 rounded-full bg-[var(--ok)] shrink-0" />
+                <span className="font-medium text-[var(--text-primary)] whitespace-nowrap">
+                  {livePreview.pack.name} · {MOOD_LABELS[livePreview.mood]}
+                </span>
+                {onCollapseToPet && (
+                  <Tooltip label="收起主界面，并在真实桌面桌宠上立即实弹一次" side="top">
+                    <button
+                      type="button"
+                      disabled={collapsingPreview}
+                      onClick={() => void handleDesktopReplay()}
+                      className="h-6 px-2 rounded-full inline-flex items-center gap-1 text-[11px] font-semibold bg-[var(--accent)] text-[var(--text-on-accent)] hover:opacity-90 transition-opacity cursor-pointer whitespace-nowrap disabled:opacity-50"
+                    >
+                      <Minimize2 className="w-3 h-3" />
+                      桌面实弹
+                    </button>
+                  </Tooltip>
+                )}
+                <button
+                  type="button"
+                  aria-label="关闭实时桌宠预览"
+                  onClick={() => setLivePreview(null)}
+                  className="w-6 h-6 rounded-full inline-flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] transition-colors cursor-pointer shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </section>
   );
 }

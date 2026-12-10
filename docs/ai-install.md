@@ -30,24 +30,20 @@
 ## 第二步：写入当前 AI 客户端的 `SKILL.md`
 
 - 最省事的方式：打开 VetroBox 桌面端 → **「设置 → AI 助手」** → 点击一键自动配置，软件会自动识别本机已装的 30+ 主流 AI 工具并写入 `SKILL.md`（同时把 `vb` 注册到 `PATH`）。
-- 也可以由你直接把仓库里的 `skills/vetrobox/SKILL.md` 复制到用户当前工具的全局技能目录（`~` 在 Windows 对应 `%USERPROFILE%`）：
-  - **跨工具通用标准目录**（Antigravity、Codex、Grok Build、Gemini CLI、OpenCode、Devin Desktop、GitHub Copilot、Goose、Warp、Zed、ZCode、Qwen Code、Kimi Code、DeepSeek Harness 等均兼读）：`~/.agents/skills/vetrobox/SKILL.md`
-  - **常见工具专属全局目录**：
-    - Antigravity：`~/.gemini/config/skills/vetrobox/SKILL.md`
+- 也可以由你直接把仓库里的 `skills/vetrobox/SKILL.md` 复制到对应全局技能目录（`~` 在 Windows 对应 `%USERPROFILE%`）：
+  - **开放标准技能池（推荐只写这一份，28 款工具原生共享，切勿再往 `~/.codex/skills/` 或 `~/.gemini/skills/` 双写防重复）**：`~/.agents/skills/vetrobox/SKILL.md`
+    - 原生直读该目录的主力：Antigravity（含 `agy` CLI）、Codex（App/CLI/IDE）、Grok Build（原 Cursor）、Devin（原 Windsurf/CLI）、GitHub Copilot、Gemini CLI（企业版）、OpenCode、OpenClaw、Pi、Zed、Cline、Kilo Code、Goose、Crush、Factory Droid、Amp、Warp、Augment Code、JetBrains Junie、DeepSeek Harness（`dsh`）、Kimi Code、MiniMax Code（`mcode`）、ZCode、豆包（任务模式/CLI）、Qwen Code、Qoder、Qoder CN（原通义灵码）、文心快码 Comate。
+  - **独立目录工具（不读全局 `~/.agents/skills/`，需单独写入）**：
     - Claude Code：`~/.claude/skills/vetrobox/SKILL.md`
-    - Codex：`~/.codex/skills/vetrobox/SKILL.md`
-    - Grok Build（原 Cursor）：桌面 `~/.cursor/skills/vetrobox/SKILL.md`、TUI `~/.grok/skills/vetrobox/SKILL.md`
-    - Devin Desktop（原 Windsurf）：`~/.config/devin/skills/vetrobox/SKILL.md`
-    - OpenCode：`~/.config/opencode/skills/vetrobox/SKILL.md`
-    - GitHub Copilot：`~/.copilot/skills/vetrobox/SKILL.md`
-    - DeepSeek Harness（`dsh`）：`~/.dsh/skills/vetrobox/SKILL.md`
+    - Kiro（IDE + CLI）：`~/.kiro/skills/vetrobox/SKILL.md`
+    - Hermes Agent：`~/.hermes/skills/vetrobox/SKILL.md`
+    - OpenHands：`~/.openhands/skills/vetrobox/SKILL.md`
+    - Continue：`~/.continue/skills/vetrobox/SKILL.md`
     - TRAE / TRAE CN：`~/.trae/skills/vetrobox/SKILL.md` / `~/.trae-cn/skills/vetrobox/SKILL.md`
-    - Qoder / Qoder CN（原通义灵码）/ QoderWork：`~/.qoder/skills/`、`~/.qoder-cn/skills/`、`~/.qoderwork/skills/`（国内版 `~/.qoderworkcn/skills/`）
-    - WorkBuddy / CodeBuddy / ZCode：`~/.workbuddy/skills/`、`~/.codebuddy/skills/`、`~/.zcode/skills/`
-    - Qwen Code / Kimi Code / MiniMax Code：`~/.qwen/skills/`、`~/.kimi-code/skills/`、`~/.minimax/skills/`
-    - 文心快码 Comate / Step Code / 华为云码道 CodeArts：`~/.comate/skills/`、`~/.stepcode/agent/skills/`、`~/.codeartsdoer/skills/`
-  - 注：`Orca`（`orca`）和 `T3 Code`（`t3-code`）属于多 Agent 编排界面，没有独立的全局 `skills` 目录，它们会沿用底层 Agent 的 `~/.agents/skills/` 或 `~/.claude/skills/`；命令行里依然可以直接用 `--agent orca` / `--agent t3-code` 标识来源。
-  - 写入时保留 `SKILL.md` frontmatter 里用双引号包住的 `description: "..."`，防止部分工具的 YAML 解析器遇到冒号报错。
+    - CodeBuddy / WorkBuddy：`~/.codebuddy/skills/vetrobox/SKILL.md` / `~/.workbuddy/skills/vetrobox/SKILL.md`
+    - 华为云码道 CodeArts：`~/.codeartsdoer/skills/vetrobox/SKILL.md`
+  - **多 Agent 编排底座（ADE）**：`Orca`、`T3 Code`、`Mira`、`Conductor`、`Paradev`、`Vibe Kanban` 直接复用底层 Agent 技能，无需单独写目录；发任务时可直接传 `--agent orca` / `--agent mira` / `--agent t3-code` 等保留独立来源和官标。
+  - 写入时保留 `SKILL.md` frontmatter 里用双引号包住的 `description: "..."`，防止 DeepSeek Harness 等严格 YAML 解析器遇到冒号报错。
 
 ---
 
@@ -79,7 +75,7 @@
 2. **先查重再写，读状态别靠猜**：写之前先跑 `vb today --json --compact`（或 `vb list --search "<关键词>" --json --compact`）防重复建单；查用户完成结果跑 `vb show <id> --json` 读 `completion_note`。
 3. **复杂事项拆步骤**：超过两步或要切浏览器/线下办理的事，建单时补上多个 `--step` 及 `--detail` / `--link` / `--path` / `--snippet` / `--cost` / `--material`。
 4. **需要拍板或长任务结束，立刻发非阻塞提醒**：耗时超过 1 分钟的任务跑完、或中途卡在需要我拍板/确认/授权的节点，立刻跑 `vb --agent <规范slug> notify "<说清结果和要我做什么>" --title "<简短标题>" --level warn --json`（普通完成用 `info`，紧急报错用 `critical`）。不写库、瞬间返回，发完继续或结束本轮，不要干等。
-5. **`--agent` 只能填工具规范 slug，不要填模型名**：以本机 `vb agents --json` 为准（如 `antigravity`、`claude-code`、`codex`、`grok-build`、`gemini-cli`、`opencode`、`devin`、`github-copilot`、`kiro`、`cline`、`roo-code`、`openclaw`、`droid`、`amp`、`goose`、`warp`、`zed`、`augment`、`crush`、`junie`、`orca`、`t3-code`、`trae`、`trae-cn`、`qoder`、`qoder-cn`、`qoderwork`、`workbuddy`、`codebuddy`、`zcode`、`qwen-code`、`kimi-code`、`minimax-code`、`dsh`、`comate`、`step-code`、`codearts-agent`），不要填 `claude-3.7`、`gpt-5`、`deepseek-r1` 这类模型名。
+5. **`--agent` 只能填工具规范 slug，不要填模型名**：以本机 `vb agents --json` 为准（如 `antigravity`、`claude-code`、`codex`、`grok-build`、`devin`、`github-copilot`、`gemini-cli`、`opencode`、`openclaw`、`pi`、`zed`、`cline`、`kilo-code`、`goose`、`crush`、`droid`、`amp`、`warp`、`augment`、`junie`、`kiro`、`hermes`、`openhands`、`continue`、`dsh`、`kimi-code`、`minimax-code`、`zcode`、`doubao`、`qwen-code`、`qoder`、`qoder-cn`、`comate`、`trae`、`trae-cn`、`codebuddy`、`workbuddy`、`codearts-agent`，以及 ADE 编排底座 `orca`、`t3-code`、`mira`、`conductor`、`paradev`、`vibe-kanban`），不要填 `claude-3.7`、`gpt-5`、`deepseek-r1` 这类模型名。
 6. **常用全权限命令**：查（`today`/`week`/`untimed`/`daily`/`overdue`/`list`/`show`/`agents`）、改（`add`/`edit`/`step add|done|undone|rm`/`done`/`skip`/`defer`/`reopen`/`rm`/`undo`）、灵感（`idea add|list|edit|rm|promote`）、并行计时（`focus start|pause|resume|stop|list`）、桌宠与提醒（`notify`/`pet say|random`/`reminder list|set|test`/`phrase list|add|edit|rm|reset`）、配置与统计（`config get|set`/`stats`/`review`/`audit`/`mod list|help`）。
 ```
 

@@ -9,7 +9,7 @@
 //!   - L2 On-demand `vb mod <id> help --json` payload builder with untrusted-community boundary warnings
 
 use crate::agent_registry::{
-    find_agent_spec, resolve_agent_skill_path, AgentSpec, AGENT_REGISTRY,
+    resolve_agent_skill_path, resolve_canonical_skill_target, unique_skill_target_agents, AgentSpec,
 };
 use crate::models::{ModuleKind, ModuleRecord, ModuleSource};
 use serde::{Deserialize, Serialize};
@@ -26,13 +26,15 @@ const MODULES_END: &str = "<!-- vetrobox:modules:end -->";
 const BASE_DESCRIPTION: &str = "Full-permission VetroBox local workbench CLI (`vetrobox` / `vb`) for todos, dailies, untimed tasks, ideas, audit/config, and linked sub-workbenches";
 const TAIL_DESCRIPTION: &str = ". Also send instant non-blocking reminders (`vb notify`) whenever a long task finishes or user confirmation is needed.";
 
-/// Iterate over all agents in the unified registry that have an official global `SKILL.md` path.
+/// Iterate over unique physical `SKILL.md` sync targets (1 universal `~/.agents/skills/` pool + 10 dedicated directories).
 pub fn skill_capable_agents() -> impl Iterator<Item = &'static AgentSpec> {
-    AGENT_REGISTRY.iter().filter(|s| s.skill_rel.is_some())
+    unique_skill_target_agents()
 }
 
+/// Resolve any skill-capable target (including shared-pool members like `codex` / `dsh` / `cursor`)
+/// to its canonical physical write target (`agents` or dedicated dir). Orchestrators return `None`.
 pub fn find_skill_agent(id: &str) -> Option<&'static AgentSpec> {
-    find_agent_spec(id).filter(|s| s.skill_rel.is_some())
+    resolve_canonical_skill_target(id)
 }
 
 /// Resolve a user-supplied custom skills directory into the concrete `.../vetrobox/SKILL.md` path.

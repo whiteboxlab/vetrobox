@@ -49,47 +49,16 @@ description: "Full-permission VetroBox local workbench CLI (`vetrobox` / `vb`) f
 
 ## 三、`--agent` 规范枚举表（只能填工具名，不能填模型名）
 
-所有写入、提醒和信号命令都应带上 `--agent <slug>`（若环境变量 `VETROBOX_AGENT` 已设可省）。**必须填你当前运行的客户端/工具（harness）规范 slug，绝不要填模型名**（不要传 `claude-3.7`、`gpt-5`、`gemini-2.5-pro`、`deepseek-r1`、`qwen-max`、`doubao` 等模型或聊天应用名）。需要核对本机最新名单时直接跑 `vb agents --json`。
+所有写入、提醒和信号命令都应带上 `--agent <slug>`（若环境变量 `VETROBOX_AGENT` 已设可省）。**必须填你当前运行的客户端/工具（harness 或 ADE）规范 slug，绝不要填模型名**（不要传 `claude-3.7`、`gpt-5`、`gemini-2.5-pro`、`deepseek-r1`、`qwen-max` 等模型名）。需要核对本机最新名单时直接跑 `vb agents --json`。
 
-- **海外主流与编排工具（22 个）**：
-  - `antigravity`（Antigravity）
-  - `claude-code`（Claude Code）
-  - `codex`（Codex）
-  - `grok-build`（Grok Build，原 Cursor）
-  - `gemini-cli`（Gemini CLI）
-  - `opencode`（OpenCode）
-  - `devin`（Devin Desktop，原 Windsurf）
-  - `github-copilot`（GitHub Copilot）
-  - `kiro`（Kiro）
-  - `cline`（Cline）
-  - `roo-code`（Roo Code）
-  - `openclaw`（OpenClaw）
-  - `droid`（Factory Droid）
-  - `amp`（Amp）
-  - `goose`（Goose）
-  - `warp`（Warp）
-  - `zed`（Zed）
-  - `augment`（Augment Code）
-  - `crush`（Crush）
-  - `junie`（Junie）
-  - `orca`（Orca 编排底座）
-  - `t3-code`（T3 Code 编排控制面）
-- **国内主流工具（15 个）**：
-  - `trae`（TRAE）
-  - `trae-cn`（TRAE CN）
-  - `qoder`（Qoder）
-  - `qoder-cn`（Qoder CN，原通义灵码）
-  - `qoderwork`（QoderWork）
-  - `workbuddy`（WorkBuddy）
-  - `codebuddy`（CodeBuddy / 腾讯云代码助手）
-  - `zcode`（ZCode）
-  - `qwen-code`（Qwen Code）
-  - `kimi-code`（Kimi Code CLI）
-  - `minimax-code`（MiniMax Code / `mcode`）
-  - `dsh`（DeepSeek Harness）
-  - `comate`（文心快码 Comate）
-  - `step-code`（Step Code）
-  - `codearts-agent`（华为云码道 CodeArts）
+- **海外主流编码 Agent（24 个）**：
+  - 共享 `~/.agents/skills/`（19 个）：`antigravity`（Antigravity / `agy` CLI）、`codex`（Codex 桌面/CLI/IDE）、`grok-build`（Grok Build，原 Cursor）、`devin`（Devin 桌面/CLI，原 Windsurf）、`github-copilot`（GitHub Copilot）、`gemini-cli`（Gemini CLI 企业版）、`opencode`（OpenCode）、`openclaw`（OpenClaw）、`pi`（Pi）、`zed`（Zed）、`cline`（Cline）、`kilo-code`（Kilo Code）、`goose`（Goose）、`crush`（Crush）、`droid`（Factory Droid）、`amp`（Amp）、`warp`（Warp）、`augment`（Augment Code）、`junie`（JetBrains Junie）
+  - 独立目录（5 个）：`claude-code`（Claude Code）、`kiro`（Kiro）、`hermes`（Hermes Agent）、`openhands`（OpenHands）、`continue`（Continue）
+- **国内主流编码与桌面 Agent（14 个）**：
+  - 共享 `~/.agents/skills/`（9 个）：`dsh`（DeepSeek Harness）、`kimi-code`（Kimi Code）、`minimax-code`（MiniMax Code / `mcode`）、`zcode`（ZCode）、`doubao`（豆包任务模式/CLI）、`qwen-code`（Qwen Code）、`qoder`（Qoder）、`qoder-cn`（Qoder CN，原通义灵码）、`comate`（文心快码 Comate）
+  - 独立目录（5 个）：`trae`（TRAE）、`trae-cn`（TRAE CN）、`codebuddy`（CodeBuddy / 腾讯云代码助手）、`workbuddy`（WorkBuddy）、`codearts-agent`（华为云码道 CodeArts）
+- **多 Agent 编排底座 ADE（6 个，复用底层 Agent 的 Skill，发任务时可独立填自己以显示对应图标）**：
+  - `orca`（Orca）、`t3-code`（T3 Code）、`mira`（Mira）、`conductor`（Conductor）、`paradev`（Paradev，原 Superset）、`vibe-kanban`（Vibe Kanban）
 
 如果当前宿主工具不在上表，传该工具简短的小写英文短名即可，后端会自动清洗保留，同样不要填模型名。
 

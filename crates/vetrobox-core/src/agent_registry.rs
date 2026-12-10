@@ -1,12 +1,47 @@
-//! Single-source-of-truth 2026-12 AI Agent / Harness Registry & Multi-Strength Resolver.
+//! Single-source-of-truth 2026-12 verified AI Agent / Harness & ADE Registry.
 //!
-//! Shared across:
-//!   1. `skill_sync` & Tauri AI integration installer (global `SKILL.md` directory sync)
-//!   2. CLI `--agent <slug>` & Store write-path normalization (items, ideas, signals, notify)
-//!   3. Frontend task cards, detail drawers & `vb agents --json`
+//! Decouples two orthogonal concerns cleanly via `SkillMode`:
+//!   1. **Skill sync target (`skill_mode`)**:
+//!      - `Universal` (`agents`) + `SharedAgents` (28 mainstream tools): all natively read
+//!        `~/.agents/skills/vetrobox/SKILL.md` — 1 canonical write covers all 28 with ZERO
+//!        duplicate picker rows (Codex) or shadow warnings (Factory Droid / Antigravity).
+//!      - `Dedicated` (10 mainstream tools): verified by 2026-12 source/binary NOT to read
+//!        global `~/.agents/skills/`; each owns an isolated write target.
+//!      - `Orchestrator` (6 ADEs: Orca, T3 Code, Mira, Conductor, Paradev, Vibe Kanban):
+//!        orchestrate underlying agents with no independent global skill dir.
+//!   2. **Task attribution & brand icon (`--agent <slug>`)**:
+//!      ALL 45 entries have first-class canonical slugs, strong alias normalization, and
+//!      offline official icons — ADEs and agents work side-by-side without conflict.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillMode {
+    /// Canonical `~/.agents/skills/` anchor itself (`agents`).
+    Universal,
+    /// Natively reads `~/.agents/skills/` — covered automatically by the shared pool.
+    SharedAgents,
+    /// Does not read global `~/.agents/skills/` — requires its own dedicated directory.
+    Dedicated,
+    /// Multi-agent ADE / control plane — orchestrates underlying agents; identity & icon only.
+    Orchestrator,
+}
+
+impl SkillMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            SkillMode::Universal => "universal",
+            SkillMode::SharedAgents => "shared_agents",
+            SkillMode::Dedicated => "dedicated",
+            SkillMode::Orchestrator => "orchestrator",
+        }
+    }
+}
+
+pub const SHARED_AGENTS_SKILL_REL: &str = ".agents/skills/vetrobox/SKILL.md";
 
 #[derive(Debug, Clone, Copy)]
 pub struct AgentSpec {
@@ -18,13 +53,15 @@ pub struct AgentSpec {
     pub vendor: &'static str,
     pub homepage: &'static str,
     pub form_factor: &'static str,
+    pub skill_mode: SkillMode,
     pub aliases: &'static [&'static str],
     /// Home-relative directories/files probed to detect local installation (zero hardcoded user paths).
     pub probe_dirs: &'static [&'static str],
-    /// Primary home-relative `SKILL.md` path (`None` for orchestrators without an independent global skill dir).
+    /// Primary home-relative `SKILL.md` path (`None` for orchestrators).
     pub skill_rel: Option<&'static str>,
-    /// Optional legacy/regional fallback `(probe_dir, skill_rel)` used when primary probe dir is absent.
-    pub alt_skill_rels: &'static [(&'static str, &'static str)],
+    /// Legacy/redundant home-relative `vetrobox/SKILL.md` paths that may cause duplicates when
+    /// `~/.agents/skills/vetrobox/SKILL.md` is active (never written to, only detected for cleanup).
+    pub legacy_skill_rels: &'static [&'static str],
     /// Home-relative global rules / `AGENTS.md` path (informational).
     pub rules_rel: Option<&'static str>,
     pub icon_key: &'static str,
@@ -39,6 +76,7 @@ pub struct AgentSpecDto {
     pub vendor: String,
     pub homepage: String,
     pub form_factor: String,
+    pub skill_mode: SkillMode,
     pub aliases: Vec<String>,
     pub probe_dirs: Vec<String>,
     pub skill_rel: Option<String>,
@@ -57,6 +95,7 @@ impl From<&AgentSpec> for AgentSpecDto {
             vendor: s.vendor.to_string(),
             homepage: s.homepage.to_string(),
             form_factor: s.form_factor.to_string(),
+            skill_mode: s.skill_mode,
             aliases: s.aliases.iter().map(|a| (*a).to_string()).collect(),
             probe_dirs: s.probe_dirs.iter().map(|p| (*p).to_string()).collect(),
             skill_rel: s.skill_rel.map(str::to_string),
@@ -78,32 +117,41 @@ pub struct ResolvedAgent {
     pub matched_by: String,
 }
 
-/// Canonical 38-entry 2026-12 verified Agent / Harness Registry (1 universal + 20 global + 2 orchestrators + 15 domestic).
+/// Curated 45-entry 2026-12 verified Agent / Harness & ADE Registry:
+/// 1 universal shared pool anchor + 28 shared-standard tools + 10 dedicated-dir tools + 6 ADE orchestrators.
 pub const AGENT_REGISTRY: &[AgentSpec] = &[
-    // ---- Universal Open Standard (1) ----
+    // =========================================================================
+    // 1. Universal Open Standard Shared Pool Anchor (1)
+    // =========================================================================
     AgentSpec {
         slug: "agents",
-        name: "Agent Skills 通用",
+        name: "开放标准技能池 (~/.agents)",
         short_label: "Agents",
         category: "universal",
         vendor: "Agent Skills Open Standard",
         homepage: "https://agentskills.io",
         form_factor: "hybrid",
+        skill_mode: SkillMode::Universal,
         aliases: &[
             "agent-skills",
             "agentskills",
             "universal",
             "universal-skills",
+            "shared",
             "shared-skills",
             "aaif",
         ],
         probe_dirs: &[".agents"],
-        skill_rel: Some(".agents/skills/vetrobox/SKILL.md"),
-        alt_skill_rels: &[],
+        skill_rel: Some(SHARED_AGENTS_SKILL_REL),
+        legacy_skill_rels: &[],
         rules_rel: Some(".agents/AGENTS.md"),
         icon_key: "agents",
     },
-    // ---- Global Agents / Harnesses (20) ----
+
+    // =========================================================================
+    // 2. Shared Standard Tools — Natively Read `~/.agents/skills/` (28)
+    //    Global Flagship & OSS (19) + Domestic Mainstream (9)
+    // =========================================================================
     AgentSpec {
         slug: "antigravity",
         name: "Antigravity",
@@ -112,6 +160,7 @@ pub const AGENT_REGISTRY: &[AgentSpec] = &[
         vendor: "Google",
         homepage: "https://antigravity.google",
         form_factor: "hybrid",
+        skill_mode: SkillMode::SharedAgents,
         aliases: &[
             "agy",
             "agy-cli",
@@ -124,31 +173,13 @@ pub const AGENT_REGISTRY: &[AgentSpec] = &[
             ".gemini/antigravity-cli",
             "AppData/Local/Programs/antigravity",
         ],
-        skill_rel: Some(".gemini/config/skills/vetrobox/SKILL.md"),
-        alt_skill_rels: &[],
+        skill_rel: Some(SHARED_AGENTS_SKILL_REL),
+        legacy_skill_rels: &[
+            ".gemini/skills/vetrobox/SKILL.md",
+            ".gemini/config/skills/vetrobox/SKILL.md",
+        ],
         rules_rel: Some(".gemini/AGENTS.md"),
         icon_key: "antigravity",
-    },
-    AgentSpec {
-        slug: "claude-code",
-        name: "Claude Code",
-        short_label: "Claude",
-        category: "global",
-        vendor: "Anthropic",
-        homepage: "https://claude.com/product/claude-code",
-        form_factor: "hybrid",
-        aliases: &[
-            "claude",
-            "claudecode",
-            "claude_code",
-            "claude-cli",
-            "anthropic",
-        ],
-        probe_dirs: &[".claude"],
-        skill_rel: Some(".claude/skills/vetrobox/SKILL.md"),
-        alt_skill_rels: &[],
-        rules_rel: Some(".claude/CLAUDE.md"),
-        icon_key: "claude-code",
     },
     AgentSpec {
         slug: "codex",
@@ -158,10 +189,17 @@ pub const AGENT_REGISTRY: &[AgentSpec] = &[
         vendor: "OpenAI",
         homepage: "https://openai.com/codex",
         form_factor: "hybrid",
-        aliases: &["codex-cli", "openai-codex", "codex-app", "openai"],
+        skill_mode: SkillMode::SharedAgents,
+        aliases: &[
+            "codex-cli",
+            "codex-app",
+            "openai-codex",
+            "openai",
+            "chatgpt",
+        ],
         probe_dirs: &[".codex"],
-        skill_rel: Some(".codex/skills/vetrobox/SKILL.md"),
-        alt_skill_rels: &[],
+        skill_rel: Some(SHARED_AGENTS_SKILL_REL),
+        legacy_skill_rels: &[".codex/skills/vetrobox/SKILL.md"],
         rules_rel: Some(".codex/AGENTS.md"),
         icon_key: "codex",
     },
@@ -170,84 +208,42 @@ pub const AGENT_REGISTRY: &[AgentSpec] = &[
         name: "Grok Build",
         short_label: "Grok",
         category: "global",
-        vendor: "xAI / SpaceXSI",
-        homepage: "https://cursor.com",
+        vendor: "xAI / SpaceX",
+        homepage: "https://docs.grok.com/build",
         form_factor: "hybrid",
-        aliases: &[
-            "cursor",
-            "cursor-ide",
-            "cursor-agent",
-            "cursor-cli",
-            "grok",
-            "grokbuild",
-            "grok_build",
-            "grok-tui",
-            "anysphere",
-            "xai",
+        skill_mode: SkillMode::SharedAgents,
+        aliases: &["grok", "grokbuild", "grok-cli", "cursor", "cursor-ide", "cursor-cli"],
+        probe_dirs: &[".grok", ".cursor"],
+        skill_rel: Some(SHARED_AGENTS_SKILL_REL),
+        legacy_skill_rels: &[
+            ".cursor/skills/vetrobox/SKILL.md",
+            ".grok/skills/vetrobox/SKILL.md",
         ],
-        probe_dirs: &[".cursor", ".grok"],
-        skill_rel: Some(".cursor/skills/vetrobox/SKILL.md"),
-        alt_skill_rels: &[(".grok", ".grok/skills/vetrobox/SKILL.md")],
-        rules_rel: Some(".agents/AGENTS.md"),
+        rules_rel: Some(".cursor/AGENTS.md"),
         icon_key: "grok-build",
     },
     AgentSpec {
-        slug: "gemini-cli",
-        name: "Gemini CLI",
-        short_label: "Gemini",
-        category: "global",
-        vendor: "Google",
-        homepage: "https://geminicli.com",
-        form_factor: "cli",
-        aliases: &["gemini", "geminicli", "gemini_cli", "google-gemini"],
-        probe_dirs: &[".gemini/skills", ".gemini/settings.json"],
-        skill_rel: Some(".gemini/skills/vetrobox/SKILL.md"),
-        alt_skill_rels: &[],
-        rules_rel: Some(".gemini/GEMINI.md"),
-        icon_key: "gemini-cli",
-    },
-    AgentSpec {
-        slug: "opencode",
-        name: "OpenCode",
-        short_label: "OpenCode",
-        category: "global",
-        vendor: "SST / Anomaly",
-        homepage: "https://opencode.ai",
-        form_factor: "hybrid",
-        aliases: &["open-code", "open_code", "sst-opencode", "sst/opencode"],
-        probe_dirs: &[".config/opencode", ".opencode"],
-        skill_rel: Some(".config/opencode/skills/vetrobox/SKILL.md"),
-        alt_skill_rels: &[],
-        rules_rel: Some(".config/opencode/AGENTS.md"),
-        icon_key: "opencode",
-    },
-    AgentSpec {
         slug: "devin",
-        name: "Devin Desktop",
+        name: "Devin",
         short_label: "Devin",
         category: "global",
-        vendor: "Cognition AI",
-        homepage: "https://devin.ai",
+        vendor: "Cognition",
+        homepage: "https://devin.ai/desktop",
         form_factor: "hybrid",
+        skill_mode: SkillMode::SharedAgents,
         aliases: &[
-            "windsurf",
             "devin-desktop",
             "devin-cli",
             "devin-local",
+            "windsurf",
             "codeium",
             "cascade",
-            "cognition",
         ],
-        probe_dirs: &[
-            ".config/devin",
-            "AppData/Roaming/devin",
-            ".codeium/windsurf",
-            ".windsurf",
-        ],
-        skill_rel: Some(".config/devin/skills/vetrobox/SKILL.md"),
-        alt_skill_rels: &[
-            (".codeium/windsurf", ".codeium/windsurf/skills/vetrobox/SKILL.md"),
-            ("AppData/Roaming/devin", "AppData/Roaming/devin/skills/vetrobox/SKILL.md"),
+        probe_dirs: &[".config/devin", "AppData/Roaming/devin", ".codeium/windsurf", ".windsurf"],
+        skill_rel: Some(SHARED_AGENTS_SKILL_REL),
+        legacy_skill_rels: &[
+            ".config/devin/skills/vetrobox/SKILL.md",
+            ".codeium/windsurf/skills/vetrobox/SKILL.md",
         ],
         rules_rel: Some(".config/devin/AGENTS.md"),
         icon_key: "devin",
@@ -260,143 +256,77 @@ pub const AGENT_REGISTRY: &[AgentSpec] = &[
         vendor: "GitHub",
         homepage: "https://github.com/features/copilot",
         form_factor: "hybrid",
-        aliases: &[
-            "copilot",
-            "copilot-cli",
-            "gh-copilot",
-            "github_copilot",
-            "ghcopilot",
-        ],
+        skill_mode: SkillMode::SharedAgents,
+        aliases: &["copilot", "copilot-cli", "gh-copilot", "github_copilot"],
         probe_dirs: &[".copilot"],
-        skill_rel: Some(".copilot/skills/vetrobox/SKILL.md"),
-        alt_skill_rels: &[],
+        skill_rel: Some(SHARED_AGENTS_SKILL_REL),
+        legacy_skill_rels: &[".copilot/skills/vetrobox/SKILL.md"],
         rules_rel: Some(".copilot/copilot-instructions.md"),
         icon_key: "github-copilot",
     },
     AgentSpec {
-        slug: "kiro",
-        name: "Kiro",
-        short_label: "Kiro",
+        slug: "gemini-cli",
+        name: "Gemini CLI",
+        short_label: "Gemini",
         category: "global",
-        vendor: "AWS",
-        homepage: "https://kiro.dev",
-        form_factor: "hybrid",
-        aliases: &["aws-kiro", "kiro-ide", "kiro-cli", "kiro.dev"],
-        probe_dirs: &[".kiro"],
-        skill_rel: Some(".kiro/skills/vetrobox/SKILL.md"),
-        alt_skill_rels: &[],
-        rules_rel: Some(".kiro/steering"),
-        icon_key: "kiro",
+        vendor: "Google Cloud",
+        homepage: "https://geminicli.com",
+        form_factor: "cli",
+        skill_mode: SkillMode::SharedAgents,
+        aliases: &["gemini", "geminicli", "gemini_cli", "google-gemini"],
+        probe_dirs: &[".gemini/settings.json"],
+        skill_rel: Some(SHARED_AGENTS_SKILL_REL),
+        legacy_skill_rels: &[".gemini/skills/vetrobox/SKILL.md"],
+        rules_rel: Some(".gemini/GEMINI.md"),
+        icon_key: "gemini-cli",
     },
     AgentSpec {
-        slug: "cline",
-        name: "Cline",
-        short_label: "Cline",
+        slug: "opencode",
+        name: "OpenCode",
+        short_label: "OpenCode",
         category: "global",
-        vendor: "Cline Bot Inc.",
-        homepage: "https://cline.bot",
+        vendor: "Anomaly / OpenCode",
+        homepage: "https://opencode.ai",
         form_factor: "hybrid",
-        aliases: &["cline-bot", "claude-dev", "cline-cli"],
-        probe_dirs: &[".cline"],
-        skill_rel: Some(".cline/skills/vetrobox/SKILL.md"),
-        alt_skill_rels: &[],
-        rules_rel: Some(".agents/AGENTS.md"),
-        icon_key: "cline",
-    },
-    AgentSpec {
-        slug: "roo-code",
-        name: "Roo Code",
-        short_label: "Roo",
-        category: "global",
-        vendor: "Roo Code Inc.",
-        homepage: "https://roocode.com",
-        form_factor: "ide",
-        aliases: &["roo", "roocode", "roo_code", "roo-cline", "roocline"],
-        probe_dirs: &[".roo"],
-        skill_rel: Some(".roo/skills/vetrobox/SKILL.md"),
-        alt_skill_rels: &[],
-        rules_rel: Some(".roo/rules"),
-        icon_key: "roo-code",
+        skill_mode: SkillMode::SharedAgents,
+        aliases: &["open-code", "opencode-cli", "sst-opencode"],
+        probe_dirs: &[".config/opencode", ".opencode"],
+        skill_rel: Some(SHARED_AGENTS_SKILL_REL),
+        legacy_skill_rels: &[".config/opencode/skills/vetrobox/SKILL.md"],
+        rules_rel: Some(".config/opencode/AGENTS.md"),
+        icon_key: "opencode",
     },
     AgentSpec {
         slug: "openclaw",
         name: "OpenClaw",
         short_label: "OpenClaw",
         category: "global",
-        vendor: "OpenClaw Community",
+        vendor: "OpenClaw",
         homepage: "https://openclaw.ai",
         form_factor: "hybrid",
+        skill_mode: SkillMode::SharedAgents,
         aliases: &["open-claw", "clawdbot", "moltbot", "clawd"],
-        probe_dirs: &[".openclaw"],
-        skill_rel: Some(".openclaw/skills/vetrobox/SKILL.md"),
-        alt_skill_rels: &[],
+        probe_dirs: &[".openclaw", ".clawdbot"],
+        skill_rel: Some(SHARED_AGENTS_SKILL_REL),
+        legacy_skill_rels: &[".openclaw/skills/vetrobox/SKILL.md"],
         rules_rel: Some(".openclaw/AGENTS.md"),
         icon_key: "openclaw",
     },
     AgentSpec {
-        slug: "droid",
-        name: "Factory Droid",
-        short_label: "Droid",
+        slug: "pi",
+        name: "Pi",
+        short_label: "Pi",
         category: "global",
-        vendor: "Factory AI",
-        homepage: "https://factory.com",
-        form_factor: "hybrid",
-        aliases: &["factory", "factory-droid", "factory-ai", "factory-cli"],
-        probe_dirs: &[".factory"],
-        skill_rel: Some(".factory/skills/vetrobox/SKILL.md"),
-        alt_skill_rels: &[],
-        rules_rel: Some(".factory/AGENTS.md"),
-        icon_key: "droid",
-    },
-    AgentSpec {
-        slug: "amp",
-        name: "Amp",
-        short_label: "Amp",
-        category: "global",
-        vendor: "Sourcegraph / Amp",
-        homepage: "https://ampcode.com",
-        form_factor: "hybrid",
-        aliases: &["ampcode", "amp-code", "amp-cli", "sourcegraph-amp"],
-        probe_dirs: &[".config/amp", ".amp", ".config/agents"],
-        skill_rel: Some(".config/agents/skills/vetrobox/SKILL.md"),
-        alt_skill_rels: &[],
-        rules_rel: Some(".config/amp/AGENTS.md"),
-        icon_key: "amp",
-    },
-    AgentSpec {
-        slug: "goose",
-        name: "Goose",
-        short_label: "Goose",
-        category: "global",
-        vendor: "Block",
-        homepage: "https://goose-docs.ai",
-        form_factor: "hybrid",
-        aliases: &[
-            "block-goose",
-            "goose-cli",
-            "goose-desktop",
-            "codename-goose",
-        ],
-        probe_dirs: &[".config/goose", ".goose", "AppData/Roaming/Block/goose"],
-        skill_rel: Some(".config/goose/skills/vetrobox/SKILL.md"),
-        alt_skill_rels: &[],
-        rules_rel: Some(".config/goose/AGENTS.md"),
-        icon_key: "goose",
-    },
-    AgentSpec {
-        slug: "warp",
-        name: "Warp",
-        short_label: "Warp",
-        category: "global",
-        vendor: "Warp",
-        homepage: "https://www.warp.dev",
-        form_factor: "desktop",
-        aliases: &["warp-terminal", "warp-dev", "oz", "warp-oz"],
-        probe_dirs: &[".warp"],
-        skill_rel: Some(".agents/skills/vetrobox/SKILL.md"),
-        alt_skill_rels: &[],
-        rules_rel: Some(".agents/AGENTS.md"),
-        icon_key: "warp",
+        vendor: "Earendil Works",
+        homepage: "https://shittycodingagent.ai",
+        form_factor: "cli",
+        skill_mode: SkillMode::SharedAgents,
+        aliases: &["pi-agent", "pi-cli", "pi-coding-agent"],
+        probe_dirs: &[".pi"],
+        skill_rel: Some(SHARED_AGENTS_SKILL_REL),
+        legacy_skill_rels: &[".pi/agent/skills/vetrobox/SKILL.md"],
+        rules_rel: Some(".pi/agent/AGENTS.md"),
+        icon_key: "pi",
     },
     AgentSpec {
         slug: "zed",
@@ -406,27 +336,64 @@ pub const AGENT_REGISTRY: &[AgentSpec] = &[
         vendor: "Zed Industries",
         homepage: "https://zed.dev",
         form_factor: "ide",
-        aliases: &["zed-editor", "zed-agent", "zed-ai"],
+        skill_mode: SkillMode::SharedAgents,
+        aliases: &["zed-ide", "zed-editor", "zed-agent"],
         probe_dirs: &[".config/zed", "AppData/Roaming/Zed"],
-        skill_rel: Some(".agents/skills/vetrobox/SKILL.md"),
-        alt_skill_rels: &[],
-        rules_rel: Some("AppData/Roaming/Zed/AGENTS.md"),
+        skill_rel: Some(SHARED_AGENTS_SKILL_REL),
+        legacy_skill_rels: &[],
+        rules_rel: None,
         icon_key: "zed",
     },
     AgentSpec {
-        slug: "augment",
-        name: "Augment Code",
-        short_label: "Augment",
+        slug: "cline",
+        name: "Cline",
+        short_label: "Cline",
         category: "global",
-        vendor: "Augment Code",
-        homepage: "https://www.augmentcode.com",
+        vendor: "Cline",
+        homepage: "https://cline.bot",
         form_factor: "hybrid",
-        aliases: &["auggie", "auggie-cli", "augment-code", "augmentcode"],
-        probe_dirs: &[".augment"],
-        skill_rel: Some(".augment/skills/vetrobox/SKILL.md"),
-        alt_skill_rels: &[],
-        rules_rel: Some(".augment/AGENTS.md"),
-        icon_key: "augment",
+        skill_mode: SkillMode::SharedAgents,
+        aliases: &["cline-cli", "cline-bot", "claude-dev"],
+        probe_dirs: &[".cline"],
+        skill_rel: Some(SHARED_AGENTS_SKILL_REL),
+        legacy_skill_rels: &[".cline/skills/vetrobox/SKILL.md"],
+        rules_rel: Some(".cline/AGENTS.md"),
+        icon_key: "cline",
+    },
+    AgentSpec {
+        slug: "kilo-code",
+        name: "Kilo Code",
+        short_label: "Kilo",
+        category: "global",
+        vendor: "Kilo",
+        homepage: "https://kilocode.ai",
+        form_factor: "hybrid",
+        skill_mode: SkillMode::SharedAgents,
+        aliases: &["kilo", "kilocode", "kilo-cli", "roo", "roo-code", "roocode"],
+        probe_dirs: &[".kilocode"],
+        skill_rel: Some(SHARED_AGENTS_SKILL_REL),
+        legacy_skill_rels: &[
+            ".kilocode/skills/vetrobox/SKILL.md",
+            ".roo/skills/vetrobox/SKILL.md",
+        ],
+        rules_rel: Some(".kilocode/AGENTS.md"),
+        icon_key: "kilo-code",
+    },
+    AgentSpec {
+        slug: "goose",
+        name: "Goose",
+        short_label: "Goose",
+        category: "global",
+        vendor: "AAIF / Block",
+        homepage: "https://block.github.io/goose",
+        form_factor: "hybrid",
+        skill_mode: SkillMode::SharedAgents,
+        aliases: &["block-goose", "goose-cli", "goose-desktop", "codename-goose"],
+        probe_dirs: &[".config/goose", "AppData/Roaming/Block/goose"],
+        skill_rel: Some(SHARED_AGENTS_SKILL_REL),
+        legacy_skill_rels: &[".config/goose/skills/vetrobox/SKILL.md"],
+        rules_rel: Some(".config/goose/AGENTS.md"),
+        icon_key: "goose",
     },
     AgentSpec {
         slug: "crush",
@@ -434,255 +401,142 @@ pub const AGENT_REGISTRY: &[AgentSpec] = &[
         short_label: "Crush",
         category: "global",
         vendor: "Charmbracelet",
-        homepage: "https://crush.charm.land",
+        homepage: "https://github.com/charmbracelet/crush",
         form_factor: "cli",
-        aliases: &["charm-crush", "charmbracelet-crush"],
+        skill_mode: SkillMode::SharedAgents,
+        aliases: &["charm-crush", "crush-cli"],
         probe_dirs: &[".config/crush", "AppData/Local/crush"],
-        skill_rel: Some(".config/crush/skills/vetrobox/SKILL.md"),
-        alt_skill_rels: &[("AppData/Local/crush", "AppData/Local/crush/skills/vetrobox/SKILL.md")],
+        skill_rel: Some(SHARED_AGENTS_SKILL_REL),
+        legacy_skill_rels: &[".config/crush/skills/vetrobox/SKILL.md"],
         rules_rel: Some(".config/crush/AGENTS.md"),
         icon_key: "crush",
     },
     AgentSpec {
+        slug: "droid",
+        name: "Factory Droid",
+        short_label: "Droid",
+        category: "global",
+        vendor: "Factory",
+        homepage: "https://factory.com",
+        form_factor: "hybrid",
+        skill_mode: SkillMode::SharedAgents,
+        aliases: &["factory", "factory-droid", "factory-ai", "factory-cli"],
+        probe_dirs: &[".factory"],
+        skill_rel: Some(SHARED_AGENTS_SKILL_REL),
+        legacy_skill_rels: &[".factory/skills/vetrobox/SKILL.md"],
+        rules_rel: Some(".factory/AGENTS.md"),
+        icon_key: "droid",
+    },
+    AgentSpec {
+        slug: "amp",
+        name: "Amp",
+        short_label: "Amp",
+        category: "global",
+        vendor: "Sourcegraph",
+        homepage: "https://ampcode.com",
+        form_factor: "hybrid",
+        skill_mode: SkillMode::SharedAgents,
+        aliases: &["ampcode", "amp-code", "amp-cli", "sourcegraph-amp"],
+        probe_dirs: &[".config/amp", ".amp"],
+        skill_rel: Some(SHARED_AGENTS_SKILL_REL),
+        legacy_skill_rels: &[".config/amp/skills/vetrobox/SKILL.md"],
+        rules_rel: Some(".config/amp/AGENTS.md"),
+        icon_key: "amp",
+    },
+    AgentSpec {
+        slug: "warp",
+        name: "Warp",
+        short_label: "Warp",
+        category: "global",
+        vendor: "Warp",
+        homepage: "https://www.warp.dev",
+        form_factor: "desktop",
+        skill_mode: SkillMode::SharedAgents,
+        aliases: &["warp-terminal", "warp-agent", "warp-dev"],
+        probe_dirs: &[".warp", "AppData/Local/warp"],
+        skill_rel: Some(SHARED_AGENTS_SKILL_REL),
+        legacy_skill_rels: &[".warp/skills/vetrobox/SKILL.md"],
+        rules_rel: Some(".warp/AGENTS.md"),
+        icon_key: "warp",
+    },
+    AgentSpec {
+        slug: "augment",
+        name: "Augment Code",
+        short_label: "Augment",
+        category: "global",
+        vendor: "Augment",
+        homepage: "https://www.augmentcode.com",
+        form_factor: "hybrid",
+        skill_mode: SkillMode::SharedAgents,
+        aliases: &["augment-code", "auggie", "auggie-cli", "augment-cli"],
+        probe_dirs: &[".augment"],
+        skill_rel: Some(SHARED_AGENTS_SKILL_REL),
+        legacy_skill_rels: &[".augment/skills/vetrobox/SKILL.md"],
+        rules_rel: Some(".augment/AGENTS.md"),
+        icon_key: "augment",
+    },
+    AgentSpec {
         slug: "junie",
-        name: "Junie",
+        name: "JetBrains Junie",
         short_label: "Junie",
         category: "global",
         vendor: "JetBrains",
-        homepage: "https://www.jetbrains.com/junie",
+        homepage: "https://junie.jetbrains.com",
         form_factor: "hybrid",
+        skill_mode: SkillMode::SharedAgents,
         aliases: &["jetbrains-junie", "junie-cli", "jb-junie"],
         probe_dirs: &[".junie"],
-        skill_rel: Some(".junie/skills/vetrobox/SKILL.md"),
-        alt_skill_rels: &[],
-        rules_rel: Some(".junie/AGENTS.md"),
+        skill_rel: Some(SHARED_AGENTS_SKILL_REL),
+        legacy_skill_rels: &[".junie/skills/vetrobox/SKILL.md"],
+        rules_rel: Some(".junie/guidelines.md"),
         icon_key: "junie",
     },
-    // ---- Orchestrators (2 — CLI/badge source only; no independent global SKILL.md dir) ----
+    // Domestic Mainstream Shared-Standard Tools (9)
     AgentSpec {
-        slug: "orca",
-        name: "Orca",
-        short_label: "Orca",
-        category: "orchestrator",
-        vendor: "Stably AI",
-        homepage: "https://orca.dev",
-        form_factor: "desktop",
-        aliases: &["orca-dev", "orca-ade", "stablyai-orca", "stably-orca"],
-        probe_dirs: &[".orca"],
-        skill_rel: None,
-        alt_skill_rels: &[],
-        rules_rel: None,
-        icon_key: "orca",
-    },
-    AgentSpec {
-        slug: "t3-code",
-        name: "T3 Code",
-        short_label: "T3 Code",
-        category: "orchestrator",
-        vendor: "Ping Labs",
-        homepage: "https://t3.codes",
-        form_factor: "desktop",
-        aliases: &["t3code", "t3", "pingdotgg-t3code", "t3-cli"],
-        probe_dirs: &[".t3"],
-        skill_rel: None,
-        alt_skill_rels: &[],
-        rules_rel: None,
-        icon_key: "t3-code",
-    },
-    // ---- Domestic Agents / Harnesses (15) ----
-    AgentSpec {
-        slug: "trae",
-        name: "TRAE",
-        short_label: "TRAE",
+        slug: "dsh",
+        name: "DeepSeek Harness",
+        short_label: "DSH",
         category: "domestic",
-        vendor: "ByteDance",
-        homepage: "https://www.trae.ai",
-        form_factor: "ide",
-        aliases: &["trae-ide", "trae-ai", "trae-intl"],
-        probe_dirs: &[".trae"],
-        skill_rel: Some(".trae/skills/vetrobox/SKILL.md"),
-        alt_skill_rels: &[],
-        rules_rel: Some(".trae/AGENTS.md"),
-        icon_key: "trae",
-    },
-    AgentSpec {
-        slug: "trae-cn",
-        name: "TRAE CN",
-        short_label: "TRAE CN",
-        category: "domestic",
-        vendor: "字节跳动",
-        homepage: "https://www.trae.cn",
-        form_factor: "ide",
-        aliases: &[
-            "traecn",
-            "trae_cn",
-            "marscode",
-            "doubao-marscode",
-            "doubao-code",
-            "豆包marscode",
-        ],
-        probe_dirs: &[".trae-cn"],
-        skill_rel: Some(".trae-cn/skills/vetrobox/SKILL.md"),
-        alt_skill_rels: &[],
-        rules_rel: Some(".trae-cn/AGENTS.md"),
-        icon_key: "trae-cn",
-    },
-    AgentSpec {
-        slug: "qoder",
-        name: "Qoder",
-        short_label: "Qoder",
-        category: "domestic",
-        vendor: "Alibaba",
-        homepage: "https://qoder.com",
+        vendor: "DeepSeek",
+        homepage: "https://github.com/deepseek-ai/deepseek-harness",
         form_factor: "hybrid",
-        aliases: &["qoder-cli", "qodercli", "qoder-ide"],
-        probe_dirs: &[".qoder"],
-        skill_rel: Some(".qoder/skills/vetrobox/SKILL.md"),
-        alt_skill_rels: &[],
-        rules_rel: Some(".qoder/AGENTS.md"),
-        icon_key: "qoder",
-    },
-    AgentSpec {
-        slug: "qoder-cn",
-        name: "Qoder CN（原通义灵码）",
-        short_label: "Qoder CN",
-        category: "domestic",
-        vendor: "阿里云",
-        homepage: "https://qoder.cn",
-        form_factor: "hybrid",
+        skill_mode: SkillMode::SharedAgents,
         aliases: &[
-            "qodercn",
-            "qoder_cn",
-            "lingma",
-            "tongyi-lingma",
-            "通义灵码",
-            "灵码",
+            "deepseek-harness",
+            "deepseek",
+            "deepseek-cli",
+            "deepseek-agent",
+            "深度求索",
         ],
-        probe_dirs: &[".qoder-cn", ".lingma"],
-        skill_rel: Some(".qoder-cn/skills/vetrobox/SKILL.md"),
-        alt_skill_rels: &[(".lingma", ".lingma/skills/vetrobox/SKILL.md")],
-        rules_rel: Some(".qoder-cn/AGENTS.md"),
-        icon_key: "qoder-cn",
-    },
-    AgentSpec {
-        slug: "qoderwork",
-        name: "QoderWork",
-        short_label: "QoderW",
-        category: "domestic",
-        vendor: "阿里云",
-        homepage: "https://qoder.com/qoderwork",
-        form_factor: "desktop",
-        aliases: &["qoder-work", "qoderwork-cn", "qoderworkcn"],
-        probe_dirs: &[".qoderwork", ".qoderworkcn"],
-        skill_rel: Some(".qoderwork/skills/vetrobox/SKILL.md"),
-        alt_skill_rels: &[(".qoderworkcn", ".qoderworkcn/skills/vetrobox/SKILL.md")],
-        rules_rel: Some(".qoderwork/AGENTS.md"),
-        icon_key: "qoderwork",
-    },
-    AgentSpec {
-        slug: "workbuddy",
-        name: "WorkBuddy",
-        short_label: "WorkBud",
-        category: "domestic",
-        vendor: "腾讯",
-        homepage: "https://workbuddy.qq.com",
-        form_factor: "desktop",
-        aliases: &["work-buddy", "腾讯workbuddy"],
-        probe_dirs: &[".workbuddy"],
-        skill_rel: Some(".workbuddy/skills/vetrobox/SKILL.md"),
-        alt_skill_rels: &[],
-        rules_rel: Some(".workbuddy/AGENTS.md"),
-        icon_key: "workbuddy",
-    },
-    AgentSpec {
-        slug: "codebuddy",
-        name: "CodeBuddy",
-        short_label: "CodeBud",
-        category: "domestic",
-        vendor: "腾讯云",
-        homepage: "https://copilot.tencent.com",
-        form_factor: "hybrid",
-        aliases: &[
-            "code-buddy",
-            "codebuddy-code",
-            "cbc",
-            "tencent-codebuddy",
-            "腾讯云代码助手",
-            "代码助手",
-        ],
-        probe_dirs: &[".codebuddy"],
-        skill_rel: Some(".codebuddy/skills/vetrobox/SKILL.md"),
-        alt_skill_rels: &[],
-        rules_rel: Some(".codebuddy/AGENTS.md"),
-        icon_key: "codebuddy",
-    },
-    AgentSpec {
-        slug: "zcode",
-        name: "ZCode",
-        short_label: "ZCode",
-        category: "domestic",
-        vendor: "智谱 AI",
-        homepage: "https://zcode.z.ai",
-        form_factor: "hybrid",
-        aliases: &[
-            "z-code",
-            "zcode-cli",
-            "zai",
-            "z.ai",
-            "zhipu",
-            "zhipuai",
-            "glm-code",
-            "智谱",
-        ],
-        probe_dirs: &[".zcode"],
-        skill_rel: Some(".zcode/skills/vetrobox/SKILL.md"),
-        alt_skill_rels: &[],
-        rules_rel: Some(".zcode/AGENTS.md"),
-        icon_key: "zcode",
-    },
-    AgentSpec {
-        slug: "qwen-code",
-        name: "Qwen Code",
-        short_label: "QwenCode",
-        category: "domestic",
-        vendor: "阿里通义千问",
-        homepage: "https://github.com/QwenLM/qwen-code",
-        form_factor: "cli",
-        aliases: &[
-            "qwen",
-            "qwencode",
-            "qwen-cli",
-            "qwen_code",
-            "tongyi",
-            "qianwen",
-            "通义千问",
-        ],
-        probe_dirs: &[".qwen"],
-        skill_rel: Some(".qwen/skills/vetrobox/SKILL.md"),
-        alt_skill_rels: &[],
-        rules_rel: Some(".qwen/AGENTS.md"),
-        icon_key: "qwen-code",
+        probe_dirs: &[".dsh", "AppData/Local/Programs/DeepSeek Harness"],
+        skill_rel: Some(SHARED_AGENTS_SKILL_REL),
+        legacy_skill_rels: &[".dsh/skills/vetrobox/SKILL.md"],
+        rules_rel: Some(".dsh/AGENTS.md"),
+        icon_key: "dsh",
     },
     AgentSpec {
         slug: "kimi-code",
-        name: "Kimi Code CLI",
+        name: "Kimi Code",
         short_label: "KimiCode",
         category: "domestic",
-        vendor: "月之暗面 Moonshot",
+        vendor: "Moonshot AI",
         homepage: "https://www.kimi.com/code",
-        form_factor: "cli",
+        form_factor: "hybrid",
+        skill_mode: SkillMode::SharedAgents,
         aliases: &[
             "kimi",
             "kimi-cli",
             "kimicode",
             "kimi-code-cli",
-            "kimi_code",
             "moonshot",
             "月之暗面",
         ],
         probe_dirs: &[".kimi-code", ".kimi"],
-        skill_rel: Some(".kimi-code/skills/vetrobox/SKILL.md"),
-        alt_skill_rels: &[],
+        skill_rel: Some(SHARED_AGENTS_SKILL_REL),
+        legacy_skill_rels: &[
+            ".kimi-code/skills/vetrobox/SKILL.md",
+            ".kimi/skills/vetrobox/SKILL.md",
+        ],
         rules_rel: Some(".kimi-code/AGENTS.md"),
         icon_key: "kimi-code",
     },
@@ -694,41 +548,96 @@ pub const AGENT_REGISTRY: &[AgentSpec] = &[
         vendor: "MiniMax",
         homepage: "https://code.minimax.cn",
         form_factor: "hybrid",
-        aliases: &[
-            "minimax",
-            "mcode",
-            "minimax-cli",
-            "minimaxcode",
-            "minimax_code",
-            "hailuo",
-        ],
+        skill_mode: SkillMode::SharedAgents,
+        aliases: &["minimax", "mcode", "minimax-cli", "minimaxcode", "hailuo"],
         probe_dirs: &[".minimax"],
-        skill_rel: Some(".minimax/skills/vetrobox/SKILL.md"),
-        alt_skill_rels: &[],
+        skill_rel: Some(SHARED_AGENTS_SKILL_REL),
+        legacy_skill_rels: &[".minimax/skills/vetrobox/SKILL.md"],
         rules_rel: Some(".minimax/AGENTS.md"),
         icon_key: "minimax-code",
     },
     AgentSpec {
-        slug: "dsh",
-        name: "DeepSeek Harness",
-        short_label: "DSH",
+        slug: "zcode",
+        name: "ZCode",
+        short_label: "ZCode",
         category: "domestic",
-        vendor: "DeepSeek",
-        homepage: "https://github.com/deepseek-ai/deepseek-harness",
+        vendor: "智谱 AI (Z.ai)",
+        homepage: "https://github.com/zai-org/ZCode",
         form_factor: "hybrid",
-        aliases: &[
-            "deepseek",
-            "deepseek-harness",
-            "dsh-cli",
-            "deepseek-cli",
-            "deepseek-agent",
-            "深度求索",
+        skill_mode: SkillMode::SharedAgents,
+        aliases: &["z-code", "zcode-cli", "zai", "z.ai", "zhipu", "zhipuai", "glm", "glm-code", "智谱"],
+        probe_dirs: &[".zcode"],
+        skill_rel: Some(SHARED_AGENTS_SKILL_REL),
+        legacy_skill_rels: &[".zcode/skills/vetrobox/SKILL.md"],
+        rules_rel: Some(".zcode/AGENTS.md"),
+        icon_key: "zcode",
+    },
+    AgentSpec {
+        slug: "doubao",
+        name: "豆包",
+        short_label: "豆包",
+        category: "domestic",
+        vendor: "字节跳动",
+        homepage: "https://www.doubao.com",
+        form_factor: "hybrid",
+        skill_mode: SkillMode::SharedAgents,
+        aliases: &["doubao-cli", "doubao-agent", "doubao-work", "字节豆包"],
+        probe_dirs: &["Doubao/skills", "AppData/Local/Doubao"],
+        skill_rel: Some(SHARED_AGENTS_SKILL_REL),
+        legacy_skill_rels: &["Doubao/skills/vetrobox/SKILL.md"],
+        rules_rel: None,
+        icon_key: "doubao",
+    },
+    AgentSpec {
+        slug: "qwen-code",
+        name: "Qwen Code",
+        short_label: "QwenCode",
+        category: "domestic",
+        vendor: "阿里云通义千问",
+        homepage: "https://github.com/QwenLM/qwen-code",
+        form_factor: "cli",
+        skill_mode: SkillMode::SharedAgents,
+        aliases: &["qwen", "qwencode", "qwen-cli", "tongyi", "qianwen", "通义千问"],
+        probe_dirs: &[".qwen"],
+        skill_rel: Some(SHARED_AGENTS_SKILL_REL),
+        legacy_skill_rels: &[".qwen/skills/vetrobox/SKILL.md"],
+        rules_rel: Some(".qwen/QWEN.md"),
+        icon_key: "qwen-code",
+    },
+    AgentSpec {
+        slug: "qoder",
+        name: "Qoder",
+        short_label: "Qoder",
+        category: "domestic",
+        vendor: "阿里巴巴",
+        homepage: "https://qoder.com",
+        form_factor: "hybrid",
+        skill_mode: SkillMode::SharedAgents,
+        aliases: &["qoder-cli", "qodercli", "qoder-ide", "qoderwork", "qoder-work"],
+        probe_dirs: &[".qoder"],
+        skill_rel: Some(SHARED_AGENTS_SKILL_REL),
+        legacy_skill_rels: &[".qoder/skills/vetrobox/SKILL.md"],
+        rules_rel: Some(".qoder/AGENTS.md"),
+        icon_key: "qoder",
+    },
+    AgentSpec {
+        slug: "qoder-cn",
+        name: "Qoder CN（原通义灵码）",
+        short_label: "Qoder CN",
+        category: "domestic",
+        vendor: "阿里云",
+        homepage: "https://qoder.cn",
+        form_factor: "hybrid",
+        skill_mode: SkillMode::SharedAgents,
+        aliases: &["qodercn", "qoder_cn", "qoderclicn", "lingma", "tongyi-lingma", "通义灵码", "灵码"],
+        probe_dirs: &[".qoder-cn", ".lingma"],
+        skill_rel: Some(SHARED_AGENTS_SKILL_REL),
+        legacy_skill_rels: &[
+            ".qoder-cn/skills/vetrobox/SKILL.md",
+            ".lingma/skills/vetrobox/SKILL.md",
         ],
-        probe_dirs: &[".dsh", "AppData/Local/Programs/DeepSeek Harness"],
-        skill_rel: Some(".dsh/skills/vetrobox/SKILL.md"),
-        alt_skill_rels: &[],
-        rules_rel: Some(".dsh/AGENTS.md"),
-        icon_key: "dsh",
+        rules_rel: Some(".qoder-cn/AGENTS.md"),
+        icon_key: "qoder-cn",
     },
     AgentSpec {
         slug: "comate",
@@ -738,33 +647,169 @@ pub const AGENT_REGISTRY: &[AgentSpec] = &[
         vendor: "百度",
         homepage: "https://comate.baidu.com",
         form_factor: "hybrid",
-        aliases: &[
-            "baidu-comate",
-            "wenxin-comate",
-            "文心快码",
-            "快码",
-            "baidu",
-        ],
+        skill_mode: SkillMode::SharedAgents,
+        aliases: &["baidu-comate", "wenxin-comate", "comate-cli", "文心快码", "快码", "baidu"],
         probe_dirs: &[".comate"],
-        skill_rel: Some(".comate/skills/vetrobox/SKILL.md"),
-        alt_skill_rels: &[],
+        skill_rel: Some(SHARED_AGENTS_SKILL_REL),
+        legacy_skill_rels: &[".comate/skills/vetrobox/SKILL.md"],
         rules_rel: Some(".comate/AGENTS.md"),
         icon_key: "comate",
     },
+
+    // =========================================================================
+    // 3. Dedicated Directory Tools — Do NOT Read Global `~/.agents/skills/` (10)
+    // =========================================================================
     AgentSpec {
-        slug: "step-code",
-        name: "Step Code",
-        short_label: "StepCode",
-        category: "domestic",
-        vendor: "阶跃星辰 StepFun",
-        homepage: "https://www.stepfun.com",
+        slug: "claude-code",
+        name: "Claude Code",
+        short_label: "Claude",
+        category: "global",
+        vendor: "Anthropic",
+        homepage: "https://claude.com/product/claude-code",
+        form_factor: "hybrid",
+        skill_mode: SkillMode::Dedicated,
+        aliases: &["claude", "claudecode", "claude_code", "claude-cli", "anthropic"],
+        probe_dirs: &[".claude"],
+        skill_rel: Some(".claude/skills/vetrobox/SKILL.md"),
+        legacy_skill_rels: &[],
+        rules_rel: Some(".claude/CLAUDE.md"),
+        icon_key: "claude-code",
+    },
+    AgentSpec {
+        slug: "kiro",
+        name: "Kiro",
+        short_label: "Kiro",
+        category: "global",
+        vendor: "AWS",
+        homepage: "https://kiro.dev",
+        form_factor: "hybrid",
+        skill_mode: SkillMode::Dedicated,
+        aliases: &["kiro-ide", "kiro-cli", "aws-kiro"],
+        probe_dirs: &[".kiro"],
+        skill_rel: Some(".kiro/skills/vetrobox/SKILL.md"),
+        legacy_skill_rels: &[],
+        rules_rel: Some(".kiro/AGENTS.md"),
+        icon_key: "kiro",
+    },
+    AgentSpec {
+        slug: "hermes",
+        name: "Hermes Agent",
+        short_label: "Hermes",
+        category: "global",
+        vendor: "Nous Research",
+        homepage: "https://github.com/NousResearch/hermes-agent",
         form_factor: "cli",
-        aliases: &["stepcode", "step", "step-cli", "stepfun", "阶跃", "阶跃星辰"],
-        probe_dirs: &[".stepcode"],
-        skill_rel: Some(".stepcode/agent/skills/vetrobox/SKILL.md"),
-        alt_skill_rels: &[],
-        rules_rel: Some(".stepcode/agent/AGENTS.md"),
-        icon_key: "step-code",
+        skill_mode: SkillMode::Dedicated,
+        aliases: &["hermes-agent", "nous-hermes", "hermes-cli"],
+        probe_dirs: &[".hermes"],
+        skill_rel: Some(".hermes/skills/vetrobox/SKILL.md"),
+        legacy_skill_rels: &[],
+        rules_rel: Some(".hermes/AGENTS.md"),
+        icon_key: "hermes",
+    },
+    AgentSpec {
+        slug: "openhands",
+        name: "OpenHands",
+        short_label: "OpenHands",
+        category: "global",
+        vendor: "All Hands AI",
+        homepage: "https://github.com/OpenHands/OpenHands",
+        form_factor: "hybrid",
+        skill_mode: SkillMode::Dedicated,
+        aliases: &["open-hands", "openhands-cli", "all-hands"],
+        probe_dirs: &[".openhands"],
+        skill_rel: Some(".openhands/skills/vetrobox/SKILL.md"),
+        legacy_skill_rels: &[],
+        rules_rel: Some(".openhands/AGENTS.md"),
+        icon_key: "openhands",
+    },
+    AgentSpec {
+        slug: "continue",
+        name: "Continue",
+        short_label: "Continue",
+        category: "global",
+        vendor: "Continue",
+        homepage: "https://continue.dev",
+        form_factor: "hybrid",
+        skill_mode: SkillMode::Dedicated,
+        aliases: &["continue-dev", "continuedev", "continue-cli"],
+        probe_dirs: &[".continue"],
+        skill_rel: Some(".continue/skills/vetrobox/SKILL.md"),
+        legacy_skill_rels: &[],
+        rules_rel: Some(".continue/AGENTS.md"),
+        icon_key: "continue",
+    },
+    AgentSpec {
+        slug: "trae",
+        name: "TRAE",
+        short_label: "TRAE",
+        category: "domestic",
+        vendor: "字节跳动（国际）",
+        homepage: "https://www.trae.ai",
+        form_factor: "hybrid",
+        skill_mode: SkillMode::Dedicated,
+        aliases: &["trae-ide", "trae-ai", "trae-intl", "trae-cli"],
+        probe_dirs: &[".trae"],
+        skill_rel: Some(".trae/skills/vetrobox/SKILL.md"),
+        legacy_skill_rels: &[],
+        rules_rel: Some(".trae/AGENTS.md"),
+        icon_key: "trae",
+    },
+    AgentSpec {
+        slug: "trae-cn",
+        name: "TRAE CN",
+        short_label: "TRAE CN",
+        category: "domestic",
+        vendor: "字节跳动（国内）",
+        homepage: "https://www.trae.cn",
+        form_factor: "hybrid",
+        skill_mode: SkillMode::Dedicated,
+        aliases: &["traecn", "trae_cn", "marscode", "doubao-marscode", "豆包marscode"],
+        probe_dirs: &[".trae-cn"],
+        skill_rel: Some(".trae-cn/skills/vetrobox/SKILL.md"),
+        legacy_skill_rels: &[],
+        rules_rel: Some(".trae-cn/AGENTS.md"),
+        icon_key: "trae-cn",
+    },
+    AgentSpec {
+        slug: "codebuddy",
+        name: "CodeBuddy",
+        short_label: "CodeBud",
+        category: "domestic",
+        vendor: "腾讯云",
+        homepage: "https://copilot.tencent.com",
+        form_factor: "hybrid",
+        skill_mode: SkillMode::Dedicated,
+        aliases: &[
+            "code-buddy",
+            "codebuddy-code",
+            "workbuddy-code",
+            "cbc",
+            "tencent-codebuddy",
+            "腾讯云代码助手",
+            "代码助手",
+        ],
+        probe_dirs: &[".codebuddy"],
+        skill_rel: Some(".codebuddy/skills/vetrobox/SKILL.md"),
+        legacy_skill_rels: &[],
+        rules_rel: Some(".codebuddy/AGENTS.md"),
+        icon_key: "codebuddy",
+    },
+    AgentSpec {
+        slug: "workbuddy",
+        name: "WorkBuddy",
+        short_label: "WorkBud",
+        category: "domestic",
+        vendor: "腾讯",
+        homepage: "https://www.codebuddy.cn/work",
+        form_factor: "desktop",
+        skill_mode: SkillMode::Dedicated,
+        aliases: &["work-buddy", "wb", "腾讯workbuddy"],
+        probe_dirs: &[".workbuddy"],
+        skill_rel: Some(".workbuddy/skills/vetrobox/SKILL.md"),
+        legacy_skill_rels: &[],
+        rules_rel: Some(".workbuddy/AGENTS.md"),
+        icon_key: "workbuddy",
     },
     AgentSpec {
         slug: "codearts-agent",
@@ -773,20 +818,114 @@ pub const AGENT_REGISTRY: &[AgentSpec] = &[
         category: "domestic",
         vendor: "华为云",
         homepage: "https://www.huaweicloud.com/product/codearts.html",
-        form_factor: "ide",
-        aliases: &[
-            "codearts",
-            "codearts-doer",
-            "codeartsdoer",
-            "huawei-codearts",
-            "码道",
-            "华为云码道",
-        ],
+        form_factor: "hybrid",
+        skill_mode: SkillMode::Dedicated,
+        aliases: &["codearts", "codearts-doer", "codeartsdoer", "huawei-codearts", "码道", "华为云码道"],
         probe_dirs: &[".codeartsdoer"],
         skill_rel: Some(".codeartsdoer/skills/vetrobox/SKILL.md"),
-        alt_skill_rels: &[],
+        legacy_skill_rels: &[],
         rules_rel: Some(".codeartsdoer/AGENTS.md"),
         icon_key: "codearts-agent",
+    },
+
+    // =========================================================================
+    // 4. ADE / Multi-Agent Orchestrators — Attribution & Official Icon Only (6)
+    // =========================================================================
+    AgentSpec {
+        slug: "orca",
+        name: "Orca",
+        short_label: "Orca",
+        category: "orchestrator",
+        vendor: "Stably / Orca",
+        homepage: "https://orca.dev",
+        form_factor: "desktop",
+        skill_mode: SkillMode::Orchestrator,
+        aliases: &["orca-ade", "orca-app", "orca-cli"],
+        probe_dirs: &[".orca", "AppData/Roaming/orca"],
+        skill_rel: None,
+        legacy_skill_rels: &[],
+        rules_rel: None,
+        icon_key: "orca",
+    },
+    AgentSpec {
+        slug: "t3-code",
+        name: "T3 Code",
+        short_label: "T3 Code",
+        category: "orchestrator",
+        vendor: "Ping Labs",
+        homepage: "https://github.com/pingdotgg/t3code",
+        form_factor: "desktop",
+        skill_mode: SkillMode::Orchestrator,
+        aliases: &["t3code", "t3", "ping-t3code"],
+        probe_dirs: &[".t3"],
+        skill_rel: None,
+        legacy_skill_rels: &[],
+        rules_rel: None,
+        icon_key: "t3-code",
+    },
+    AgentSpec {
+        slug: "mira",
+        name: "Mira",
+        short_label: "Mira",
+        category: "orchestrator",
+        vendor: "Dadao",
+        homepage: "https://mira.pro",
+        form_factor: "desktop",
+        skill_mode: SkillMode::Orchestrator,
+        aliases: &["mirasim", "mira-pro", "mira-ade", "mira-workspace"],
+        probe_dirs: &[".mira", "AppData/Roaming/Mira"],
+        skill_rel: None,
+        legacy_skill_rels: &[],
+        rules_rel: None,
+        icon_key: "mira",
+    },
+    AgentSpec {
+        slug: "conductor",
+        name: "Conductor",
+        short_label: "Conductor",
+        category: "orchestrator",
+        vendor: "Melty Labs",
+        homepage: "https://www.conductor.build",
+        form_factor: "desktop",
+        skill_mode: SkillMode::Orchestrator,
+        aliases: &["conductor-build", "conductor-ade"],
+        probe_dirs: &[".conductor"],
+        skill_rel: None,
+        legacy_skill_rels: &[],
+        rules_rel: None,
+        icon_key: "conductor",
+    },
+    AgentSpec {
+        slug: "paradev",
+        name: "Paradev",
+        short_label: "Paradev",
+        category: "orchestrator",
+        vendor: "Paradev (Superset)",
+        homepage: "https://paradev.com",
+        form_factor: "desktop",
+        skill_mode: SkillMode::Orchestrator,
+        aliases: &["superset", "superset-sh", "paradev-ade"],
+        probe_dirs: &[".paradev", ".superset"],
+        skill_rel: None,
+        legacy_skill_rels: &[],
+        rules_rel: None,
+        icon_key: "paradev",
+    },
+    AgentSpec {
+        slug: "vibe-kanban",
+        name: "Vibe Kanban",
+        short_label: "VibeKB",
+        category: "orchestrator",
+        vendor: "Bloop AI",
+        homepage: "https://www.vibekanban.com",
+        form_factor: "desktop",
+        skill_mode: SkillMode::Orchestrator,
+        aliases: &["vibekanban", "vibe-kb", "bloop-vibe-kanban"],
+        probe_dirs: &[".vibe-kanban"],
+        skill_rel: None,
+        legacy_skill_rels: &[],
+        rules_rel: None,
+        icon_key: "vibe-kanban",
     },
 ];
 
@@ -825,19 +964,58 @@ pub fn find_agent_spec(id: &str) -> Option<&'static AgentSpec> {
     })
 }
 
-/// Resolve the concrete skill file path for an `AgentSpec` under `home`, honoring regional/legacy fallbacks.
+/// Unique physical skill-write targets (1 universal `~/.agents/skills/` pool + 10 dedicated directories).
+pub fn unique_skill_target_agents() -> impl Iterator<Item = &'static AgentSpec> {
+    AGENT_REGISTRY
+        .iter()
+        .filter(|s| matches!(s.skill_mode, SkillMode::Universal | SkillMode::Dedicated))
+}
+
+/// All 28 tools natively sharing `~/.agents/skills/`.
+pub fn shared_pool_member_agents() -> impl Iterator<Item = &'static AgentSpec> {
+    AGENT_REGISTRY
+        .iter()
+        .filter(|s| s.skill_mode == SkillMode::SharedAgents)
+}
+
+/// All 6 ADE / multi-agent orchestrators (identity & icon only).
+pub fn orchestrator_agents() -> impl Iterator<Item = &'static AgentSpec> {
+    AGENT_REGISTRY
+        .iter()
+        .filter(|s| s.skill_mode == SkillMode::Orchestrator)
+}
+
+/// Map any skill-capable target (including shared-pool members like `codex`/`cursor`/`dsh`)
+/// onto its canonical physical target (`agents` for SharedAgents, or the dedicated spec itself).
+pub fn resolve_canonical_skill_target(id: &str) -> Option<&'static AgentSpec> {
+    let spec = find_agent_spec(id)?;
+    match spec.skill_mode {
+        SkillMode::Universal | SkillMode::Dedicated => Some(spec),
+        SkillMode::SharedAgents => find_agent_spec("agents"),
+        SkillMode::Orchestrator => None,
+    }
+}
+
+/// Resolve the concrete skill file path for an `AgentSpec` under `home`.
 pub fn resolve_agent_skill_path(spec: &AgentSpec, home: &Path) -> Option<PathBuf> {
     let primary = spec.skill_rel?;
-    let primary_probe = spec.probe_dirs.first().copied();
-    let primary_exists = primary_probe.is_some_and(|p| home.join(p).exists());
-    if !primary_exists {
-        for (alt_probe, alt_skill) in spec.alt_skill_rels {
-            if home.join(alt_probe).exists() {
-                return Some(home.join(alt_skill));
+    Some(home.join(primary))
+}
+
+/// Detect legacy/redundant `vetrobox/SKILL.md` copies left behind in old per-tool folders
+/// for tools that now natively read `~/.agents/skills/` (prevents Codex duplicate picker rows
+/// & Factory Droid / Antigravity shadow warnings).
+pub fn detect_legacy_skill_duplicates(home: &Path) -> Vec<PathBuf> {
+    let mut found = BTreeSet::new();
+    for spec in shared_pool_member_agents() {
+        for rel in spec.legacy_skill_rels {
+            let candidate = home.join(rel);
+            if candidate.is_file() {
+                found.insert(candidate);
             }
         }
     }
-    Some(home.join(primary))
+    found.into_iter().collect()
 }
 
 fn strip_invisible_and_controls(raw: &str) -> String {
@@ -895,7 +1073,6 @@ fn has_prefix_boundary(haystack: &str, prefix: &str) -> bool {
 }
 
 fn strip_script_and_tags(input: &str) -> String {
-    // Strip `<script ...>...</script>` blocks completely, then strip remaining `<...>` tags.
     let lower = input.to_ascii_lowercase();
     let mut cleaned = String::with_capacity(input.len());
     let bytes = input.as_bytes();
@@ -933,8 +1110,6 @@ fn strip_script_and_tags(input: &str) -> String {
 
 fn sanitize_custom_agent(raw: &str) -> Option<(String, String)> {
     let cleaned = strip_script_and_tags(&strip_invisible_and_controls(raw));
-
-    // Strip URL schemes or path segments
     let trimmed = cleaned.trim();
     if trimmed.contains("..") {
         let safe_tail = trimmed
@@ -960,7 +1135,6 @@ fn sanitize_custom_agent(raw: &str) -> Option<(String, String)> {
         trimmed
     };
 
-    // Strip trailing `@version` or `:tag`
     let base = tail
         .split(['@', ':'])
         .next()
@@ -1043,7 +1217,6 @@ pub fn resolve_agent(raw: &str) -> ResolvedAgent {
         };
     }
 
-    // Preserve linked sub-workbench promoted origin `mod:<module_id>`
     if let Some(mod_tail) = lower.strip_prefix("mod:") {
         let clean_mod = normalize_token(mod_tail);
         if !clean_mod.is_empty() {
@@ -1083,15 +1256,15 @@ pub fn resolve_agent(raw: &str) -> ResolvedAgent {
                 || compact_token(s.slug) == compact
                 || nn == norm
                 || compact_token(s.name) == compact
-                || s.aliases.iter().any(|a| {
-                    normalize_token(a) == norm || compact_token(a) == compact
-                })
+                || s.aliases
+                    .iter()
+                    .any(|a| normalize_token(a) == norm || compact_token(a) == compact)
         }) {
             return resolved_from_spec(raw, spec, "normalized");
         }
     }
 
-    // 4. Model-name misuse prefix mapping (e.g. `claude-3.7`, `gpt-5`, `deepseek-r1`, `gemini-2.5-pro`)
+    // 4. Model-name misuse prefix mapping
     if !norm.is_empty() {
         for (model_prefix, target_slug) in MODEL_PREFIX_MAP {
             if has_prefix_boundary(&norm, model_prefix) {
@@ -1122,7 +1295,7 @@ pub fn resolve_agent(raw: &str) -> ResolvedAgent {
         }
     }
 
-    // 6. Unknown source: sanitize safely into a custom short name (never error, never drop)
+    // 6. Unknown source: sanitize safely into a custom short name
     if let Some((slug, short_label)) = sanitize_custom_agent(trimmed) {
         return ResolvedAgent {
             raw: raw.to_string(),
@@ -1144,7 +1317,7 @@ pub fn resolve_agent(raw: &str) -> ResolvedAgent {
     }
 }
 
-/// Sanitize raw actor value for immutable audit log retention (preserves raw input safely).
+/// Sanitize raw actor value for immutable audit log retention.
 pub fn sanitize_raw_actor_for_audit(raw: &str) -> String {
     let cleaned = strip_invisible_and_controls(raw);
     let trimmed = cleaned.trim();

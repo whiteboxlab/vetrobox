@@ -4,6 +4,8 @@ import type {
   ReminderRuleConfig,
   ReminderRulePatch,
 } from "./reminderApi";
+import type { PetMood, PetPack, ReminderPayload } from "./types";
+import type { PetBubbleState } from "../components/PetSpeechBubble";
 
 export const RULE_LIMITS = {
   cooldown_min: { min: 0, max: 1440 },
@@ -467,4 +469,80 @@ export function mergePhraseEntries(
   }
 
   return result;
+}
+
+export function resolvePackMediaForMood(
+  pack: PetPack,
+  mood: PetMood,
+): { imageUrl?: string; videoUrl?: string } {
+  const imageUrl =
+    mood === "focus"
+      ? pack.chibiFocusUrl ?? pack.chibiUrl
+      : mood === "remind"
+        ? pack.chibiRemindUrl ?? pack.chibiUrl
+        : mood === "sleep"
+          ? pack.chibiSleepUrl ?? pack.chibiUrl
+          : mood === "pout"
+            ? pack.chibiPoutUrl ?? pack.chibiUrl
+            : pack.chibiUrl;
+
+  const videoUrl =
+    mood === "focus"
+      ? pack.chibiFocusVideoUrl ?? (pack.chibiFocusUrl ? undefined : pack.chibiVideoUrl)
+      : mood === "remind"
+        ? pack.chibiRemindVideoUrl ?? (pack.chibiRemindUrl ? undefined : pack.chibiVideoUrl)
+        : mood === "sleep"
+          ? pack.chibiSleepVideoUrl ?? (pack.chibiSleepUrl ? undefined : pack.chibiVideoUrl)
+          : mood === "pout"
+            ? pack.chibiPoutVideoUrl ?? (pack.chibiPoutUrl ? undefined : pack.chibiVideoUrl)
+            : pack.chibiVideoUrl;
+
+  return { imageUrl, videoUrl };
+}
+
+export function buildLivePreviewBubble(
+  payload: ReminderPayload,
+  pack: PetPack,
+  fallbackMood: PetMood,
+  previewId: string,
+): { mood: PetMood; bubble: PetBubbleState } {
+  const mood: PetMood = payload.mood ?? (payload.is_overdue ? "pout" : fallbackMood);
+  const text = (payload.subtitle || payload.title || "").trim() || "桌宠试弹预览";
+
+  if (mood === "pout" || payload.is_overdue) {
+    return {
+      mood,
+      bubble: {
+        id: previewId,
+        kind: "pout",
+        title: payload.title && payload.title !== text ? payload.title : undefined,
+        message: text,
+        overdueLabel: payload.is_overdue ? "15分钟" : undefined,
+      },
+    };
+  }
+
+  if (payload.rule_id === "before_due") {
+    return {
+      mood,
+      bubble: {
+        id: previewId,
+        kind: "remind",
+        title: payload.title || "截止前提醒",
+        subtitle: text,
+        message: text,
+      },
+    };
+  }
+
+  return {
+    mood,
+    bubble: {
+      id: previewId,
+      kind: "chat",
+      moduleLabel: payload.title ? `${pack.name} · ${payload.title}` : pack.name,
+      message: text,
+      tone: payload.level === "warn" ? "warn" : "neutral",
+    },
+  };
 }

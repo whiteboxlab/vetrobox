@@ -739,6 +739,14 @@ export const TimetableView = memo(function TimetableView({
 
           <button
             type="button"
+            onClick={onOpenPlanHabits}
+            className="h-8 px-3 rounded-full text-[12px] font-medium inline-flex items-center gap-1.5 bg-[var(--glass-surface-soft)] border border-[var(--hairline)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer transition-colors whitespace-nowrap"
+          >
+            <CalendarDays className="w-3.5 h-3.5" /> 计划
+          </button>
+
+          <button
+            type="button"
             onClick={() => handleQuickCreateForDay(firstDay)}
             className="h-8 px-3.5 rounded-full text-[12px] font-semibold inline-flex items-center gap-1.5 bg-[var(--accent)] text-[var(--text-on-accent)] hover:opacity-90 cursor-pointer whitespace-nowrap"
           >
@@ -1077,7 +1085,7 @@ export const TimetableView = memo(function TimetableView({
                     onClick={onOpenIdeasPage}
                     className="text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] inline-flex items-center gap-0.5 cursor-pointer whitespace-nowrap"
                   >
-                    全部 <ArrowRight className="w-3 h-3" />
+                    全部灵感 <ArrowRight className="w-3 h-3" />
                   </button>
                 </div>
 
@@ -1418,7 +1426,7 @@ export const TimetableView = memo(function TimetableView({
                     onClick={onOpenPlanHabits}
                     className="text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] inline-flex items-center gap-0.5 cursor-pointer whitespace-nowrap"
                   >
-                    近 14 天 <ArrowRight className="w-3 h-3" />
+                    打卡记录 <ArrowRight className="w-3 h-3" />
                   </button>
                 </div>
 
@@ -1527,7 +1535,7 @@ export const TimetableView = memo(function TimetableView({
                     onClick={onOpenPlanBacklog}
                     className="text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] inline-flex items-center gap-0.5 cursor-pointer whitespace-nowrap shrink-0"
                   >
-                    全部 <ArrowRight className="w-3 h-3" />
+                    管理全部 <ArrowRight className="w-3 h-3" />
                   </button>
                 </div>
 

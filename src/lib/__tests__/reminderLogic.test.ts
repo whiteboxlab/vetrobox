@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   RULE_LIMITS,
+  buildLivePreviewBubble,
   isCrossMidnightQuietHours,
   isInQuietHours,
   mergePhraseEntries,
   parseHhmmToMinutes,
   renderPhrasePreview,
+  resolvePackMediaForMood,
   tokenizePhraseTemplate,
   validateGlobalConfig,
   validateHhmm,
@@ -13,6 +15,7 @@ import {
   validatePhraseTemplate,
   validateRulePatch,
 } from "../reminderLogic";
+import type { PetPack } from "../types";
 import {
   DEFAULT_REMINDER_GLOBAL,
   reminderApi,
@@ -384,5 +387,102 @@ describe("reminderApi browser preview fallback adversarial checks", () => {
       categoryId: "poke",
     });
     expect(resetCount).toBeGreaterThanOrEqual(0);
+
+    const ruleTest = await reminderApi.testReminderRule("before_due", "default-prism");
+    expect(ruleTest.is_test).toBe(true);
+    expect(ruleTest.mood).toBe("remind");
+    expect(ruleTest.rule_id).toBe("before_due");
+  });
+});
+
+describe("buildLivePreviewBubble & resolvePackMediaForMood (workbench live pet stage)", () => {
+  const samplePack: PetPack = {
+    id: "feibi",
+    name: "菲比",
+    subtitle: "测试形象包",
+    accent: "#5eead4",
+    accentSecondary: "#94a3b8",
+    renderer: "video",
+    credit: "test",
+    license: "MIT",
+    backgrounds: [],
+    chibiUrl: "/idle.png",
+    chibiFocusUrl: "/focus.png",
+    chibiRemindUrl: "/remind.png",
+    chibiPoutUrl: "/pout.png",
+    chibiSleepUrl: "/sleep.png",
+    chibiVideoUrl: "/idle.webm",
+    chibiPoutVideoUrl: "/pout.webm",
+  };
+
+  it("maps all 5 moods to matching pack media with safe idle fallback", () => {
+    expect(resolvePackMediaForMood(samplePack, "idle").videoUrl).toBe("/idle.webm");
+    expect(resolvePackMediaForMood(samplePack, "pout").videoUrl).toBe("/pout.webm");
+    expect(resolvePackMediaForMood(samplePack, "focus").imageUrl).toBe("/focus.png");
+    expect(resolvePackMediaForMood(samplePack, "remind").imageUrl).toBe("/remind.png");
+    expect(resolvePackMediaForMood(samplePack, "sleep").imageUrl).toBe("/sleep.png");
+  });
+
+  it("maps before_due to remind bubble, overdue/pout to pout bubble, and ambient phrases to chat bubble", () => {
+    const beforeDue = buildLivePreviewBubble(
+      {
+        item_id: "",
+        title: "截止前提醒",
+        subtitle: "「接口回归验收」还有 15 分钟截止",
+        tier: "bubble",
+        agent: "vetrobox",
+        has_detail: false,
+        rule_id: "before_due",
+        mood: "remind",
+        is_test: true,
+      },
+      samplePack,
+      "remind",
+      "prev-1",
+    );
+    expect(beforeDue.mood).toBe("remind");
+    expect(beforeDue.bubble.kind).toBe("remind");
+    expect(beforeDue.bubble.title).toBe("截止前提醒");
+
+    const overdue = buildLivePreviewBubble(
+      {
+        item_id: "",
+        title: "到期与逾期提醒",
+        subtitle: "「接口回归验收」已经逾期啦",
+        tier: "bubble",
+        agent: "vetrobox",
+        has_detail: false,
+        is_overdue: true,
+        rule_id: "due_or_overdue",
+        mood: "pout",
+        is_test: true,
+      },
+      samplePack,
+      "pout",
+      "prev-2",
+    );
+    expect(overdue.mood).toBe("pout");
+    expect(overdue.bubble.kind).toBe("pout");
+    expect(overdue.bubble.overdueLabel).toBe("15分钟");
+
+    const poke = buildLivePreviewBubble(
+      {
+        item_id: "",
+        title: "轻戳互动",
+        subtitle: "别戳啦，正在认真干活呢",
+        tier: "bubble",
+        agent: "vetrobox",
+        has_detail: false,
+        rule_id: "poke",
+        mood: "idle",
+        is_test: true,
+      },
+      samplePack,
+      "idle",
+      "prev-3",
+    );
+    expect(poke.mood).toBe("idle");
+    expect(poke.bubble.kind).toBe("chat");
+    expect(poke.bubble.moduleLabel).toBe("菲比 · 轻戳互动");
   });
 });

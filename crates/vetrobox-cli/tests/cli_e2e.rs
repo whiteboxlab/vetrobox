@@ -157,9 +157,9 @@ fn cli_e2e_link_syncs_fake_ai_clients_and_preserves_custom_notes() {
     let env = IsolatedEnv::new("link-sync");
     let custom = "## My Custom Rules\nKeep replies concise.\n";
     let claude_skill = env.install_fake_ai_skill(".claude/skills/vetrobox/SKILL.md", custom);
-    let codex_skill = env.install_fake_ai_skill(".codex/skills/vetrobox/SKILL.md", custom);
-    // Create `.cursor` dir WITHOUT installing skill -> must stay untouched
-    std::fs::create_dir_all(env.home_dir.join(".cursor")).unwrap();
+    let shared_skill = env.install_fake_ai_skill(".agents/skills/vetrobox/SKILL.md", custom);
+    // Create `.kiro` dir WITHOUT installing skill -> must stay untouched
+    std::fs::create_dir_all(env.home_dir.join(".kiro")).unwrap();
 
     let hello_s = hello_module_manifest().to_string_lossy().to_string();
     let linked = env.run_json_ok(&["mod", "link", &hello_s, "--json"]);
@@ -170,11 +170,11 @@ fn cli_e2e_link_syncs_fake_ai_clients_and_preserves_custom_notes() {
         .map(|v| v.as_str().unwrap().to_string())
         .collect();
     assert!(synced.contains(&"claude-code".to_string()));
-    assert!(synced.contains(&"codex".to_string()));
-    assert!(!synced.contains(&"grok-build".to_string()));
-    assert!(!env.home_dir.join(".cursor/skills/vetrobox/SKILL.md").exists());
+    assert!(synced.contains(&"agents".to_string()));
+    assert!(!synced.contains(&"kiro".to_string()));
+    assert!(!env.home_dir.join(".kiro/skills/vetrobox/SKILL.md").exists());
 
-    for p in [&claude_skill, &codex_skill] {
+    for p in [&claude_skill, &shared_skill] {
         let txt = std::fs::read_to_string(p).unwrap();
         assert!(txt.contains("[linked: hello-monitor]"));
         assert!(txt.contains("| `hello-monitor` |"));
@@ -675,9 +675,10 @@ fn cli_v22_parallel_focus_agents_pet_reminder_and_phrase_full_e2e_with_error_env
     // 1. Unified Agent Registry (`vb agents`) & write-path normalization + raw audit retention
     let agents = env.run_json_ok(&["agents", "--json"]);
     let agents_arr = agents.as_array().unwrap();
-    assert_eq!(agents_arr.len(), 38);
+    assert_eq!(agents_arr.len(), 45);
     assert!(agents_arr.iter().any(|a| a["slug"] == "codex" && a["name"] == "Codex"));
     assert!(agents_arr.iter().any(|a| a["slug"] == "dsh" && a["short_label"] == "DSH"));
+    assert!(agents_arr.iter().any(|a| a["slug"] == "mira" && a["skill_mode"] == "orchestrator"));
 
     let resolved = env.run_json_ok(&["agents", "--resolve", "deepseek-r1", "--json"]);
     assert_eq!(resolved["slug"], "dsh");

@@ -688,13 +688,18 @@ export const reminderApi = {
     );
     const rendered = renderPhrasePreview(phrase?.text ?? `试弹规则：${rule?.label ?? ruleId}`);
     return {
-      item_id: `test:${ruleId}`,
+      item_id: "",
       title: rule?.label ?? ruleId,
       subtitle: rendered,
       tier: "bubble",
-      agent: "reminder",
+      agent: "vetrobox",
       has_detail: false,
       is_overdue: ruleId === "due_or_overdue",
+      rule_id: ruleId,
+      mood: rule?.mood ?? "remind",
+      priority: rule?.priority ?? 2,
+      level: rule?.priority === 1 ? "warn" : "info",
+      is_test: true,
     };
   },
 
@@ -856,13 +861,18 @@ export const reminderApi = {
     const rawText = opts.text ?? found?.text ?? "桌宠试弹消息";
     const rendered = renderPhrasePreview(rawText);
     return {
-      item_id: opts.phraseId ?? `preview:${opts.categoryId ?? "phrase"}`,
-      title: "桌宠试弹预览",
+      item_id: "",
+      title: catalog.categories.find((c) => c.id === (opts.categoryId ?? found?.category_id))?.label ?? "桌宠试弹预览",
       subtitle: rendered,
       tier: "bubble",
-      agent: "pet",
+      agent: "vetrobox",
       has_detail: false,
-      is_overdue: opts.mood === "pout",
+      is_overdue: opts.mood === "pout" || opts.categoryId === "due_or_overdue",
+      rule_id: opts.categoryId ?? found?.category_id ?? "idle_chatter",
+      mood: opts.mood ?? "remind",
+      priority: 2,
+      level: "info",
+      is_test: true,
     };
   },
 

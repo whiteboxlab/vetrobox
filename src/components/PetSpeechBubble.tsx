@@ -60,6 +60,8 @@ interface PetSpeechBubbleProps {
   pack: PetPack;
   /** Compact mode for narrower preview cards */
   compact?: boolean;
+  /** Stronger opaque-frosted backing when floating over dense workbench cards */
+  frosted?: boolean;
   /** Speech bubble emergence direction relative to companion (default: "top-left" for bottom-right pet) */
   placement?: BubblePlacement;
   onClose?: () => void;
@@ -86,6 +88,7 @@ export function PetSpeechBubble({
   bubble,
   pack,
   compact = false,
+  frosted = false,
   placement = "top-left",
   onClose,
   onClickBody,
@@ -212,9 +215,12 @@ export function PetSpeechBubble({
           isChat && onClickBody ? "cursor-pointer" : ""
         }`}
         style={{
-          background: "var(--bubble-bg)",
+          background: frosted ? "var(--glass-popover)" : "var(--bubble-bg)",
           border: "1px solid var(--bubble-border)",
-          boxShadow: "var(--bubble-shadow), inset 0 1px 0 0 var(--bubble-top-sheen)",
+          boxShadow: frosted
+            ? "var(--shadow-popover), inset 0 1px 0 0 var(--bubble-top-sheen)"
+            : "var(--bubble-shadow), inset 0 1px 0 0 var(--bubble-top-sheen)",
+          ...(frosted ? { backdropFilter: "blur(24px) saturate(1.3)" } : {}),
         }}
       >
         {/* Mode 1: Lightweight chat / poke / positive milestone toast */}
@@ -679,10 +685,10 @@ export function PetSpeechBubble({
             placement === "top-left" ? "ml-auto mr-5" : "mr-auto ml-5 -scale-x-100"
           }`}
         >
-          <path d="M 1.5 0.5 L 23.5 0.5 L 23.5 2.4 L 1.5 2.4 Z" style={{ fill: "var(--bubble-bg)" }} />
+          <path d="M 1.5 0.5 L 23.5 0.5 L 23.5 2.4 L 1.5 2.4 Z" style={{ fill: frosted ? "var(--glass-popover)" : "var(--bubble-bg)" }} />
           <path
             d="M 2.0 1.6 C 9.2 1.8, 16.5 5.4, 24.5 12.6 C 21.6 7.8, 20.6 4.2, 22.8 1.6 Z"
-            style={{ fill: "var(--bubble-bg)" }}
+            style={{ fill: frosted ? "var(--glass-popover)" : "var(--bubble-bg)" }}
           />
           <path
             d="M 1.5 1.5 C 9.0 1.8, 16.5 5.4, 24.5 12.6 C 21.6 7.8, 20.6 4.2, 22.9 1.5"

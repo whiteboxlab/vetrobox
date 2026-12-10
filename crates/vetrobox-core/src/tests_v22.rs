@@ -650,10 +650,28 @@ fn reminder_engine_dedup_across_restart_quiet_hours_intensity_focus_shield_and_a
 
     g.intensity = ReminderIntensity::Moderate;
     s.update_reminder_global(g).unwrap();
-    let mod_out = s
-        .evaluate_reminders_at(t_midday + 60_000, 12, 2, Some(t_midday + 45_000))
+    // 60s after `due_or_overdue` (t_midday), 90s inter-alert pacing MUST keep non-P1 alerts quiet!
+    let paced_out = s
+        .evaluate_reminders_at(t_midday + 60_000, 12, 1, Some(t_midday + 45_000))
         .unwrap();
-    assert!(mod_out.iter().any(|r| r.rule_id == "untimed_backlog"));
+    assert!(
+        paced_out.is_empty(),
+        "90s inter-alert pacing must suppress immediate follow-up bursts"
+    );
+
+    // After 90s gap (+120s), highest-priority pending rule (`morning_briefing`, P2) fires strictly 1-at-a-time
+    let step1 = s
+        .evaluate_reminders_at(t_midday + 120_000, 12, 2, Some(t_midday + 105_000))
+        .unwrap();
+    assert_eq!(step1.len(), 1);
+    assert_eq!(step1[0].rule_id, "morning_briefing");
+
+    // After another 90s gap (+240s), `untimed_backlog` (P3) fires cleanly!
+    let step2 = s
+        .evaluate_reminders_at(t_midday + 240_000, 12, 4, Some(t_midday + 225_000))
+        .unwrap();
+    assert_eq!(step2.len(), 1);
+    assert_eq!(step2[0].rule_id, "untimed_backlog");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -743,32 +761,43 @@ fn reminder_engine_sleep_wake_coalescing_rollover_boundary_and_focus_too_long() 
 #[test]
 fn agent_registry_integrity_multi_strength_resolution_and_raw_audit_retention() {
     let all = list_agent_registry_dtos();
-    assert_eq!(all.len(), 38, "unified registry must have exactly 38 canonical agents");
+    assert_eq!(all.len(), 45, "unified registry must have 45 curated 2026-12 entries");
 
     let mut slugs = HashSet::new();
     for a in &all {
         assert!(slugs.insert(a.slug.clone()), "duplicate slug {}", a.slug);
         assert!(
-            a.short_label.chars().count() <= 8,
-            "short_label '{}' exceeds 8 chars for {}",
+            a.short_label.chars().count() <= 9,
+            "short_label '{}' exceeds 9 chars for {}",
             a.short_label,
             a.slug
         );
         assert_eq!(a.icon_key, a.slug);
     }
 
+    // Verify 3-tier SkillMode split: 1 Universal + 28 SharedAgents + 10 Dedicated + 6 Orchestrators
+    assert_eq!(unique_skill_target_agents().count(), 11);
+    assert_eq!(shared_pool_member_agents().count(), 28);
+    assert_eq!(orchestrator_agents().count(), 6);
+
     // Specific naming & orchestrator rules
     let codex = all.iter().find(|a| a.slug == "codex").unwrap();
     assert_eq!(codex.name, "Codex");
     assert_eq!(codex.short_label, "Codex");
+    assert_eq!(codex.skill_mode, SkillMode::SharedAgents);
     let dsh = all.iter().find(|a| a.slug == "dsh").unwrap();
     assert_eq!(dsh.name, "DeepSeek Harness");
     assert_eq!(dsh.short_label, "DSH");
+    assert_eq!(dsh.skill_mode, SkillMode::SharedAgents);
     let agy = all.iter().find(|a| a.slug == "antigravity").unwrap();
     assert_eq!(agy.name, "Antigravity");
     assert_eq!(agy.short_label, "AGY");
-    assert!(!all.iter().find(|a| a.slug == "orca").unwrap().supports_skill);
-    assert!(!all.iter().find(|a| a.slug == "t3-code").unwrap().supports_skill);
+    assert_eq!(agy.skill_mode, SkillMode::SharedAgents);
+    for ade in ["orca", "t3-code", "mira", "conductor", "paradev", "vibe-kanban"] {
+        let entry = all.iter().find(|a| a.slug == ade).unwrap();
+        assert!(!entry.supports_skill, "ADE {ade} must not expose fake skill write dir");
+        assert_eq!(entry.skill_mode, SkillMode::Orchestrator);
+    }
 
     // Multi-strength normalization cases
     let cases = [
@@ -783,20 +812,27 @@ fn agent_registry_integrity_multi_strength_resolution_and_raw_audit_retention() 
         ("agy-1.5.24", "antigravity", true),
         ("cursor", "grok-build", true),
         ("windsurf", "devin", true),
+        ("roo-code", "kilo-code", true),
         ("deepseek", "dsh", true),
         ("deepseek-r1", "dsh", true),
         ("DeepSeek Harness", "dsh", true),
         ("通义灵码", "qoder-cn", true),
+        ("qoderwork", "qoder", true),
         ("marscode", "trae-cn", true),
         ("mcode", "minimax-code", true),
         ("kimi-k2", "kimi-code", true),
         ("glm-4.7", "zcode", true),
         ("qwen3-coder", "qwen-code", true),
         ("gemini-2.5-pro", "gemini-cli", true),
+        ("doubao", "doubao", true),
         ("T3 Code", "t3-code", true),
         ("Orca", "orca", true),
+        ("mirasim", "mira", true),
+        ("superset", "paradev", true),
+        ("Conductor", "conductor", true),
+        ("Vibe Kanban", "vibe-kanban", true),
+        ("hermes-agent", "hermes", true),
         ("mod:billing-sync", "mod:billing-sync", false),
-        ("doubao", "doubao", false),
         ("", "manual", false),
         ("   \u{200B}  ", "manual", false),
     ];
@@ -930,4 +966,228 @@ fn demo_data_hard_isolation_ignores_tags_and_preview_counts_exact() {
     assert_eq!(prev2.demo_items + prev2.demo_dailies + prev2.demo_ideas + prev2.demo_focus_sessions, 0);
     assert_eq!(prev2.real_items, 1);
     assert_eq!(prev2.real_ideas, 1);
+}
+
+// ============================================================================
+// Task E (Round B): Snooze Crash Prevention, Anti-Refire Loop & Anti-Spam Pacing
+// ============================================================================
+
+#[test]
+fn snooze_15m_never_fails_and_never_refires_before_due_loop() {
+    let mut s = Store::open_in_memory().unwrap();
+    let a = actor("manual");
+    let mut g = s.get_reminder_settings().unwrap().global;
+    g.quiet_hours_enabled = false;
+    s.update_reminder_global(g).unwrap();
+
+    // Even if an upgraded legacy DB still has `before_due.cooldown_min = 0`, snoozing 15m MUST NOT loop!
+    s.update_reminder_rule(
+        "before_due",
+        ReminderRulePatch {
+            cooldown_min: Some(0),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    // Silence unrelated briefing rules so we strictly inspect before_due & due_or_overdue
+    s.update_reminder_rule(
+        "morning_briefing",
+        ReminderRulePatch {
+            enabled: Some(false),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let now = time_util::now_ms();
+    // Adversarial case: Todo whose `start_at` is in the future relative to snooze target,
+    // AND already overdue/due-soon — previously `PetApp` passed start_at == due_at and crashed!
+    let item = s
+        .create_item(
+            CreateItemInput {
+                title: "Webhook 幂等队列与超时复核".into(),
+                time_kind: Some(TimeKind::Todo),
+                start_at: Some(now - 2 * 3_600_000),
+                due_at: Some(now + 10 * 60_000),
+                remind_before_min: Some(15),
+                ..Default::default()
+            },
+            &a,
+        )
+        .unwrap();
+
+    // Initial `before_due` fires once
+    let first = s
+        .evaluate_reminders_at(now, 14, 0, Some(now - 15_000))
+        .unwrap();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].rule_id, "before_due");
+
+    // User clicks "推迟 15 分钟" -> MUST succeed with start_at < due_at and status == Pending
+    let target_15m = now + 15 * 60_000;
+    let snoozed = s.defer_item(&item.id, None, Some(target_15m), &a).unwrap();
+    assert_eq!(snoozed.status, ItemStatus::Pending);
+    assert!(
+        snoozed.start_at.unwrap() < snoozed.due_at.unwrap(),
+        "defer_item must always maintain start_at < due_at"
+    );
+
+    // Every tick during the 15-minute snooze window MUST stay completely silent (ZERO before_due re-fire!)
+    for offset_sec in [15i64, 60, 120, 300, 600, 880] {
+        let t = now + offset_sec * 1_000;
+        let out = s.evaluate_reminders_at(t, 14, 5, Some(t - 15_000)).unwrap();
+        assert!(
+            out.is_empty(),
+            "snooze +15m must NOT re-fire at +{offset_sec}s, got {:?}",
+            out.iter().map(|r| &r.rule_id).collect::<Vec<_>>()
+        );
+    }
+
+    // Once the 15m snooze deadline actually arrives, `due_or_overdue` fires strictly ONCE
+    let at_due = target_15m + 5_000;
+    let fired_due = s
+        .evaluate_reminders_at(at_due, 14, 15, Some(at_due - 15_000))
+        .unwrap();
+    assert_eq!(fired_due.len(), 1);
+    assert_eq!(fired_due[0].rule_id, "due_or_overdue");
+
+    // Very next tick 15s later MUST emit 0 duplicates
+    let after_due = s
+        .evaluate_reminders_at(at_due + 15_000, 14, 15, Some(at_due))
+        .unwrap();
+    assert!(after_due.is_empty());
+
+    // Now snooze by +1 hour from `at_due` (testing future-start clamping + lead window wake-up)
+    let target_1h = at_due + 60 * 60_000;
+    let snoozed_1h = s.defer_item(&item.id, None, Some(target_1h), &a).unwrap();
+    assert!(snoozed_1h.start_at.unwrap() < snoozed_1h.due_at.unwrap());
+    // Quiet at +10m
+    assert!(s
+        .evaluate_reminders_at(at_due + 10 * 60_000, 14, 25, Some(at_due + 10 * 60_000 - 15_000))
+        .unwrap()
+        .is_empty());
+    // Gently wakes via `before_due` at T-10m (50m after snooze)
+    let wake_before = s
+        .evaluate_reminders_at(target_1h - 10 * 60_000, 15, 5, Some(target_1h - 10 * 60_000 - 15_000))
+        .unwrap();
+    assert_eq!(wake_before.len(), 1);
+    assert_eq!(wake_before[0].rule_id, "before_due");
+}
+
+#[test]
+fn defer_item_on_untimed_and_daily_never_fails_and_mutes_reminders() {
+    let mut s = Store::open_in_memory().unwrap();
+    let a = actor("manual");
+    let mut g = s.get_reminder_settings().unwrap().global;
+    g.quiet_hours_enabled = false;
+    s.update_reminder_global(g).unwrap();
+    for rid in ["morning_briefing", "bedtime_gentle", "bedtime_firm"] {
+        s.update_reminder_rule(
+            rid,
+            ReminderRulePatch {
+                enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+
+    let now = time_util::now_ms();
+    let long_task = s
+        .create_item(
+            CreateItemInput {
+                title: "重构离线缓存引擎".into(),
+                time_kind: Some(TimeKind::Untimed),
+                effort: Some(TaskEffort::Long),
+                ..Default::default()
+            },
+            &a,
+        )
+        .unwrap();
+    let daily_task = s
+        .create_item(
+            CreateItemInput {
+                title: "每日听力精听".into(),
+                is_daily: Some(true),
+                ..Default::default()
+            },
+            &a,
+        )
+        .unwrap();
+
+    // Snoozing Untimed & Daily items via `defer_item` MUST succeed (no deadline validation crash!)
+    let until = now + 60 * 60_000;
+    assert!(s.defer_item(&long_task.id, None, Some(until), &a).is_ok());
+    assert!(s.defer_item(&daily_task.id, None, Some(until), &a).is_ok());
+    assert!(s.is_item_snoozed(&long_task.id, now + 60_000).unwrap());
+    assert!(s.is_item_snoozed(&daily_task.id, now + 60_000).unwrap());
+
+    // Even at 21:30 evening (when daily_evening_wrap would trigger), snoozed daily stays quiet!
+    let evening = now + 5 * 60_000;
+    let out = s
+        .evaluate_reminders_at(evening, 21, 30, Some(evening - 15_000))
+        .unwrap();
+    assert!(
+        out.iter().all(|r| r.rule_id != "daily_evening_wrap" && r.rule_id != "long_task_stale"),
+        "snoozed untimed/daily reminders must remain muted during snooze window"
+    );
+}
+
+#[test]
+fn multi_rule_burst_paces_strictly_one_per_tick_and_respects_90s_gap() {
+    let mut s = Store::open_in_memory().unwrap();
+    let a = actor("codex");
+    let mut g = s.get_reminder_settings().unwrap().global;
+    g.quiet_hours_enabled = false;
+    s.update_reminder_global(g).unwrap();
+
+    let now = time_util::now_ms();
+    // Set up simultaneous triggers: due_or_overdue (P1) + morning_briefing (P2) + untimed_backlog (P3)
+    s.create_item(
+        CreateItemInput {
+            title: "已逾期关键发布".into(),
+            time_kind: Some(TimeKind::Todo),
+            start_at: Some(now - 3 * 3_600_000),
+            due_at: Some(now - 30 * 60_000),
+            ..Default::default()
+        },
+        &a,
+    )
+    .unwrap();
+    for i in 0..6 {
+        s.create_item(
+            CreateItemInput {
+                title: format!("积压小任务 {i}"),
+                time_kind: Some(TimeKind::Untimed),
+                effort: Some(TaskEffort::Short),
+                ..Default::default()
+            },
+            &a,
+        )
+        .unwrap();
+    }
+
+    // Normal tick at 12:00: multiple rules qualify, MUST emit strictly 1 (highest priority P1)
+    let tick1 = s
+        .evaluate_reminders_at(now, 12, 0, Some(now - 15_000))
+        .unwrap();
+    assert_eq!(tick1.len(), 1, "normal tick must emit at most 1 reminder");
+    assert_eq!(tick1[0].rule_id, "due_or_overdue");
+
+    // Ticks at +15s and +60s MUST emit 0 due to 90s inter-alert pacing
+    assert!(s
+        .evaluate_reminders_at(now + 15_000, 12, 0, Some(now))
+        .unwrap()
+        .is_empty());
+    assert!(s
+        .evaluate_reminders_at(now + 60_000, 12, 1, Some(now + 45_000))
+        .unwrap()
+        .is_empty());
+
+    // Tick at +120s emits strictly 1 (`morning_briefing`), NOT both briefing & backlog!
+    let tick4 = s
+        .evaluate_reminders_at(now + 120_000, 12, 2, Some(now + 105_000))
+        .unwrap();
+    assert_eq!(tick4.len(), 1);
+    assert_eq!(tick4[0].rule_id, "morning_briefing");
 }

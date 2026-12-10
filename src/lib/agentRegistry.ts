@@ -6,6 +6,8 @@ export type AgentCategory = "universal" | "global" | "domestic" | "orchestrator"
 /**
  * Matches `@core` `AgentSpecDto` in `api-contract.md` (§3.1).
  */
+export type SkillMode = "universal" | "shared_agents" | "dedicated" | "orchestrator";
+
 export interface AgentSpec {
   slug: string;
   name: string;
@@ -14,6 +16,7 @@ export interface AgentSpec {
   vendor: string;
   homepage: string;
   form_factor: string;
+  skill_mode?: SkillMode;
   aliases: string[];
   probe_dirs: string[];
   skill_rel: string | null;
@@ -98,8 +101,10 @@ const MONOCHROME_ICON_KEYS = new Set<string>([
   "github-copilot",
   "goose",
   "grok-build",
+  "hermes",
+  "kilo-code",
   "kiro",
-  "roo-code",
+  "openhands",
   "windsurf",
 ]);
 
@@ -108,7 +113,6 @@ const LIGHT_PLATE_ICON_KEYS = new Set<string>([
   "kimi-code",
   "qoder",
   "qoder-cn",
-  "qoderwork",
   "qwen-code",
   "zed",
 ]);
@@ -117,7 +121,14 @@ const LIGHT_PLATE_ICON_KEYS = new Set<string>([
 const DARK_TILE_ICON_KEYS = new Set<string>(["droid", "opencode", "orca", "t3-code"]);
 
 // Square solid-color PNG tiles that benefit from rounded clipping.
-const ROUNDED_TILE_ICON_KEYS = new Set<string>(["crush"]);
+const ROUNDED_TILE_ICON_KEYS = new Set<string>([
+  "conductor",
+  "continue",
+  "crush",
+  "paradev",
+  "pi",
+  "vibe-kanban",
+]);
 
 export function getAgentIconUrl(iconKey?: string | null): string | null {
   if (!iconKey) return null;
@@ -145,560 +156,567 @@ export function getAgentIconAppearance(iconKey?: string | null): AgentIconAppear
  * In Tauri desktop runtime, `syncAgentRegistryFromBackend()` merges authoritative backend data.
  */
 export const BUILTIN_AGENT_REGISTRY: readonly AgentSpec[] = Object.freeze([
-  // ==================== Universal ====================
   {
-    slug: "agents",
-    name: "Agent Skills 通用",
-    short_label: "Agents",
-    category: "universal",
-    vendor: "Agent Skills Open Standard",
-    homepage: "https://agentskills.io",
-    form_factor: "hybrid",
-    aliases: [
+    "slug": "agents",
+    "name": "开放标准技能池 (~/.agents)",
+    "short_label": "Agents",
+    "category": "universal",
+    "vendor": "Agent Skills Open Standard",
+    "homepage": "https://agentskills.io",
+    "form_factor": "hybrid",
+    "skill_mode": "universal",
+    "aliases": [
       "agent-skills",
       "agentskills",
       "universal",
       "universal-skills",
+      "shared",
       "shared-skills",
-      "aaif",
+      "aaif"
     ],
-    probe_dirs: [".agents"],
-    skill_rel: ".agents/skills/vetrobox/SKILL.md",
-    rules_rel: ".agents/AGENTS.md",
-    supports_skill: true,
-    icon_key: "agents",
-  },
-
-  // ==================== Global ====================
-  {
-    slug: "antigravity",
-    name: "Antigravity",
-    short_label: "AGY",
-    category: "global",
-    vendor: "Google",
-    homepage: "https://antigravity.google",
-    form_factor: "hybrid",
-    aliases: ["agy", "agy-cli", "google-antigravity", "antigravity-ide", "antigravity-cli"],
-    probe_dirs: [".gemini/config", ".gemini/antigravity-cli"],
-    skill_rel: ".gemini/config/skills/vetrobox/SKILL.md",
-    rules_rel: ".gemini/AGENTS.md",
-    supports_skill: true,
-    icon_key: "antigravity",
-  },
-  {
-    slug: "claude-code",
-    name: "Claude Code",
-    short_label: "Claude",
-    category: "global",
-    vendor: "Anthropic",
-    homepage: "https://claude.com/product/claude-code",
-    form_factor: "hybrid",
-    aliases: [
-      "claude",
-      "claudecode",
-      "claude_code",
-      "claude-cli",
-      "anthropic",
-      "sonnet",
-      "opus",
-      "haiku",
-      "claude-3",
-      "claude-3.5",
-      "claude-3.7",
-      "claude-4",
-      "claude-4.5",
-      "claude-sonnet",
-      "claude-opus",
-      "claude-haiku",
+    "probe_dirs": [
+      ".agents"
     ],
-    probe_dirs: [".claude"],
-    skill_rel: ".claude/skills/vetrobox/SKILL.md",
-    rules_rel: ".claude/CLAUDE.md",
-    supports_skill: true,
-    icon_key: "claude-code",
+    "skill_rel": ".agents/skills/vetrobox/SKILL.md",
+    "rules_rel": ".agents/AGENTS.md",
+    "supports_skill": true,
+    "icon_key": "agents"
   },
   {
-    slug: "codex",
-    name: "Codex",
-    short_label: "Codex",
-    category: "global",
-    vendor: "OpenAI",
-    homepage: "https://openai.com/codex",
-    form_factor: "hybrid",
-    aliases: [
+    "slug": "antigravity",
+    "name": "Antigravity",
+    "short_label": "AGY",
+    "category": "global",
+    "vendor": "Google",
+    "homepage": "https://antigravity.google",
+    "form_factor": "hybrid",
+    "skill_mode": "shared_agents",
+    "aliases": [
+      "agy",
+      "agy-cli",
+      "google-antigravity",
+      "antigravity-ide",
+      "antigravity-cli"
+    ],
+    "probe_dirs": [
+      ".gemini/config",
+      ".gemini/antigravity-cli",
+      "AppData/Local/Programs/antigravity"
+    ],
+    "skill_rel": ".agents/skills/vetrobox/SKILL.md",
+    "rules_rel": ".gemini/AGENTS.md",
+    "supports_skill": true,
+    "icon_key": "antigravity"
+  },
+  {
+    "slug": "codex",
+    "name": "Codex",
+    "short_label": "Codex",
+    "category": "global",
+    "vendor": "OpenAI",
+    "homepage": "https://openai.com/codex",
+    "form_factor": "hybrid",
+    "skill_mode": "shared_agents",
+    "aliases": [
       "codex-cli",
-      "openai-codex",
       "codex-app",
+      "openai-codex",
       "openai",
-      "gpt",
-      "gpt-4",
-      "gpt-4o",
-      "gpt-4.1",
-      "gpt-5",
-      "chatgpt",
-      "o1",
-      "o3",
-      "o4",
-      "o4-mini",
+      "chatgpt"
     ],
-    probe_dirs: [".codex"],
-    skill_rel: ".codex/skills/vetrobox/SKILL.md",
-    rules_rel: ".codex/AGENTS.md",
-    supports_skill: true,
-    icon_key: "codex",
+    "probe_dirs": [
+      ".codex"
+    ],
+    "skill_rel": ".agents/skills/vetrobox/SKILL.md",
+    "rules_rel": ".codex/AGENTS.md",
+    "supports_skill": true,
+    "icon_key": "codex"
   },
   {
-    slug: "grok-build",
-    name: "Grok Build",
-    short_label: "Grok",
-    category: "global",
-    vendor: "xAI / SpaceXSI",
-    homepage: "https://docs.grok.com/build/agents-window/skills",
-    form_factor: "hybrid",
-    aliases: [
-      "cursor",
-      "cursor-ide",
-      "cursor-agent",
-      "cursor-cli",
+    "slug": "grok-build",
+    "name": "Grok Build",
+    "short_label": "Grok",
+    "category": "global",
+    "vendor": "xAI / SpaceX",
+    "homepage": "https://docs.grok.com/build",
+    "form_factor": "hybrid",
+    "skill_mode": "shared_agents",
+    "aliases": [
       "grok",
       "grokbuild",
-      "grok_build",
-      "grok-tui",
-      "grok-code",
-      "grok-3",
-      "grok-4",
-      "anysphere",
-      "xai",
+      "grok-cli",
+      "cursor",
+      "cursor-ide",
+      "cursor-cli"
     ],
-    probe_dirs: ["~/.cursor", "~/.grok", "~/.agents"],
-    skill_rel: "~/.agents/skills/vetrobox/SKILL.md",
-    rules_rel: null,
-    supports_skill: true,
-    icon_key: "grok-build",
-  },
-  {
-    slug: "gemini-cli",
-    name: "Gemini CLI",
-    short_label: "Gemini",
-    category: "global",
-    vendor: "Google",
-    homepage: "https://geminicli.com",
-    form_factor: "cli",
-    aliases: [
-      "gemini",
-      "geminicli",
-      "gemini_cli",
-      "google-gemini",
-      "gemini-2",
-      "gemini-2.5",
-      "gemini-2.5-pro",
-      "gemini-2.5-flash",
-      "gemini-3",
-      "gemini-4",
+    "probe_dirs": [
+      ".grok",
+      ".cursor"
     ],
-    probe_dirs: ["~/.gemini/skills"],
-    skill_rel: "~/.gemini/skills/vetrobox/SKILL.md",
-    rules_rel: "~/.gemini/GEMINI.md",
-    supports_skill: true,
-    icon_key: "gemini-cli",
+    "skill_rel": ".agents/skills/vetrobox/SKILL.md",
+    "rules_rel": ".cursor/AGENTS.md",
+    "supports_skill": true,
+    "icon_key": "grok-build"
   },
   {
-    slug: "opencode",
-    name: "OpenCode",
-    short_label: "OpenCode",
-    category: "global",
-    vendor: "SST / Anomaly",
-    homepage: "https://opencode.ai",
-    form_factor: "hybrid",
-    aliases: ["open-code", "open_code", "sst-opencode", "sst/opencode"],
-    probe_dirs: ["~/.config/opencode"],
-    skill_rel: "~/.config/opencode/skills/vetrobox/SKILL.md",
-    rules_rel: "~/.config/opencode/AGENTS.md",
-    supports_skill: true,
-    icon_key: "opencode",
-  },
-  {
-    slug: "devin",
-    name: "Devin Desktop",
-    short_label: "Devin",
-    category: "global",
-    vendor: "Cognition AI",
-    homepage: "https://devin.ai",
-    form_factor: "hybrid",
-    aliases: [
-      "windsurf",
+    "slug": "devin",
+    "name": "Devin",
+    "short_label": "Devin",
+    "category": "global",
+    "vendor": "Cognition",
+    "homepage": "https://devin.ai/desktop",
+    "form_factor": "hybrid",
+    "skill_mode": "shared_agents",
+    "aliases": [
       "devin-desktop",
       "devin-cli",
       "devin-local",
-      "devin-terminal",
+      "windsurf",
       "codeium",
-      "cascade",
-      "cognition",
-      "cognition-devin",
+      "cascade"
     ],
-    probe_dirs: ["~/.config/devin", "~/.codeium"],
-    skill_rel: "~/.config/devin/skills/vetrobox/SKILL.md",
-    rules_rel: "~/.devin/global_rules.md",
-    supports_skill: true,
-    icon_key: "devin",
+    "probe_dirs": [
+      ".config/devin",
+      "AppData/Roaming/devin",
+      ".codeium/windsurf",
+      ".windsurf"
+    ],
+    "skill_rel": ".agents/skills/vetrobox/SKILL.md",
+    "rules_rel": ".config/devin/AGENTS.md",
+    "supports_skill": true,
+    "icon_key": "devin"
   },
   {
-    slug: "github-copilot",
-    name: "GitHub Copilot",
-    short_label: "Copilot",
-    category: "global",
-    vendor: "GitHub",
-    homepage: "https://github.com/features/copilot",
-    form_factor: "hybrid",
-    aliases: [
+    "slug": "github-copilot",
+    "name": "GitHub Copilot",
+    "short_label": "Copilot",
+    "category": "global",
+    "vendor": "GitHub",
+    "homepage": "https://github.com/features/copilot",
+    "form_factor": "hybrid",
+    "skill_mode": "shared_agents",
+    "aliases": [
       "copilot",
       "copilot-cli",
       "gh-copilot",
-      "github_copilot",
-      "ghcopilot",
-      "vscode-copilot",
+      "github_copilot"
     ],
-    probe_dirs: ["~/.copilot"],
-    skill_rel: "~/.copilot/skills/vetrobox/SKILL.md",
-    rules_rel: null,
-    supports_skill: true,
-    icon_key: "github-copilot",
-  },
-  {
-    slug: "kiro",
-    name: "Kiro",
-    short_label: "Kiro",
-    category: "global",
-    vendor: "AWS",
-    homepage: "https://kiro.dev",
-    form_factor: "hybrid",
-    aliases: ["aws-kiro", "kiro-ide", "kiro-cli", "kiro.dev"],
-    probe_dirs: ["~/.kiro"],
-    skill_rel: "~/.kiro/skills/vetrobox/SKILL.md",
-    rules_rel: "~/.kiro/steering",
-    supports_skill: true,
-    icon_key: "kiro",
-  },
-  {
-    slug: "cline",
-    name: "Cline",
-    short_label: "Cline",
-    category: "global",
-    vendor: "Cline Bot Inc.",
-    homepage: "https://cline.bot",
-    form_factor: "ide",
-    aliases: ["cline-bot", "claude-dev", "cline-cli"],
-    probe_dirs: ["~/.cline"],
-    skill_rel: "~/.cline/skills/vetrobox/SKILL.md",
-    rules_rel: "~/.agents/AGENTS.md",
-    supports_skill: true,
-    icon_key: "cline",
-  },
-  {
-    slug: "roo-code",
-    name: "Roo Code",
-    short_label: "Roo",
-    category: "global",
-    vendor: "Roo Code Inc.",
-    homepage: "https://roocode.com",
-    form_factor: "ide",
-    aliases: ["roo", "roocode", "roo_code", "roo-cline", "roocline"],
-    probe_dirs: ["~/.roo"],
-    skill_rel: "~/.roo/skills/vetrobox/SKILL.md",
-    rules_rel: null,
-    supports_skill: true,
-    icon_key: "roo-code",
-  },
-  {
-    slug: "openclaw",
-    name: "OpenClaw",
-    short_label: "OpenClaw",
-    category: "global",
-    vendor: "OpenClaw",
-    homepage: "https://openclaw.ai",
-    form_factor: "hybrid",
-    aliases: ["open-claw", "clawdbot", "moltbot", "clawd"],
-    probe_dirs: ["~/.openclaw"],
-    skill_rel: "~/.openclaw/skills/vetrobox/SKILL.md",
-    rules_rel: null,
-    supports_skill: true,
-    icon_key: "openclaw",
-  },
-  {
-    slug: "droid",
-    name: "Factory Droid",
-    short_label: "Droid",
-    category: "global",
-    vendor: "Factory AI",
-    homepage: "https://factory.com",
-    form_factor: "hybrid",
-    aliases: ["factory", "factory-droid", "factory-ai", "factory-cli"],
-    probe_dirs: ["~/.factory"],
-    skill_rel: "~/.factory/skills/vetrobox/SKILL.md",
-    rules_rel: null,
-    supports_skill: true,
-    icon_key: "droid",
-  },
-  {
-    slug: "amp",
-    name: "Amp",
-    short_label: "Amp",
-    category: "global",
-    vendor: "Sourcegraph / Amp",
-    homepage: "https://ampcode.com",
-    form_factor: "hybrid",
-    aliases: ["ampcode", "amp-code", "amp-cli", "sourcegraph-amp"],
-    probe_dirs: ["~/.config/amp", "~/.config/agents"],
-    skill_rel: "~/.config/agents/skills/vetrobox/SKILL.md",
-    rules_rel: "~/.config/amp/AGENTS.md",
-    supports_skill: true,
-    icon_key: "amp",
-  },
-  {
-    slug: "goose",
-    name: "Goose",
-    short_label: "Goose",
-    category: "global",
-    vendor: "Block",
-    homepage: "https://goose-docs.ai",
-    form_factor: "hybrid",
-    aliases: ["block-goose", "goose-cli", "goose-desktop", "codename-goose"],
-    probe_dirs: ["~/.config/goose"],
-    skill_rel: "~/.agents/skills/vetrobox/SKILL.md",
-    rules_rel: null,
-    supports_skill: true,
-    icon_key: "goose",
-  },
-  {
-    slug: "warp",
-    name: "Warp",
-    short_label: "Warp",
-    category: "global",
-    vendor: "Warp",
-    homepage: "https://www.warp.dev",
-    form_factor: "desktop",
-    aliases: ["warp-terminal", "warp-dev", "oz", "warp-oz", "oz-cli"],
-    probe_dirs: ["~/.warp"],
-    skill_rel: "~/.agents/skills/vetrobox/SKILL.md",
-    rules_rel: null,
-    supports_skill: true,
-    icon_key: "warp",
-  },
-  {
-    slug: "zed",
-    name: "Zed",
-    short_label: "Zed",
-    category: "global",
-    vendor: "Zed Industries",
-    homepage: "https://zed.dev",
-    form_factor: "ide",
-    aliases: ["zed-editor", "zed-agent", "zed-ai"],
-    probe_dirs: ["~/.config/zed"],
-    skill_rel: "~/.agents/skills/vetrobox/SKILL.md",
-    rules_rel: "~/.config/zed/AGENTS.md",
-    supports_skill: true,
-    icon_key: "zed",
-  },
-  {
-    slug: "augment",
-    name: "Augment Code",
-    short_label: "Augment",
-    category: "global",
-    vendor: "Augment Code",
-    homepage: "https://www.augmentcode.com",
-    form_factor: "hybrid",
-    aliases: ["auggie", "auggie-cli", "augment-code", "augmentcode"],
-    probe_dirs: ["~/.augment"],
-    skill_rel: "~/.augment/skills/vetrobox/SKILL.md",
-    rules_rel: null,
-    supports_skill: true,
-    icon_key: "augment",
-  },
-  {
-    slug: "crush",
-    name: "Crush",
-    short_label: "Crush",
-    category: "global",
-    vendor: "Charmbracelet",
-    homepage: "https://crush.charm.land",
-    form_factor: "cli",
-    aliases: ["charm-crush", "charmbracelet-crush"],
-    probe_dirs: ["~/.config/crush"],
-    skill_rel: "~/.config/crush/skills/vetrobox/SKILL.md",
-    rules_rel: null,
-    supports_skill: true,
-    icon_key: "crush",
-  },
-  {
-    slug: "junie",
-    name: "Junie",
-    short_label: "Junie",
-    category: "global",
-    vendor: "JetBrains",
-    homepage: "https://www.jetbrains.com/junie/",
-    form_factor: "hybrid",
-    aliases: ["jetbrains-junie", "junie-cli", "jb-junie"],
-    probe_dirs: ["~/.junie"],
-    skill_rel: "~/.junie/skills/vetrobox/SKILL.md",
-    rules_rel: "~/.junie/AGENTS.md",
-    supports_skill: true,
-    icon_key: "junie",
-  },
-
-  // ==================== Orchestrators ====================
-  {
-    slug: "orca",
-    name: "Orca",
-    short_label: "Orca",
-    category: "orchestrator",
-    vendor: "Stably AI",
-    homepage: "https://orca.dev",
-    form_factor: "desktop",
-    aliases: ["orca-dev", "orca-ade", "stablyai-orca", "stably-orca"],
-    probe_dirs: ["~/.orca"],
-    skill_rel: null,
-    rules_rel: null,
-    supports_skill: false,
-    icon_key: "orca",
-  },
-  {
-    slug: "t3-code",
-    name: "T3 Code",
-    short_label: "T3 Code",
-    category: "orchestrator",
-    vendor: "Ping Labs",
-    homepage: "https://t3.codes",
-    form_factor: "desktop",
-    aliases: ["t3code", "t3", "pingdotgg-t3code", "t3-cli"],
-    probe_dirs: [".t3"],
-    skill_rel: null,
-    rules_rel: null,
-    supports_skill: false,
-    icon_key: "t3-code",
-  },
-
-  // ==================== Domestic ====================
-  {
-    slug: "trae",
-    name: "TRAE",
-    short_label: "TRAE",
-    category: "domestic",
-    vendor: "ByteDance",
-    homepage: "https://www.trae.ai",
-    form_factor: "ide",
-    aliases: ["trae-ide", "trae-ai", "trae-intl"],
-    probe_dirs: [".trae"],
-    skill_rel: ".trae/skills/vetrobox/SKILL.md",
-    rules_rel: ".trae/AGENTS.md",
-    supports_skill: true,
-    icon_key: "trae",
-  },
-  {
-    slug: "trae-cn",
-    name: "TRAE CN",
-    short_label: "TRAE CN",
-    category: "domestic",
-    vendor: "字节跳动",
-    homepage: "https://www.trae.cn",
-    form_factor: "ide",
-    aliases: ["traecn", "trae_cn", "marscode", "doubao-marscode", "doubao-code", "豆包marscode"],
-    probe_dirs: [".trae-cn"],
-    skill_rel: ".trae-cn/skills/vetrobox/SKILL.md",
-    rules_rel: ".trae-cn/AGENTS.md",
-    supports_skill: true,
-    icon_key: "trae-cn",
-  },
-  {
-    slug: "qoder",
-    name: "Qoder",
-    short_label: "Qoder",
-    category: "domestic",
-    vendor: "Alibaba",
-    homepage: "https://qoder.com",
-    form_factor: "hybrid",
-    aliases: ["qoder-cli", "qodercli", "qoder-ide"],
-    probe_dirs: [".qoder"],
-    skill_rel: ".qoder/skills/vetrobox/SKILL.md",
-    rules_rel: ".qoder/AGENTS.md",
-    supports_skill: true,
-    icon_key: "qoder",
-  },
-  {
-    slug: "qoder-cn",
-    name: "Qoder CN（原通义灵码）",
-    short_label: "Qoder CN",
-    category: "domestic",
-    vendor: "阿里云",
-    homepage: "https://qoder.cn",
-    form_factor: "hybrid",
-    aliases: ["qodercn", "qoder_cn", "lingma", "tongyi-lingma", "通义灵码", "灵码"],
-    probe_dirs: [".qoder-cn", ".lingma"],
-    skill_rel: ".qoder-cn/skills/vetrobox/SKILL.md",
-    rules_rel: ".qoder-cn/AGENTS.md",
-    supports_skill: true,
-    icon_key: "qoder-cn",
-  },
-  {
-    slug: "qoderwork",
-    name: "QoderWork",
-    short_label: "QoderW",
-    category: "domestic",
-    vendor: "阿里云",
-    homepage: "https://qoder.com/qoderwork",
-    form_factor: "desktop",
-    aliases: ["qoder-work", "qoderwork-cn", "qoderworkcn"],
-    probe_dirs: [".qoderwork", ".qoderworkcn"],
-    skill_rel: ".qoderwork/skills/vetrobox/SKILL.md",
-    rules_rel: ".qoderwork/AGENTS.md",
-    supports_skill: true,
-    icon_key: "qoderwork",
-  },
-  {
-    slug: "workbuddy",
-    name: "WorkBuddy",
-    short_label: "WorkBud",
-    category: "domestic",
-    vendor: "腾讯",
-    homepage: "https://workbuddy.qq.com",
-    form_factor: "desktop",
-    aliases: ["work-buddy", "腾讯workbuddy"],
-    probe_dirs: [".workbuddy"],
-    skill_rel: ".workbuddy/skills/vetrobox/SKILL.md",
-    rules_rel: ".workbuddy/AGENTS.md",
-    supports_skill: true,
-    icon_key: "workbuddy",
-  },
-  {
-    slug: "codebuddy",
-    name: "CodeBuddy",
-    short_label: "CodeBud",
-    category: "domestic",
-    vendor: "腾讯云",
-    homepage: "https://copilot.tencent.com",
-    form_factor: "hybrid",
-    aliases: [
-      "code-buddy",
-      "codebuddy-code",
-      "cbc",
-      "tencent-codebuddy",
-      "腾讯云代码助手",
-      "代码助手",
+    "probe_dirs": [
+      ".copilot"
     ],
-    probe_dirs: [".codebuddy"],
-    skill_rel: ".codebuddy/skills/vetrobox/SKILL.md",
-    rules_rel: ".codebuddy/AGENTS.md",
-    supports_skill: true,
-    icon_key: "codebuddy",
+    "skill_rel": ".agents/skills/vetrobox/SKILL.md",
+    "rules_rel": ".copilot/copilot-instructions.md",
+    "supports_skill": true,
+    "icon_key": "github-copilot"
   },
   {
-    slug: "zcode",
-    name: "ZCode",
-    short_label: "ZCode",
-    category: "domestic",
-    vendor: "智谱 AI",
-    homepage: "https://zcode.z.ai",
-    form_factor: "hybrid",
-    aliases: [
+    "slug": "gemini-cli",
+    "name": "Gemini CLI",
+    "short_label": "Gemini",
+    "category": "global",
+    "vendor": "Google Cloud",
+    "homepage": "https://geminicli.com",
+    "form_factor": "cli",
+    "skill_mode": "shared_agents",
+    "aliases": [
+      "gemini",
+      "geminicli",
+      "gemini_cli",
+      "google-gemini"
+    ],
+    "probe_dirs": [
+      ".gemini/settings.json"
+    ],
+    "skill_rel": ".agents/skills/vetrobox/SKILL.md",
+    "rules_rel": ".gemini/GEMINI.md",
+    "supports_skill": true,
+    "icon_key": "gemini-cli"
+  },
+  {
+    "slug": "opencode",
+    "name": "OpenCode",
+    "short_label": "OpenCode",
+    "category": "global",
+    "vendor": "Anomaly / OpenCode",
+    "homepage": "https://opencode.ai",
+    "form_factor": "hybrid",
+    "skill_mode": "shared_agents",
+    "aliases": [
+      "open-code",
+      "opencode-cli",
+      "sst-opencode"
+    ],
+    "probe_dirs": [
+      ".config/opencode",
+      ".opencode"
+    ],
+    "skill_rel": ".agents/skills/vetrobox/SKILL.md",
+    "rules_rel": ".config/opencode/AGENTS.md",
+    "supports_skill": true,
+    "icon_key": "opencode"
+  },
+  {
+    "slug": "openclaw",
+    "name": "OpenClaw",
+    "short_label": "OpenClaw",
+    "category": "global",
+    "vendor": "OpenClaw",
+    "homepage": "https://openclaw.ai",
+    "form_factor": "hybrid",
+    "skill_mode": "shared_agents",
+    "aliases": [
+      "open-claw",
+      "clawdbot",
+      "moltbot",
+      "clawd"
+    ],
+    "probe_dirs": [
+      ".openclaw",
+      ".clawdbot"
+    ],
+    "skill_rel": ".agents/skills/vetrobox/SKILL.md",
+    "rules_rel": ".openclaw/AGENTS.md",
+    "supports_skill": true,
+    "icon_key": "openclaw"
+  },
+  {
+    "slug": "pi",
+    "name": "Pi",
+    "short_label": "Pi",
+    "category": "global",
+    "vendor": "Earendil Works",
+    "homepage": "https://shittycodingagent.ai",
+    "form_factor": "cli",
+    "skill_mode": "shared_agents",
+    "aliases": [
+      "pi-agent",
+      "pi-cli",
+      "pi-coding-agent"
+    ],
+    "probe_dirs": [
+      ".pi"
+    ],
+    "skill_rel": ".agents/skills/vetrobox/SKILL.md",
+    "rules_rel": ".pi/agent/AGENTS.md",
+    "supports_skill": true,
+    "icon_key": "pi"
+  },
+  {
+    "slug": "zed",
+    "name": "Zed",
+    "short_label": "Zed",
+    "category": "global",
+    "vendor": "Zed Industries",
+    "homepage": "https://zed.dev",
+    "form_factor": "ide",
+    "skill_mode": "shared_agents",
+    "aliases": [
+      "zed-ide",
+      "zed-editor",
+      "zed-agent"
+    ],
+    "probe_dirs": [
+      ".config/zed",
+      "AppData/Roaming/Zed"
+    ],
+    "skill_rel": ".agents/skills/vetrobox/SKILL.md",
+    "rules_rel": null,
+    "supports_skill": true,
+    "icon_key": "zed"
+  },
+  {
+    "slug": "cline",
+    "name": "Cline",
+    "short_label": "Cline",
+    "category": "global",
+    "vendor": "Cline",
+    "homepage": "https://cline.bot",
+    "form_factor": "hybrid",
+    "skill_mode": "shared_agents",
+    "aliases": [
+      "cline-cli",
+      "cline-bot",
+      "claude-dev"
+    ],
+    "probe_dirs": [
+      ".cline"
+    ],
+    "skill_rel": ".agents/skills/vetrobox/SKILL.md",
+    "rules_rel": ".cline/AGENTS.md",
+    "supports_skill": true,
+    "icon_key": "cline"
+  },
+  {
+    "slug": "kilo-code",
+    "name": "Kilo Code",
+    "short_label": "Kilo",
+    "category": "global",
+    "vendor": "Kilo",
+    "homepage": "https://kilocode.ai",
+    "form_factor": "hybrid",
+    "skill_mode": "shared_agents",
+    "aliases": [
+      "kilo",
+      "kilocode",
+      "kilo-cli",
+      "roo",
+      "roo-code",
+      "roocode"
+    ],
+    "probe_dirs": [
+      ".kilocode"
+    ],
+    "skill_rel": ".agents/skills/vetrobox/SKILL.md",
+    "rules_rel": ".kilocode/AGENTS.md",
+    "supports_skill": true,
+    "icon_key": "kilo-code"
+  },
+  {
+    "slug": "goose",
+    "name": "Goose",
+    "short_label": "Goose",
+    "category": "global",
+    "vendor": "AAIF / Block",
+    "homepage": "https://block.github.io/goose",
+    "form_factor": "hybrid",
+    "skill_mode": "shared_agents",
+    "aliases": [
+      "block-goose",
+      "goose-cli",
+      "goose-desktop",
+      "codename-goose"
+    ],
+    "probe_dirs": [
+      ".config/goose",
+      "AppData/Roaming/Block/goose"
+    ],
+    "skill_rel": ".agents/skills/vetrobox/SKILL.md",
+    "rules_rel": ".config/goose/AGENTS.md",
+    "supports_skill": true,
+    "icon_key": "goose"
+  },
+  {
+    "slug": "crush",
+    "name": "Crush",
+    "short_label": "Crush",
+    "category": "global",
+    "vendor": "Charmbracelet",
+    "homepage": "https://github.com/charmbracelet/crush",
+    "form_factor": "cli",
+    "skill_mode": "shared_agents",
+    "aliases": [
+      "charm-crush",
+      "crush-cli"
+    ],
+    "probe_dirs": [
+      ".config/crush",
+      "AppData/Local/crush"
+    ],
+    "skill_rel": ".agents/skills/vetrobox/SKILL.md",
+    "rules_rel": ".config/crush/AGENTS.md",
+    "supports_skill": true,
+    "icon_key": "crush"
+  },
+  {
+    "slug": "droid",
+    "name": "Factory Droid",
+    "short_label": "Droid",
+    "category": "global",
+    "vendor": "Factory",
+    "homepage": "https://factory.com",
+    "form_factor": "hybrid",
+    "skill_mode": "shared_agents",
+    "aliases": [
+      "factory",
+      "factory-droid",
+      "factory-ai",
+      "factory-cli"
+    ],
+    "probe_dirs": [
+      ".factory"
+    ],
+    "skill_rel": ".agents/skills/vetrobox/SKILL.md",
+    "rules_rel": ".factory/AGENTS.md",
+    "supports_skill": true,
+    "icon_key": "droid"
+  },
+  {
+    "slug": "amp",
+    "name": "Amp",
+    "short_label": "Amp",
+    "category": "global",
+    "vendor": "Sourcegraph",
+    "homepage": "https://ampcode.com",
+    "form_factor": "hybrid",
+    "skill_mode": "shared_agents",
+    "aliases": [
+      "ampcode",
+      "amp-code",
+      "amp-cli",
+      "sourcegraph-amp"
+    ],
+    "probe_dirs": [
+      ".config/amp",
+      ".amp"
+    ],
+    "skill_rel": ".agents/skills/vetrobox/SKILL.md",
+    "rules_rel": ".config/amp/AGENTS.md",
+    "supports_skill": true,
+    "icon_key": "amp"
+  },
+  {
+    "slug": "warp",
+    "name": "Warp",
+    "short_label": "Warp",
+    "category": "global",
+    "vendor": "Warp",
+    "homepage": "https://www.warp.dev",
+    "form_factor": "desktop",
+    "skill_mode": "shared_agents",
+    "aliases": [
+      "warp-terminal",
+      "warp-agent",
+      "warp-dev"
+    ],
+    "probe_dirs": [
+      ".warp",
+      "AppData/Local/warp"
+    ],
+    "skill_rel": ".agents/skills/vetrobox/SKILL.md",
+    "rules_rel": ".warp/AGENTS.md",
+    "supports_skill": true,
+    "icon_key": "warp"
+  },
+  {
+    "slug": "augment",
+    "name": "Augment Code",
+    "short_label": "Augment",
+    "category": "global",
+    "vendor": "Augment",
+    "homepage": "https://www.augmentcode.com",
+    "form_factor": "hybrid",
+    "skill_mode": "shared_agents",
+    "aliases": [
+      "augment-code",
+      "auggie",
+      "auggie-cli",
+      "augment-cli"
+    ],
+    "probe_dirs": [
+      ".augment"
+    ],
+    "skill_rel": ".agents/skills/vetrobox/SKILL.md",
+    "rules_rel": ".augment/AGENTS.md",
+    "supports_skill": true,
+    "icon_key": "augment"
+  },
+  {
+    "slug": "junie",
+    "name": "JetBrains Junie",
+    "short_label": "Junie",
+    "category": "global",
+    "vendor": "JetBrains",
+    "homepage": "https://junie.jetbrains.com",
+    "form_factor": "hybrid",
+    "skill_mode": "shared_agents",
+    "aliases": [
+      "jetbrains-junie",
+      "junie-cli",
+      "jb-junie"
+    ],
+    "probe_dirs": [
+      ".junie"
+    ],
+    "skill_rel": ".agents/skills/vetrobox/SKILL.md",
+    "rules_rel": ".junie/guidelines.md",
+    "supports_skill": true,
+    "icon_key": "junie"
+  },
+  {
+    "slug": "dsh",
+    "name": "DeepSeek Harness",
+    "short_label": "DSH",
+    "category": "domestic",
+    "vendor": "DeepSeek",
+    "homepage": "https://github.com/deepseek-ai/deepseek-harness",
+    "form_factor": "hybrid",
+    "skill_mode": "shared_agents",
+    "aliases": [
+      "deepseek-harness",
+      "deepseek",
+      "deepseek-cli",
+      "deepseek-agent",
+      "深度求索"
+    ],
+    "probe_dirs": [
+      ".dsh",
+      "AppData/Local/Programs/DeepSeek Harness"
+    ],
+    "skill_rel": ".agents/skills/vetrobox/SKILL.md",
+    "rules_rel": ".dsh/AGENTS.md",
+    "supports_skill": true,
+    "icon_key": "dsh"
+  },
+  {
+    "slug": "kimi-code",
+    "name": "Kimi Code",
+    "short_label": "KimiCode",
+    "category": "domestic",
+    "vendor": "Moonshot AI",
+    "homepage": "https://www.kimi.com/code",
+    "form_factor": "hybrid",
+    "skill_mode": "shared_agents",
+    "aliases": [
+      "kimi",
+      "kimi-cli",
+      "kimicode",
+      "kimi-code-cli",
+      "moonshot",
+      "月之暗面"
+    ],
+    "probe_dirs": [
+      ".kimi-code",
+      ".kimi"
+    ],
+    "skill_rel": ".agents/skills/vetrobox/SKILL.md",
+    "rules_rel": ".kimi-code/AGENTS.md",
+    "supports_skill": true,
+    "icon_key": "kimi-code"
+  },
+  {
+    "slug": "minimax-code",
+    "name": "MiniMax Code",
+    "short_label": "MiniMax",
+    "category": "domestic",
+    "vendor": "MiniMax",
+    "homepage": "https://code.minimax.cn",
+    "form_factor": "hybrid",
+    "skill_mode": "shared_agents",
+    "aliases": [
+      "minimax",
+      "mcode",
+      "minimax-cli",
+      "minimaxcode",
+      "hailuo"
+    ],
+    "probe_dirs": [
+      ".minimax"
+    ],
+    "skill_rel": ".agents/skills/vetrobox/SKILL.md",
+    "rules_rel": ".minimax/AGENTS.md",
+    "supports_skill": true,
+    "icon_key": "minimax-code"
+  },
+  {
+    "slug": "zcode",
+    "name": "ZCode",
+    "short_label": "ZCode",
+    "category": "domestic",
+    "vendor": "智谱 AI (Z.ai)",
+    "homepage": "https://github.com/zai-org/ZCode",
+    "form_factor": "hybrid",
+    "skill_mode": "shared_agents",
+    "aliases": [
       "z-code",
       "zcode-cli",
       "zai",
@@ -706,171 +724,510 @@ export const BUILTIN_AGENT_REGISTRY: readonly AgentSpec[] = Object.freeze([
       "zhipu",
       "zhipuai",
       "glm",
-      "glm-4",
-      "glm-4.5",
       "glm-code",
-      "智谱",
+      "智谱"
     ],
-    probe_dirs: [".zcode"],
-    skill_rel: ".zcode/skills/vetrobox/SKILL.md",
-    rules_rel: ".zcode/AGENTS.md",
-    supports_skill: true,
-    icon_key: "zcode",
+    "probe_dirs": [
+      ".zcode"
+    ],
+    "skill_rel": ".agents/skills/vetrobox/SKILL.md",
+    "rules_rel": ".zcode/AGENTS.md",
+    "supports_skill": true,
+    "icon_key": "zcode"
   },
   {
-    slug: "qwen-code",
-    name: "Qwen Code",
-    short_label: "QwenCode",
-    category: "domestic",
-    vendor: "阿里通义千问",
-    homepage: "https://github.com/QwenLM/qwen-code",
-    form_factor: "cli",
-    aliases: [
+    "slug": "doubao",
+    "name": "豆包",
+    "short_label": "豆包",
+    "category": "domestic",
+    "vendor": "字节跳动",
+    "homepage": "https://www.doubao.com",
+    "form_factor": "hybrid",
+    "skill_mode": "shared_agents",
+    "aliases": [
+      "doubao-cli",
+      "doubao-agent",
+      "doubao-work",
+      "字节豆包"
+    ],
+    "probe_dirs": [
+      "Doubao/skills",
+      "AppData/Local/Doubao"
+    ],
+    "skill_rel": ".agents/skills/vetrobox/SKILL.md",
+    "rules_rel": null,
+    "supports_skill": true,
+    "icon_key": "doubao"
+  },
+  {
+    "slug": "qwen-code",
+    "name": "Qwen Code",
+    "short_label": "QwenCode",
+    "category": "domestic",
+    "vendor": "阿里云通义千问",
+    "homepage": "https://github.com/QwenLM/qwen-code",
+    "form_factor": "cli",
+    "skill_mode": "shared_agents",
+    "aliases": [
       "qwen",
       "qwencode",
       "qwen-cli",
-      "qwen_code",
-      "qwen2.5",
-      "qwen3",
-      "qwen-coder",
       "tongyi",
       "qianwen",
-      "通义千问",
+      "通义千问"
     ],
-    probe_dirs: [".qwen"],
-    skill_rel: ".qwen/skills/vetrobox/SKILL.md",
-    rules_rel: ".qwen/AGENTS.md",
-    supports_skill: true,
-    icon_key: "qwen-code",
-  },
-  {
-    slug: "kimi-code",
-    name: "Kimi Code CLI",
-    short_label: "KimiCode",
-    category: "domestic",
-    vendor: "月之暗面 Moonshot",
-    homepage: "https://www.kimi.com/code",
-    form_factor: "cli",
-    aliases: [
-      "kimi",
-      "kimi-cli",
-      "kimicode",
-      "kimi-code-cli",
-      "kimi_code",
-      "kimi-k2",
-      "moonshot",
-      "月之暗面",
+    "probe_dirs": [
+      ".qwen"
     ],
-    probe_dirs: [".kimi-code", ".kimi"],
-    skill_rel: ".kimi-code/skills/vetrobox/SKILL.md",
-    rules_rel: ".kimi-code/AGENTS.md",
-    supports_skill: true,
-    icon_key: "kimi-code",
+    "skill_rel": ".agents/skills/vetrobox/SKILL.md",
+    "rules_rel": ".qwen/QWEN.md",
+    "supports_skill": true,
+    "icon_key": "qwen-code"
   },
   {
-    slug: "minimax-code",
-    name: "MiniMax Code",
-    short_label: "MiniMax",
-    category: "domestic",
-    vendor: "MiniMax",
-    homepage: "https://code.minimax.cn",
-    form_factor: "hybrid",
-    aliases: [
-      "minimax",
-      "mcode",
-      "minimax-cli",
-      "minimaxcode",
-      "minimax_code",
-      "minimax-m1",
-      "minimax-m2",
-      "hailuo",
+    "slug": "qoder",
+    "name": "Qoder",
+    "short_label": "Qoder",
+    "category": "domestic",
+    "vendor": "阿里巴巴",
+    "homepage": "https://qoder.com",
+    "form_factor": "hybrid",
+    "skill_mode": "shared_agents",
+    "aliases": [
+      "qoder-cli",
+      "qodercli",
+      "qoder-ide",
+      "qoderwork",
+      "qoder-work"
     ],
-    probe_dirs: [".minimax"],
-    skill_rel: ".minimax/skills/vetrobox/SKILL.md",
-    rules_rel: ".minimax/AGENTS.md",
-    supports_skill: true,
-    icon_key: "minimax-code",
-  },
-  {
-    slug: "dsh",
-    name: "DeepSeek Harness",
-    short_label: "DSH",
-    category: "domestic",
-    vendor: "DeepSeek",
-    homepage: "https://github.com/deepseek-ai/deepseek-harness",
-    form_factor: "hybrid",
-    aliases: [
-      "deepseek",
-      "deepseek-harness",
-      "dsh-cli",
-      "deepseek-cli",
-      "deepseek-agent",
-      "deepseek-chat",
-      "deepseek-reasoner",
-      "deepseek-r1",
-      "deepseek-v3",
-      "deepseek-v4",
-      "深度求索",
+    "probe_dirs": [
+      ".qoder"
     ],
-    probe_dirs: [".dsh"],
-    skill_rel: ".dsh/skills/vetrobox/SKILL.md",
-    rules_rel: ".dsh/AGENTS.md",
-    supports_skill: true,
-    icon_key: "dsh",
+    "skill_rel": ".agents/skills/vetrobox/SKILL.md",
+    "rules_rel": ".qoder/AGENTS.md",
+    "supports_skill": true,
+    "icon_key": "qoder"
   },
   {
-    slug: "comate",
-    name: "文心快码 Comate",
-    short_label: "Comate",
-    category: "domestic",
-    vendor: "百度",
-    homepage: "https://comate.baidu.com",
-    form_factor: "hybrid",
-    aliases: ["baidu-comate", "wenxin-comate", "文心快码", "快码", "baidu", "ernie"],
-    probe_dirs: [".comate"],
-    skill_rel: ".comate/skills/vetrobox/SKILL.md",
-    rules_rel: ".comate/AGENTS.md",
-    supports_skill: true,
-    icon_key: "comate",
+    "slug": "qoder-cn",
+    "name": "Qoder CN（原通义灵码）",
+    "short_label": "Qoder CN",
+    "category": "domestic",
+    "vendor": "阿里云",
+    "homepage": "https://qoder.cn",
+    "form_factor": "hybrid",
+    "skill_mode": "shared_agents",
+    "aliases": [
+      "qodercn",
+      "qoder_cn",
+      "qoderclicn",
+      "lingma",
+      "tongyi-lingma",
+      "通义灵码",
+      "灵码"
+    ],
+    "probe_dirs": [
+      ".qoder-cn",
+      ".lingma"
+    ],
+    "skill_rel": ".agents/skills/vetrobox/SKILL.md",
+    "rules_rel": ".qoder-cn/AGENTS.md",
+    "supports_skill": true,
+    "icon_key": "qoder-cn"
   },
   {
-    slug: "step-code",
-    name: "Step Code",
-    short_label: "StepCode",
-    category: "domestic",
-    vendor: "阶跃星辰 StepFun",
-    homepage: "https://www.stepfun.com",
-    form_factor: "cli",
-    aliases: ["stepcode", "step", "step-cli", "stepfun", "step-2", "step-3", "阶跃", "阶跃星辰"],
-    probe_dirs: [".stepcode"],
-    skill_rel: ".stepcode/agent/skills/vetrobox/SKILL.md",
-    rules_rel: ".stepcode/agent/AGENTS.md",
-    supports_skill: true,
-    icon_key: "step-code",
+    "slug": "comate",
+    "name": "文心快码 Comate",
+    "short_label": "Comate",
+    "category": "domestic",
+    "vendor": "百度",
+    "homepage": "https://comate.baidu.com",
+    "form_factor": "hybrid",
+    "skill_mode": "shared_agents",
+    "aliases": [
+      "baidu-comate",
+      "wenxin-comate",
+      "comate-cli",
+      "文心快码",
+      "快码",
+      "baidu"
+    ],
+    "probe_dirs": [
+      ".comate"
+    ],
+    "skill_rel": ".agents/skills/vetrobox/SKILL.md",
+    "rules_rel": ".comate/AGENTS.md",
+    "supports_skill": true,
+    "icon_key": "comate"
   },
   {
-    slug: "codearts-agent",
-    name: "华为云码道 CodeArts",
-    short_label: "CodeArts",
-    category: "domestic",
-    vendor: "华为云",
-    homepage: "https://www.huaweicloud.com/product/codearts.html",
-    form_factor: "ide",
-    aliases: [
+    "slug": "claude-code",
+    "name": "Claude Code",
+    "short_label": "Claude",
+    "category": "global",
+    "vendor": "Anthropic",
+    "homepage": "https://claude.com/product/claude-code",
+    "form_factor": "hybrid",
+    "skill_mode": "dedicated",
+    "aliases": [
+      "claude",
+      "claudecode",
+      "claude_code",
+      "claude-cli",
+      "anthropic"
+    ],
+    "probe_dirs": [
+      ".claude"
+    ],
+    "skill_rel": ".claude/skills/vetrobox/SKILL.md",
+    "rules_rel": ".claude/CLAUDE.md",
+    "supports_skill": true,
+    "icon_key": "claude-code"
+  },
+  {
+    "slug": "kiro",
+    "name": "Kiro",
+    "short_label": "Kiro",
+    "category": "global",
+    "vendor": "AWS",
+    "homepage": "https://kiro.dev",
+    "form_factor": "hybrid",
+    "skill_mode": "dedicated",
+    "aliases": [
+      "kiro-ide",
+      "kiro-cli",
+      "aws-kiro"
+    ],
+    "probe_dirs": [
+      ".kiro"
+    ],
+    "skill_rel": ".kiro/skills/vetrobox/SKILL.md",
+    "rules_rel": ".kiro/AGENTS.md",
+    "supports_skill": true,
+    "icon_key": "kiro"
+  },
+  {
+    "slug": "hermes",
+    "name": "Hermes Agent",
+    "short_label": "Hermes",
+    "category": "global",
+    "vendor": "Nous Research",
+    "homepage": "https://github.com/NousResearch/hermes-agent",
+    "form_factor": "cli",
+    "skill_mode": "dedicated",
+    "aliases": [
+      "hermes-agent",
+      "nous-hermes",
+      "hermes-cli"
+    ],
+    "probe_dirs": [
+      ".hermes"
+    ],
+    "skill_rel": ".hermes/skills/vetrobox/SKILL.md",
+    "rules_rel": ".hermes/AGENTS.md",
+    "supports_skill": true,
+    "icon_key": "hermes"
+  },
+  {
+    "slug": "openhands",
+    "name": "OpenHands",
+    "short_label": "OpenHands",
+    "category": "global",
+    "vendor": "All Hands AI",
+    "homepage": "https://github.com/OpenHands/OpenHands",
+    "form_factor": "hybrid",
+    "skill_mode": "dedicated",
+    "aliases": [
+      "open-hands",
+      "openhands-cli",
+      "all-hands"
+    ],
+    "probe_dirs": [
+      ".openhands"
+    ],
+    "skill_rel": ".openhands/skills/vetrobox/SKILL.md",
+    "rules_rel": ".openhands/AGENTS.md",
+    "supports_skill": true,
+    "icon_key": "openhands"
+  },
+  {
+    "slug": "continue",
+    "name": "Continue",
+    "short_label": "Continue",
+    "category": "global",
+    "vendor": "Continue",
+    "homepage": "https://continue.dev",
+    "form_factor": "hybrid",
+    "skill_mode": "dedicated",
+    "aliases": [
+      "continue-dev",
+      "continuedev",
+      "continue-cli"
+    ],
+    "probe_dirs": [
+      ".continue"
+    ],
+    "skill_rel": ".continue/skills/vetrobox/SKILL.md",
+    "rules_rel": ".continue/AGENTS.md",
+    "supports_skill": true,
+    "icon_key": "continue"
+  },
+  {
+    "slug": "trae",
+    "name": "TRAE",
+    "short_label": "TRAE",
+    "category": "domestic",
+    "vendor": "字节跳动（国际）",
+    "homepage": "https://www.trae.ai",
+    "form_factor": "hybrid",
+    "skill_mode": "dedicated",
+    "aliases": [
+      "trae-ide",
+      "trae-ai",
+      "trae-intl",
+      "trae-cli"
+    ],
+    "probe_dirs": [
+      ".trae"
+    ],
+    "skill_rel": ".trae/skills/vetrobox/SKILL.md",
+    "rules_rel": ".trae/AGENTS.md",
+    "supports_skill": true,
+    "icon_key": "trae"
+  },
+  {
+    "slug": "trae-cn",
+    "name": "TRAE CN",
+    "short_label": "TRAE CN",
+    "category": "domestic",
+    "vendor": "字节跳动（国内）",
+    "homepage": "https://www.trae.cn",
+    "form_factor": "hybrid",
+    "skill_mode": "dedicated",
+    "aliases": [
+      "traecn",
+      "trae_cn",
+      "marscode",
+      "doubao-marscode",
+      "豆包marscode"
+    ],
+    "probe_dirs": [
+      ".trae-cn"
+    ],
+    "skill_rel": ".trae-cn/skills/vetrobox/SKILL.md",
+    "rules_rel": ".trae-cn/AGENTS.md",
+    "supports_skill": true,
+    "icon_key": "trae-cn"
+  },
+  {
+    "slug": "codebuddy",
+    "name": "CodeBuddy",
+    "short_label": "CodeBud",
+    "category": "domestic",
+    "vendor": "腾讯云",
+    "homepage": "https://copilot.tencent.com",
+    "form_factor": "hybrid",
+    "skill_mode": "dedicated",
+    "aliases": [
+      "code-buddy",
+      "codebuddy-code",
+      "workbuddy-code",
+      "cbc",
+      "tencent-codebuddy",
+      "腾讯云代码助手",
+      "代码助手"
+    ],
+    "probe_dirs": [
+      ".codebuddy"
+    ],
+    "skill_rel": ".codebuddy/skills/vetrobox/SKILL.md",
+    "rules_rel": ".codebuddy/AGENTS.md",
+    "supports_skill": true,
+    "icon_key": "codebuddy"
+  },
+  {
+    "slug": "workbuddy",
+    "name": "WorkBuddy",
+    "short_label": "WorkBud",
+    "category": "domestic",
+    "vendor": "腾讯",
+    "homepage": "https://www.codebuddy.cn/work",
+    "form_factor": "desktop",
+    "skill_mode": "dedicated",
+    "aliases": [
+      "work-buddy",
+      "wb",
+      "腾讯workbuddy"
+    ],
+    "probe_dirs": [
+      ".workbuddy"
+    ],
+    "skill_rel": ".workbuddy/skills/vetrobox/SKILL.md",
+    "rules_rel": ".workbuddy/AGENTS.md",
+    "supports_skill": true,
+    "icon_key": "workbuddy"
+  },
+  {
+    "slug": "codearts-agent",
+    "name": "华为云码道 CodeArts",
+    "short_label": "CodeArts",
+    "category": "domestic",
+    "vendor": "华为云",
+    "homepage": "https://www.huaweicloud.com/product/codearts.html",
+    "form_factor": "hybrid",
+    "skill_mode": "dedicated",
+    "aliases": [
       "codearts",
       "codearts-doer",
       "codeartsdoer",
       "huawei-codearts",
       "码道",
-      "华为云码道",
+      "华为云码道"
     ],
-    probe_dirs: [".codeartsdoer"],
-    skill_rel: ".codeartsdoer/skills/vetrobox/SKILL.md",
-    rules_rel: ".codeartsdoer/AGENTS.md",
-    supports_skill: true,
-    icon_key: "codearts-agent",
+    "probe_dirs": [
+      ".codeartsdoer"
+    ],
+    "skill_rel": ".codeartsdoer/skills/vetrobox/SKILL.md",
+    "rules_rel": ".codeartsdoer/AGENTS.md",
+    "supports_skill": true,
+    "icon_key": "codearts-agent"
   },
-]);
+  {
+    "slug": "orca",
+    "name": "Orca",
+    "short_label": "Orca",
+    "category": "orchestrator",
+    "vendor": "Stably / Orca",
+    "homepage": "https://orca.dev",
+    "form_factor": "desktop",
+    "skill_mode": "orchestrator",
+    "aliases": [
+      "orca-ade",
+      "orca-app",
+      "orca-cli"
+    ],
+    "probe_dirs": [
+      ".orca",
+      "AppData/Roaming/orca"
+    ],
+    "skill_rel": null,
+    "rules_rel": null,
+    "supports_skill": false,
+    "icon_key": "orca"
+  },
+  {
+    "slug": "t3-code",
+    "name": "T3 Code",
+    "short_label": "T3 Code",
+    "category": "orchestrator",
+    "vendor": "Ping Labs",
+    "homepage": "https://github.com/pingdotgg/t3code",
+    "form_factor": "desktop",
+    "skill_mode": "orchestrator",
+    "aliases": [
+      "t3code",
+      "t3",
+      "ping-t3code"
+    ],
+    "probe_dirs": [
+      ".t3"
+    ],
+    "skill_rel": null,
+    "rules_rel": null,
+    "supports_skill": false,
+    "icon_key": "t3-code"
+  },
+  {
+    "slug": "mira",
+    "name": "Mira",
+    "short_label": "Mira",
+    "category": "orchestrator",
+    "vendor": "Dadao",
+    "homepage": "https://mira.pro",
+    "form_factor": "desktop",
+    "skill_mode": "orchestrator",
+    "aliases": [
+      "mirasim",
+      "mira-pro",
+      "mira-ade",
+      "mira-workspace"
+    ],
+    "probe_dirs": [
+      ".mira",
+      "AppData/Roaming/Mira"
+    ],
+    "skill_rel": null,
+    "rules_rel": null,
+    "supports_skill": false,
+    "icon_key": "mira"
+  },
+  {
+    "slug": "conductor",
+    "name": "Conductor",
+    "short_label": "Conductor",
+    "category": "orchestrator",
+    "vendor": "Melty Labs",
+    "homepage": "https://www.conductor.build",
+    "form_factor": "desktop",
+    "skill_mode": "orchestrator",
+    "aliases": [
+      "conductor-build",
+      "conductor-ade"
+    ],
+    "probe_dirs": [
+      ".conductor"
+    ],
+    "skill_rel": null,
+    "rules_rel": null,
+    "supports_skill": false,
+    "icon_key": "conductor"
+  },
+  {
+    "slug": "paradev",
+    "name": "Paradev",
+    "short_label": "Paradev",
+    "category": "orchestrator",
+    "vendor": "Paradev (Superset)",
+    "homepage": "https://paradev.com",
+    "form_factor": "desktop",
+    "skill_mode": "orchestrator",
+    "aliases": [
+      "superset",
+      "superset-sh",
+      "paradev-ade"
+    ],
+    "probe_dirs": [
+      ".paradev",
+      ".superset"
+    ],
+    "skill_rel": null,
+    "rules_rel": null,
+    "supports_skill": false,
+    "icon_key": "paradev"
+  },
+  {
+    "slug": "vibe-kanban",
+    "name": "Vibe Kanban",
+    "short_label": "VibeKB",
+    "category": "orchestrator",
+    "vendor": "Bloop AI",
+    "homepage": "https://www.vibekanban.com",
+    "form_factor": "desktop",
+    "skill_mode": "orchestrator",
+    "aliases": [
+      "vibekanban",
+      "vibe-kb",
+      "bloop-vibe-kanban"
+    ],
+    "probe_dirs": [
+      ".vibe-kanban"
+    ],
+    "skill_rel": null,
+    "rules_rel": null,
+    "supports_skill": false,
+    "icon_key": "vibe-kanban"
+  }
+] as AgentSpec[]);
 
 // ============================================================================
 // Runtime Registry State (Backend-authoritative in Tauri, Built-in in Browser)
@@ -1130,10 +1487,9 @@ const MODEL_FAMILY_RULES: ReadonlyArray<{ pattern: RegExp; slug: string }> = [
   { pattern: /^minimax(?:[-_.\s]|$)/i, slug: "minimax-code" },
   { pattern: /^glm(?:[-_.\s]?\d|[-_.\s]|$)/i, slug: "zcode" },
   { pattern: /^ernie(?:[-_.\s]?\d|[-_.\s]|$)/i, slug: "comate" },
-  { pattern: /^step[-_.]?\d/i, slug: "step-code" },
   { pattern: /^trae[-_.\s]cn(?:[-_.\s]|$)/i, slug: "trae-cn" },
   { pattern: /^qoder[-_.\s]cn(?:[-_.\s]|$)/i, slug: "qoder-cn" },
-  { pattern: /^qoder[-_.\s]?work(?:[-_.\s]|$)/i, slug: "qoderwork" },
+  { pattern: /^qoder[-_.\s]?work(?:[-_.\s]|$)/i, slug: "qoder" },
   { pattern: /^devin(?:[-_.\s]|$)/i, slug: "devin" },
   { pattern: /^windsurf(?:[-_.\s]|$)/i, slug: "devin" },
   { pattern: /^antigravity(?:[-_.\s]|$)/i, slug: "antigravity" },

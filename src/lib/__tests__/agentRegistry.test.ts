@@ -47,18 +47,18 @@ describe("Unified Agent Registry integrity & offline icons", () => {
     resetAgentRegistryCache();
   });
 
-  it("contains all 38 verified 2026-12 harnesses with unique slugs, short_label <= 8, and bundled icons", () => {
-    expect(BUILTIN_AGENT_REGISTRY).toHaveLength(38);
+  it("contains all 45 verified 2026-12 harnesses & ADEs with unique slugs, short_label <= 9, and bundled icons", () => {
+    expect(BUILTIN_AGENT_REGISTRY).toHaveLength(45);
     const seen = new Set<string>();
     for (const spec of BUILTIN_AGENT_REGISTRY) {
       expect(seen.has(spec.slug)).toBe(false);
       seen.add(spec.slug);
-      expect(Array.from(spec.short_label).length).toBeLessThanOrEqual(8);
+      expect(Array.from(spec.short_label).length).toBeLessThanOrEqual(9);
       expect(spec.icon_key).toBe(spec.slug);
       expect(hasAgentIcon(spec.icon_key)).toBe(true);
       expect(getAgentIconUrl(spec.icon_key)).toBeTruthy();
     }
-    expect(AVAILABLE_AGENT_ICON_KEYS.length).toBeGreaterThanOrEqual(38);
+    expect(AVAILABLE_AGENT_ICON_KEYS.length).toBeGreaterThanOrEqual(45);
   });
 
   it("enforces key brand display & short-label conventions (Codex, DSH, AGY, orchestrators)", () => {
@@ -85,14 +85,17 @@ describe("Unified Agent Registry integrity & offline icons", () => {
     });
     const orca = BUILTIN_AGENT_REGISTRY.find((s) => s.slug === "orca");
     const t3 = BUILTIN_AGENT_REGISTRY.find((s) => s.slug === "t3-code");
+    const mira = BUILTIN_AGENT_REGISTRY.find((s) => s.slug === "mira");
     expect(orca?.supports_skill).toBe(false);
     expect(t3?.supports_skill).toBe(false);
+    expect(mira?.supports_skill).toBe(false);
     expect(resolveAgent("orca")).toMatchObject({ slug: "orca", iconKey: "orca", known: true });
     expect(resolveAgent("t3-code")).toMatchObject({
       slug: "t3-code",
       iconKey: "t3-code",
       known: true,
     });
+    expect(resolveAgent("mirasim")).toMatchObject({ slug: "mira", iconKey: "mira", known: true });
   });
 
   it("verifies every bundled SVG icon is valid XML/SVG with outer viewBox and zero <script> or HTML, and all PNGs load", () => {
@@ -165,7 +168,8 @@ describe("resolveAgent normalization: case, whitespace, separators, aliases & mo
 
     expect(resolveAgent("sst/opencode").slug).toBe("opencode");
     expect(resolveAgent("Open_Code").slug).toBe("opencode");
-    expect(resolveAgent("ROO_CODE").slug).toBe("roo-code");
+    expect(resolveAgent("ROO_CODE").slug).toBe("kilo-code");
+    expect(resolveAgent("kilocode").slug).toBe("kilo-code");
     expect(resolveAgent("gh-copilot").slug).toBe("github-copilot");
     expect(resolveAgent("claude-dev").slug).toBe("cline");
     expect(resolveAgent("auggie-cli").slug).toBe("augment");
@@ -190,7 +194,12 @@ describe("resolveAgent normalization: case, whitespace, separators, aliases & mo
     expect(resolveAgent("月之暗面").slug).toBe("kimi-code");
     expect(resolveAgent("深度求索").slug).toBe("dsh");
     expect(resolveAgent("z.ai").slug).toBe("zcode");
-    expect(resolveAgent("阶跃星辰").slug).toBe("step-code");
+    expect(resolveAgent("doubao").slug).toBe("doubao");
+    expect(resolveAgent("qoderwork").slug).toBe("qoder");
+    expect(resolveAgent("superset").slug).toBe("paradev");
+    expect(resolveAgent("Conductor").slug).toBe("conductor");
+    expect(resolveAgent("Vibe Kanban").slug).toBe("vibe-kanban");
+    expect(resolveAgent("hermes-agent").slug).toBe("hermes");
   });
 
   it("maps misused model names and versioned agent identifiers to canonical harnesses", () => {
@@ -228,7 +237,6 @@ describe("resolveAgent normalization: case, whitespace, separators, aliases & mo
       ["minimax-m2.1", "minimax-code"],
       ["glm-4.5", "zcode"],
       ["glm-4.7-air", "zcode"],
-      ["step-2-16k", "step-code"],
       ["ernie-4.5", "comate"],
       ["cline-3.18.0", "cline"],
       ["opencode v1.4.2", "opencode"],
@@ -244,9 +252,7 @@ describe("resolveAgent normalization: case, whitespace, separators, aliases & mo
 
   it("does NOT falsely match rejected tools or ambiguous substrings", () => {
     for (const unknownInput of [
-      "mira",
       "aider",
-      "doubao",
       "iflow",
       "ozone",
       "stephen",
@@ -488,7 +494,7 @@ describe("aiClientIconKey, backend registry merge & agentMeta integration", () =
     expect(future.iconKey).toBeNull(); // no bundled icon -> AgentIcon falls back to Bot
 
     resetAgentRegistryCache();
-    expect(getAgentRegistry()).toHaveLength(38);
+    expect(getAgentRegistry()).toHaveLength(45);
     expect(resolveAgent("fh-cli").known).toBe(false);
   });
 

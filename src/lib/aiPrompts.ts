@@ -31,12 +31,6 @@ export const COPY_BUTTON_META = {
       "只复制 VetroBox 协作规则正文，适合自己打开全局 AGENTS.md / CLAUDE.md / GEMINI.md 粘贴",
     toast: "已复制 VetroBox 全局协作规则正文",
   },
-  otherAiGuide: {
-    label: "复制给其他 AI",
-    description:
-      "复制一份不依赖 Skill 的完整使用说明，发给任意能跑终端命令的 AI 就能直接读写 VetroBox",
-    toast: "已复制完整接入说明，直接发送给任意 AI 即可",
-  },
   subWorkbenchBootstrap: {
     label: "复制生成提示词",
     description:
@@ -84,11 +78,15 @@ export const COPY_BUTTON_META = {
  * 提醒 AI：填的是当前运行的客户端/工具（harness）规范 slug，绝不是模型名。
  */
 export const AGENT_SLUG_TABLE_MD = [
-  "- 优先以本机 `vb agents --json` 返回的规范 `slug` 为准；只能填你当前所在的客户端/工具（harness）名，**绝不要填模型名**（不要传 `claude-3.7`、`gpt-5`、`gemini-2.5-pro`、`deepseek-r1`、`qwen-max`、`doubao` 这类模型或聊天应用名）。",
-  "- 海外主流与编排工具（22 个）：",
-  "  - `antigravity`（Antigravity）、`claude-code`（Claude Code）、`codex`（Codex）、`grok-build`（Grok Build，原 Cursor）、`gemini-cli`（Gemini CLI）、`opencode`（OpenCode）、`devin`（Devin Desktop，原 Windsurf）、`github-copilot`（GitHub Copilot）、`kiro`（Kiro）、`cline`（Cline）、`roo-code`（Roo Code）、`openclaw`（OpenClaw）、`droid`（Factory Droid）、`amp`（Amp）、`goose`（Goose）、`warp`（Warp）、`zed`（Zed）、`augment`（Augment Code）、`crush`（Crush）、`junie`（Junie）、`orca`（Orca）、`t3-code`（T3 Code）",
-  "- 国内主流工具（15 个）：",
-  "  - `trae`（TRAE）、`trae-cn`（TRAE CN）、`qoder`（Qoder）、`qoder-cn`（Qoder CN，原通义灵码）、`qoderwork`（QoderWork）、`workbuddy`（WorkBuddy）、`codebuddy`（CodeBuddy / 腾讯云代码助手）、`zcode`（ZCode）、`qwen-code`（Qwen Code）、`kimi-code`（Kimi Code CLI）、`minimax-code`（MiniMax Code / `mcode`）、`dsh`（DeepSeek Harness）、`comate`（文心快码 Comate）、`step-code`（Step Code）、`codearts-agent`（华为云码道 CodeArts）",
+  "- 优先以本机 `vb agents --json` 返回的规范 `slug` 为准；只能填你当前所在的客户端/工具（harness 或 ADE）名，**绝不要填模型名**（不要传 `claude-3.7`、`gpt-5`、`gemini-2.5-pro`、`deepseek-r1`、`qwen-max` 这类模型名）。",
+  "- 海外主流编码 Agent（24 个）：",
+  "  - 共享 `~/.agents/skills/`（19 个）：`antigravity`（Antigravity / `agy` CLI）、`codex`（Codex 桌面/CLI/IDE）、`grok-build`（Grok Build，原 Cursor）、`devin`（Devin 桌面/CLI，原 Windsurf）、`github-copilot`（GitHub Copilot）、`gemini-cli`（Gemini CLI 企业版）、`opencode`（OpenCode）、`openclaw`（OpenClaw）、`pi`（Pi）、`zed`（Zed）、`cline`（Cline）、`kilo-code`（Kilo Code）、`goose`（Goose）、`crush`（Crush）、`droid`（Factory Droid）、`amp`（Amp）、`warp`（Warp）、`augment`（Augment Code）、`junie`（JetBrains Junie）",
+  "  - 独立目录（5 个）：`claude-code`（Claude Code）、`kiro`（Kiro）、`hermes`（Hermes Agent）、`openhands`（OpenHands）、`continue`（Continue）",
+  "- 国内主流编码与桌面 Agent（14 个）：",
+  "  - 共享 `~/.agents/skills/`（9 个）：`dsh`（DeepSeek Harness）、`kimi-code`（Kimi Code）、`minimax-code`（MiniMax Code / `mcode`）、`zcode`（ZCode）、`doubao`（豆包任务模式/CLI）、`qwen-code`（Qwen Code）、`qoder`（Qoder）、`qoder-cn`（Qoder CN，原通义灵码）、`comate`（文心快码 Comate）",
+  "  - 独立目录（5 个）：`trae`（TRAE）、`trae-cn`（TRAE CN）、`codebuddy`（CodeBuddy / 腾讯云代码助手）、`workbuddy`（WorkBuddy）、`codearts-agent`（华为云码道 CodeArts）",
+  "- 多 Agent 编排底座 ADE（6 个，复用底层 Agent 的 Skill，发任务时可独立填自己以显示对应图标）：",
+  "  - `orca`（Orca）、`t3-code`（T3 Code）、`mira`（Mira）、`conductor`（Conductor）、`paradev`（Paradev，原 Superset）、`vibe-kanban`（Vibe Kanban）",
   "- 如果你当前运行的工具不在注册表内，传该工具简短的小写英文短名即可，依然不要填模型名。",
 ].join("\n");
 
@@ -239,26 +237,6 @@ export const INSTALL_AGENTS_RULE_PROMPT = `请帮我把下面这套「VetroBox �
 \`\`\`markdown
 ${AGENTS_RULE_SNIPPET.trim()}
 \`\`\`
-`;
-
-/**
- * (c) 「复制给其他 AI」完整使用说明（没装 Skill 的 AI 也能直接看懂上手）。
- */
-export const OTHER_AI_FULL_GUIDE = `我电脑上装了 VetroBox（本地桌面日程与任务工作台），命令行工具叫 \`vetrobox\`，短别名是 \`vb\`。数据全在本机 SQLite 里，不需要账号、不需要 API Key，你在终端里直接调 \`vb\` 就能读写我的任务、每日习惯、灵感、并行计时和桌宠提醒。
-
-你现在可能还没加载 VetroBox 的 Skill，下面把你需要知道的用法一次讲清楚，照着执行就行：
-
-### 第一步：确认 \`vb\` 可用并查看当前日程
-先在终端跑这两条命令：
-\`\`\`bash
-vb --version
-vb today --json --compact
-\`\`\`
-- 如果提示找不到 \`vb\`，先检查默认安装目录（Windows：\`%LOCALAPPDATA%\\whiteboxlab\\VetroBox\\bin\\vb.exe\`；macOS / Linux：\`~/.local/bin/vb\`），或者提醒我打开 VetroBox「设置 → AI 助手」点一次自动配置把路径写进 PATH。
-- 每次准备新建或修改任务前，先看 \`vb today --json --compact\` 或 \`vb list --search "<关键词>" --json --compact\`，避免重复建单。
-
-### 第二步：照着下面这套规则操作
-${AGENTS_RULE_SNIPPET.trim()}
 `;
 
 /**

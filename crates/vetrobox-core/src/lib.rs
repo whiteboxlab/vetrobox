@@ -711,9 +711,10 @@ mod adversarial_tests {
 
         let report = skill_sync::sync_all_installed_clients(&mods, Some(&tmp));
         assert_eq!(report.synced_clients, vec!["claude-code".to_string()]);
-        assert!(report.skipped_clients.contains(&"grok-build".to_string()));
+        assert!(report.skipped_clients.contains(&"kiro".to_string()));
+        assert!(report.skipped_clients.contains(&"agents".to_string()));
         assert!(
-            !tmp.join(".cursor").join("skills").join("vetrobox").join("SKILL.md").exists(),
+            !tmp.join(".kiro").join("skills").join("vetrobox").join("SKILL.md").exists(),
             "must never create SKILL.md in uninstalled client"
         );
 

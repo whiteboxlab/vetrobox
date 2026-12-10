@@ -55,6 +55,7 @@ interface PetStudioViewProps {
   onInstallAiTargets: (targets: string[]) => Promise<void>;
   onUninstallAiClient: (targetId: string) => Promise<void>;
   onSyncAiSkills: () => Promise<void>;
+  onCleanupLegacyDuplicates?: () => Promise<void>;
   onAddCustomAiDir: (dirPath: string) => Promise<void>;
   onRemoveCustomAiDir: (dirPath: string) => Promise<void>;
   onNotify: (msg: string) => void;
@@ -90,6 +91,7 @@ export const PetStudioView = memo(function PetStudioView({
   onInstallAiTargets,
   onUninstallAiClient,
   onSyncAiSkills,
+  onCleanupLegacyDuplicates,
   onAddCustomAiDir,
   onRemoveCustomAiDir,
   onNotify,
@@ -204,6 +206,7 @@ export const PetStudioView = memo(function PetStudioView({
         onInstallAiTargets={onInstallAiTargets}
         onUninstallAiClient={onUninstallAiClient}
         onSyncAiSkills={onSyncAiSkills}
+        onCleanupLegacyDuplicates={onCleanupLegacyDuplicates}
         onAddCustomAiDir={onAddCustomAiDir}
         onRemoveCustomAiDir={onRemoveCustomAiDir}
         onNotify={onNotify}
@@ -219,6 +222,7 @@ export const PetStudioView = memo(function PetStudioView({
         packs={packs}
         activePack={activePack}
         onBack={() => onSubPageChange("home")}
+        onCollapseToPet={onCollapseToPet}
         onNotify={onNotify}
         onError={onError}
       />
@@ -513,7 +517,7 @@ export const PetStudioView = memo(function PetStudioView({
                           : "bg-[var(--glass-surface-soft)] border-[var(--hairline)] hover:border-[var(--hairline-strong)] hover:bg-[var(--glass-surface-hover)]"
                       }`}
                     >
-                      <div className="w-16 h-16 rounded-xl bg-[var(--glass-surface)] border border-[var(--hairline)] flex items-center justify-center overflow-hidden shrink-0">
+                      <div className="w-16 h-16 rounded-xl bg-[var(--glass-surface-soft)] border border-[var(--hairline)] flex items-center justify-center overflow-hidden shrink-0">
                         {p.chibiUrl ? (
                           <img
                             src={p.chibiUrl}
@@ -877,7 +881,7 @@ export const PetStudioView = memo(function PetStudioView({
           className="group lg-card rounded-[20px] p-4 text-left hover:bg-[var(--glass-surface-hover)] hover:border-[var(--rim-bright)] transition-colors cursor-pointer flex flex-col justify-between gap-3.5 min-w-0"
         >
           <div className="flex items-start justify-between gap-3">
-            <div className="w-12 h-12 rounded-2xl bg-[var(--glass-surface)] border border-[var(--hairline-strong)] flex items-center justify-center overflow-hidden shrink-0">
+            <div className="w-12 h-12 rounded-2xl bg-[var(--glass-surface-soft)] border border-[var(--hairline)] flex items-center justify-center overflow-hidden shrink-0">
               {activePack.chibiUrl ? (
                 <img
                   src={activePack.chibiUrl}
@@ -922,7 +926,7 @@ export const PetStudioView = memo(function PetStudioView({
           className="group lg-card rounded-[20px] p-4 text-left hover:bg-[var(--glass-surface-hover)] hover:border-[var(--rim-bright)] transition-colors cursor-pointer flex flex-col justify-between gap-3.5 min-w-0"
         >
           <div className="flex items-start justify-between gap-3">
-            <div className="w-12 h-12 rounded-2xl bg-[var(--glass-surface)] border border-[var(--hairline-strong)] flex items-center justify-center text-[var(--text-primary)] shrink-0">
+            <div className="w-12 h-12 rounded-2xl bg-[var(--glass-surface-soft)] border border-[var(--hairline)] flex items-center justify-center text-[var(--text-primary)] shrink-0">
               <Bot className="w-5.5 h-5.5" />
             </div>
             <ChevronRight className="w-4 h-4 text-[var(--text-muted)] group-hover:text-[var(--text-primary)] transition-colors shrink-0 mt-1" />
@@ -961,7 +965,7 @@ export const PetStudioView = memo(function PetStudioView({
           className="group lg-card rounded-[20px] p-4 text-left hover:bg-[var(--glass-surface-hover)] hover:border-[var(--rim-bright)] transition-colors cursor-pointer flex flex-col justify-between gap-3.5 min-w-0"
         >
           <div className="flex items-start justify-between gap-3">
-            <div className="w-12 h-12 rounded-2xl bg-[var(--glass-surface)] border border-[var(--hairline-strong)] flex items-center justify-center text-[var(--text-primary)] shrink-0">
+            <div className="w-12 h-12 rounded-2xl bg-[var(--glass-surface-soft)] border border-[var(--hairline)] flex items-center justify-center text-[var(--text-primary)] shrink-0">
               <Bell className="w-5.5 h-5.5" />
             </div>
             <ChevronRight className="w-4 h-4 text-[var(--text-muted)] group-hover:text-[var(--text-primary)] transition-colors shrink-0 mt-1" />

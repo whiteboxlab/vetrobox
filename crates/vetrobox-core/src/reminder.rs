@@ -241,7 +241,7 @@ pub fn default_reminder_rules() -> Vec<ReminderRuleConfig> {
             Some(15),
             None,
             None,
-            0,
+            5,
             20,
             false,
             true,
@@ -1081,6 +1081,9 @@ impl Store {
                     continue;
                 }
                 let Some(due) = it.due_at else { continue };
+                if self.is_item_snoozed(&it.id, at_ms)? {
+                    continue;
+                }
                 let lead_min = if it.remind_before_min > 0 {
                     it.remind_before_min
                 } else {
@@ -1152,6 +1155,9 @@ impl Store {
                     continue;
                 }
                 let Some(due) = it.due_at else { continue };
+                if self.is_item_snoozed(&it.id, at_ms)? {
+                    continue;
+                }
                 if due <= at_ms {
                     let dk = format!("due_or_overdue:{logical_date}:{}:{due}", it.id);
                     if !self.is_dedup_key_dispatched(&dk)? {
@@ -1266,15 +1272,17 @@ impl Store {
         // 4. untimed_backlog (short untimed pending tasks >= threshold_count)
         if let Some((rule, count_fired)) = rule_ready(self, "untimed_backlog")? {
             let thresh = rule.threshold_count.unwrap_or(5).max(1) as usize;
-            let shorts: Vec<_> = items
-                .iter()
-                .filter(|i| {
-                    !i.is_daily
-                        && i.time_kind == TimeKind::Untimed
-                        && i.effort == TaskEffort::Short
-                        && matches!(i.status, ItemStatus::Pending | ItemStatus::InProgress)
-                })
-                .collect();
+            let mut shorts = Vec::new();
+            for i in &items {
+                if !i.is_daily
+                    && i.time_kind == TimeKind::Untimed
+                    && i.effort == TaskEffort::Short
+                    && matches!(i.status, ItemStatus::Pending | ItemStatus::InProgress)
+                    && !self.is_item_snoozed(&i.id, at_ms)?
+                {
+                    shorts.push(i);
+                }
+            }
             if shorts.len() >= thresh {
                 let dk = format!("untimed_backlog:{logical_date}:{count_fired}");
                 if !self.is_dedup_key_dispatched(&dk)? {
@@ -1315,19 +1323,21 @@ impl Store {
         if let Some((rule, _)) = rule_ready(self, "long_task_stale")? {
             let thresh_days = rule.threshold_days.unwrap_or(3).max(1);
             let thresh_ms = thresh_days * 86_400_000;
-            let mut stales: Vec<_> = items
-                .iter()
-                .filter(|i| {
-                    !i.is_daily
-                        && i.time_kind == TimeKind::Untimed
-                        && i.effort == TaskEffort::Long
-                        && matches!(i.status, ItemStatus::Pending | ItemStatus::InProgress)
-                        && (at_ms - i.updated_at) >= thresh_ms
-                        && !active_focus
-                            .iter()
-                            .any(|s| s.item_id.as_deref() == Some(i.id.as_str()))
-                })
-                .collect();
+            let mut stales = Vec::new();
+            for i in &items {
+                if !i.is_daily
+                    && i.time_kind == TimeKind::Untimed
+                    && i.effort == TaskEffort::Long
+                    && matches!(i.status, ItemStatus::Pending | ItemStatus::InProgress)
+                    && (at_ms - i.updated_at) >= thresh_ms
+                    && !active_focus
+                        .iter()
+                        .any(|s| s.item_id.as_deref() == Some(i.id.as_str()))
+                    && !self.is_item_snoozed(&i.id, at_ms)?
+                {
+                    stales.push(i);
+                }
+            }
             stales.sort_by_key(|i| i.updated_at);
             if !stales.is_empty() {
                 let oldest = stales[0];
@@ -1455,13 +1465,19 @@ impl Store {
                 .as_deref()
                 .and_then(parse_hhmm_minutes)
                 .unwrap_or(21 * 60);
+            let mut unsnoozed_dailies = Vec::new();
+            for dv in &pending_dailies {
+                if !self.is_item_snoozed(&dv.item.id, at_ms)? {
+                    unsnoozed_dailies.push(*dv);
+                }
+            }
             if cur_logical_min >= logical_minute_offset(target_min, rollover_min)
-                && !pending_dailies.is_empty()
+                && !unsnoozed_dailies.is_empty()
             {
                 let dk = format!("daily_evening_wrap:{logical_date}");
                 if !self.is_dedup_key_dispatched(&dk)? {
-                    let cnt = pending_dailies.len() as i64;
-                    let first = &pending_dailies[0].item;
+                    let cnt = unsnoozed_dailies.len() as i64;
+                    let first = &unsnoozed_dailies[0].item;
                     let phrase = self.pick_phrase(&persona, "daily_evening_wrap", seed_base + 6)?;
                     let rendered = render_phrase_template(
                         &phrase.text,
@@ -1696,21 +1712,21 @@ impl Store {
                 .then_with(|| a.rule_id.cmp(&b.rule_id))
         });
 
-        // Commit dedup keys & per-rule counters for all triggered candidates
-        for cand in &candidates {
-            for dk in &cand.dedup_keys {
-                let _ = self.mark_reminder_dispatched_at(dk, at_ms)?;
-            }
-            self.record_rule_fire(&cand.rule_id, &logical_date, at_ms)?;
-        }
-        self.set_meta_i64("reminder_last_any_dispatch_ms", at_ms)?;
-
         // Sleep/wake or clock-jump coalescing: merge >=2 missed reminders into ONE clean digest
         let digest_enabled = rule_map
             .get("sleep_wake_digest")
             .map(|r| r.enabled)
             .unwrap_or(true);
         if is_wake && digest_enabled && candidates.len() >= 2 {
+            // Commit all coalesced candidates so they don't immediately re-fire individually next tick
+            for cand in &candidates {
+                for dk in &cand.dedup_keys {
+                    let _ = self.mark_reminder_dispatched_at(dk, at_ms)?;
+                }
+                self.record_rule_fire(&cand.rule_id, &logical_date, at_ms)?;
+            }
+            self.set_meta_i64("reminder_last_any_dispatch_ms", at_ms)?;
+
             let total = candidates.len() as i64;
             let top_n = rem_cfg.global.max_aggregate_items.clamp(1, 5) as usize;
             let titles: Vec<String> = candidates
@@ -1759,7 +1775,47 @@ impl Store {
             }]);
         }
 
-        Ok(candidates.into_iter().map(|c| c.payload).collect())
+        // Anti-spam pacing: emit AT MOST ONE highest-priority alert per normal tick,
+        // and enforce a 90s inter-alert cooldown for non-P1 alerts so opening the app
+        // or hitting a clock boundary NEVER bursts multiple popups back-to-back.
+        let top = candidates.remove(0);
+        if top.payload.priority >= 2 {
+            if let Some(last_any) = self.get_meta_i64("reminder_last_any_dispatch_ms")? {
+                if at_ms >= last_any && (at_ms - last_any) < 90_000 {
+                    return Ok(Vec::new());
+                }
+            }
+        }
+        for dk in &top.dedup_keys {
+            let _ = self.mark_reminder_dispatched_at(dk, at_ms)?;
+        }
+        self.record_rule_fire(&top.rule_id, &logical_date, at_ms)?;
+        self.set_meta_i64("reminder_last_any_dispatch_ms", at_ms)?;
+
+        Ok(vec![top.payload])
+    }
+
+    pub fn set_item_reminder_snooze(&mut self, item_id: &str, until_ms: i64) -> Result<()> {
+        let key = format!("item_snooze:{item_id}");
+        self.conn.execute(
+            "INSERT INTO reminder_dispatches(key, dispatched_at) VALUES(?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET dispatched_at = excluded.dispatched_at",
+            params![key, until_ms],
+        )?;
+        Ok(())
+    }
+
+    pub fn is_item_snoozed(&self, item_id: &str, at_ms: i64) -> Result<bool> {
+        let key = format!("item_snooze:{item_id}");
+        let until: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT dispatched_at FROM reminder_dispatches WHERE key = ?1",
+                params![key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(until.is_some_and(|u| at_ms < u))
     }
 
     pub fn mark_reminder_dispatched_at(&mut self, key: &str, at_ms: i64) -> Result<bool> {

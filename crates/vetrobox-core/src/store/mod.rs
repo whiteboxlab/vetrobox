@@ -1242,31 +1242,103 @@ impl Store {
         actor: &ActorContext,
     ) -> Result<Item> {
         let cur = self.get_item(id_or_prefix)?;
+        let now = now_ms();
+
+        // Untimed or daily items carry no deadline — record an explicit reminder snooze window
+        // instead of failing `Untimed` deadline validation.
+        if cur.is_daily || cur.time_kind != TimeKind::Todo {
+            let snooze_until = new_due_at
+                .or(new_start_at)
+                .filter(|&ts| ts > now)
+                .unwrap_or(now + 15 * 60_000);
+            self.set_item_reminder_snooze(&cur.id, snooze_until)?;
+            return Ok(cur);
+        }
+
         let mut patch = UpdateItemInput {
             status: Some(ItemStatus::Pending),
             ..Default::default()
         };
+        let mut effective_due = cur.due_at;
+        let mut effective_start = cur.start_at;
+
         if let Some(ns) = new_start_at {
             patch.start_at = Some(Some(ns));
-            if cur.time_kind == TimeKind::Todo && new_due_at.is_none() {
+            effective_start = Some(ns);
+            if new_due_at.is_none() {
                 if let Some(old_due) = cur.due_at {
                     if old_due <= ns {
                         let dur = match cur.start_at {
                             Some(s) if old_due > s => old_due - s,
                             _ => cur.planned_min.unwrap_or(60) * 60_000,
                         };
-                        patch.due_at = Some(Some(ns + dur.max(30 * 60_000)));
+                        let shifted = ns + dur.max(30 * 60_000);
+                        patch.due_at = Some(Some(shifted));
+                        effective_due = Some(shifted);
                     }
                 }
             }
         }
         if let Some(nd) = new_due_at {
-            patch.due_at = Some(Some(nd));
-            if new_start_at.is_none() && cur.start_at.is_some_and(|s| s >= nd) {
-                patch.start_at = Some(Some(nd - 3_600_000));
+            // Ensure snoozed deadline is always strictly in the future and strictly > start_at
+            let safe_due = if nd <= now { now + 15 * 60_000 } else { nd };
+            patch.due_at = Some(Some(safe_due));
+            effective_due = Some(safe_due);
+            if effective_start.is_some_and(|s| s >= safe_due) {
+                let adj_start = (now.min(safe_due - 60_000)).min(safe_due - 3_600_000);
+                patch.start_at = Some(Some(adj_start));
             }
         }
-        self.update_item(&cur.id, patch, actor)
+
+        let updated = self.update_item(&cur.id, patch, actor)?;
+
+        // Anti-refire guard:
+        // 1) If snoozed into the lead window (e.g. "推迟 15 分钟"), mute this item all the way
+        //    until `nd` AND pre-mark `before_due:{date}:{id}:{nd}` so the next 15s tick NEVER
+        //    immediately re-pops "只留 15 分钟余地了" in an infinite loop; at `at_ms >= nd`,
+        //    `due_or_overdue` cleanly wakes once.
+        // 2) If snoozed further out (e.g. "推迟 1 小时" / "明天"), apply a short quiet guard
+        //    (up to 5m, capped before `nd - lead_min`) so it stays silent right after snooze and
+        //    naturally alerts again at the new lead window.
+        if let Some(nd) = effective_due {
+            let lead_min = if updated.remind_before_min > 0 {
+                updated.remind_before_min
+            } else {
+                self.get_reminder_settings()
+                    .ok()
+                    .and_then(|c| {
+                        c.rules
+                            .into_iter()
+                            .find(|r| r.rule_id == "before_due")
+                            .and_then(|r| r.threshold_min)
+                    })
+                    .unwrap_or(15)
+            }
+            .max(1);
+            let lead_ms = lead_min * 60_000;
+            if nd > now && nd - now <= lead_ms + 90_000 {
+                let _ = self.set_item_reminder_snooze(&updated.id, nd);
+                let cfg = self.get_settings()?;
+                let logical_date =
+                    logical_date_for_ms(now, cfg.rollover_hour, cfg.rollover_minute);
+                let dk = format!("before_due:{logical_date}:{}:{nd}", updated.id);
+                let _ = self.mark_reminder_dispatched_at(&dk, now);
+                // Also cover crossing logical-day boundary right near rollover
+                let logical_at_due =
+                    logical_date_for_ms(nd, cfg.rollover_hour, cfg.rollover_minute);
+                if logical_at_due != logical_date {
+                    let dk2 = format!("before_due:{logical_at_due}:{}:{nd}", updated.id);
+                    let _ = self.mark_reminder_dispatched_at(&dk2, now);
+                }
+            } else if nd > now {
+                let mute_until = (now + 5 * 60_000).min(nd - lead_ms);
+                if mute_until > now {
+                    let _ = self.set_item_reminder_snooze(&updated.id, mute_until);
+                }
+            }
+        }
+
+        Ok(updated)
     }
 
     /// Add, toggle, or remove a checklist step inside an item's ActionPlaybook (with full Audit/Undo).

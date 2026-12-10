@@ -445,35 +445,8 @@ export default function PetApp() {
     [flushBurstSignals, presentBubble, triggerBounce],
   );
 
-  const surfaceOverduePoutIfAny = useCallback(
-    (boot: BootstrapPayload, activePack: PetPack, forceAnnounce = false) => {
-      if (Date.now() < soothedUntilRef.current) return false;
-      const overdueItems = boot.items.filter((i) => i.status === "overdue");
-      if (overdueItems.length === 0) return false;
-      const top = overdueItems[0];
-      const voice = getCharacterVoice(activePack.id);
-      const ago = formatOverdueAgo(top.due_at);
-      if (forceAnnounce) {
-        presentBubble(
-          {
-            kind: "pout",
-            title: top.title,
-            message: voice.overdue(ago),
-            itemId: top.id,
-            agent: top.source.agent,
-            overdueLabel: ago,
-            autoHideMs: 12000,
-          },
-          "pout",
-        );
-      }
-      return true;
-    },
-    [presentBubble],
-  );
-
   const syncPack = useCallback(
-    async (announceOverdue = false) => {
+    async (_announceOverdue = false) => {
       dirtyRef.current = false;
       try {
         const [boot, packs] = await Promise.all([api.getBootstrap(), api.listPacks()]);
@@ -500,10 +473,9 @@ export default function PetApp() {
         if (hasActiveFocus) {
           setBaseMood("focus");
         } else if (hasOverdue && !calmingDown) {
+          // Keep visual pout expression when overdue items exist, while letting Rust's
+          // authoritative `reminder.rs` scheduler be the single source of overdue alerts.
           setBaseMood("pout");
-          if (announceOverdue) {
-            surfaceOverduePoutIfAny(boot, active, true);
-          }
         } else if (isNightSleepHour()) {
           setBaseMood("sleep");
         } else {
@@ -579,7 +551,7 @@ export default function PetApp() {
         // keep previous pack on transient IPC error
       }
     },
-    [presentBubble, surfaceOverduePoutIfAny],
+    [presentBubble],
   );
 
   useEffect(() => {
@@ -621,7 +593,14 @@ export default function PetApp() {
     });
 
     import("@tauri-apps/api/event").then(async ({ listen }) => {
-      unsubs.push(
+      const register = (unsub: () => void) => {
+        if (!alive) {
+          unsub();
+        } else {
+          unsubs.push(unsub);
+        }
+      };
+      register(
         await listen("vetrobox://settings-changed", () => {
           if (!petVisibleRef.current) {
             dirtyRef.current = true;
@@ -630,19 +609,19 @@ export default function PetApp() {
           void syncPack(false);
         }),
       );
-      unsubs.push(
+      register(
         await listen<boolean>("vetrobox://showcase-changed", (ev) => {
           showcaseActiveRef.current = Boolean(ev.payload);
         }),
       );
-      unsubs.push(
+      register(
         await listen<SignalRecord>("vetrobox://signal-arrived", (ev) => {
           if (ev.payload) {
             routeIncomingSignal(ev.payload);
           }
         }),
       );
-      unsubs.push(
+      register(
         await listen<{ actor?: string; message?: string }>("vetrobox://db-changed", (ev) => {
           if (!petVisibleRef.current) {
             dirtyRef.current = true;
@@ -669,7 +648,7 @@ export default function PetApp() {
           }
         }),
       );
-      unsubs.push(
+      register(
         await listen<TransientNotice>("vetrobox://pet-notice", (ev) => {
           const n = ev.payload;
           if (!petVisibleRef.current || !n?.message) return;
@@ -691,7 +670,7 @@ export default function PetApp() {
           );
         }),
       );
-      unsubs.push(
+      register(
         await listen<ReminderPayload>("vetrobox://reminder", (ev) => {
           const payload = ev.payload;
           if (!petVisibleRef.current && !payload.is_test) {
@@ -765,7 +744,7 @@ export default function PetApp() {
           }
         }),
       );
-      unsubs.push(
+      register(
         await listen<boolean>("vetrobox://pet-visible", (ev) => {
           const visible = Boolean(ev.payload);
           petVisibleRef.current = visible;
@@ -1143,24 +1122,22 @@ export default function PetApp() {
     async (itemId: string, minutes: number) => {
       try {
         const targetMs = Date.now() + minutes * 60_000;
-        const item = bootRef.current?.items.find((i) => i.id === itemId);
-        if (item?.start_at) {
-          const dur = item.end_at ? Math.max(15 * 60_000, item.end_at - item.start_at) : null;
-          await api.updateItem(itemId, {
-            start_at: targetMs,
-            end_at: dur ? targetMs + dur : undefined,
-            due_at: item.due_at ? targetMs : undefined,
-            status: "pending",
-          });
-        } else {
-          await api.updateItem(itemId, { due_at: targetMs, status: "pending" });
-        }
+        // Always delegate to Rust `defer_item`, which safely clamps `start_at < due_at`,
+        // handles Untimed/Daily via reminder snooze window, and suppresses immediate `before_due` re-fire.
+        await api.deferItem(itemId, null, targetMs);
+        arbiterRef.current.clearBackoff(`item:${itemId}`);
         soothedUntilRef.current = Date.now() + minutes * 60_000;
         triggerBounce();
+        const spanText =
+          minutes >= 24 * 60
+            ? "明天"
+            : minutes >= 60
+              ? `${Math.round(minutes / 60)} 小时`
+              : `${minutes} 分钟`;
         presentBubble(
           {
             kind: "chat",
-            message: `好吧，帮你往后延 ${minutes} 分钟，到时候再叫你~`,
+            message: `好吧，帮你往后延 ${spanText}，到时候再叫你~`,
             autoHideMs: 4000,
           },
           "idle",

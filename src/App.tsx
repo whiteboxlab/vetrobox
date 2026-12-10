@@ -416,14 +416,23 @@ export default function App() {
   // Listen to real-time IPC events from Rust (CLI mutations, reminders, external signals)
   useEffect(() => {
     if (!isTauri()) return;
+    let disposed = false;
     const unsubs: Array<() => void> = [];
+    const seenReminderKeys = new Map<string, number>();
+    const register = (unsub: () => void) => {
+      if (disposed) {
+        unsub();
+      } else {
+        unsubs.push(unsub);
+      }
+    };
     import("@tauri-apps/api/event").then(async ({ listen }) => {
-      unsubs.push(
+      register(
         await listen("vetrobox://packs-changed", () => {
           void reloadPacks();
         }),
       );
-      unsubs.push(
+      register(
         await listen<{ actor?: string; message?: string }>("vetrobox://db-changed", (ev) => {
           const isRecentSelfEcho = performance.now() - lastLocalMutationAtRef.current < 650;
           if (!isRecentSelfEcho) {
@@ -434,19 +443,34 @@ export default function App() {
           }
         }),
       );
-      // ReminderCard full-screen overlay is strictly reserved for user personal schedules
-      unsubs.push(
+      // ReminderCard overlay is strictly reserved for real user personal schedules (never test pops)
+      register(
         await listen<ReminderPayload>("vetrobox://reminder", (ev) => {
-          if (ev.payload.tier === "portrait_card") {
-            setActiveReminder(ev.payload);
+          const payload = ev.payload;
+          if (!payload || payload.is_test) return;
+          const now = Date.now();
+          const key = payload.dedup_key || `${payload.rule_id || ""}:${payload.item_id}:${payload.subtitle}`;
+          const prevSeen = seenReminderKeys.get(key);
+          if (prevSeen && now - prevSeen < 15_000) return;
+          seenReminderKeys.set(key, now);
+          if (seenReminderKeys.size > 64) {
+            for (const [k, ts] of seenReminderKeys) {
+              if (now - ts > 60_000) seenReminderKeys.delete(k);
+            }
+          }
+          if (payload.tier === "portrait_card") {
+            setActiveReminder(payload);
           } else {
-            pushToast("info", `提醒：${ev.payload.title} · ${ev.payload.subtitle}`);
+            pushToast("info", payload.subtitle || payload.title, undefined, {
+              title: payload.title || "日程提醒",
+              durationMs: 7500,
+            });
           }
         }),
       );
       // External module & AI confirmation signals NEVER trigger full-screen ReminderCard or OS notifications.
       // When user is viewing another tab inside VetroBox, surface our own sleek interactive glass Toast!
-      unsubs.push(
+      register(
         await listen<SignalRecord>("vetrobox://signal-arrived", (ev) => {
           scheduleRemoteRefresh();
           const sig = ev.payload;
@@ -472,12 +496,12 @@ export default function App() {
           }
         }),
       );
-      unsubs.push(
+      register(
         await listen<boolean>("vetrobox://main-visible", (ev) => {
           setMainVisible(Boolean(ev.payload));
         }),
       );
-      unsubs.push(
+      register(
         await listen<TransientNotice>("vetrobox://in-app-notice", (ev) => {
           const n = ev.payload;
           if (!n?.message) return;
@@ -494,12 +518,12 @@ export default function App() {
           );
         }),
       );
-      unsubs.push(
+      register(
         await listen<number>("vetrobox://missed-notices-updated", () => {
           void refresh();
         }),
       );
-      unsubs.push(
+      register(
         await listen<string>("vetrobox://focus-item", (ev) => {
           const id = String(ev.payload || "").trim();
           if (id) {
@@ -509,7 +533,7 @@ export default function App() {
           }
         }),
       );
-      unsubs.push(
+      register(
         await listen<{
           moduleId?: string;
           route?: string | null;
@@ -523,6 +547,7 @@ export default function App() {
       );
     });
     return () => {
+      disposed = true;
       if (refreshDebounceRef.current !== null) window.clearTimeout(refreshDebounceRef.current);
       unsubs.forEach((fn) => fn());
     };
@@ -1034,13 +1059,28 @@ export default function App() {
       pushToast(
         "success",
         rep.synced_clients.length > 0
-          ? `已同步子工作台命令到 ${rep.synced_clients.length} 个 AI 助手`
-          : "当前没有已接入的 AI 助手需要同步",
+          ? `已同步子工作台命令到 ${rep.synced_clients.length} 处 AI 目录`
+          : "当前没有已接入的 AI 目录需要同步",
       );
     } catch (err) {
       pushToast("error", `同步 AI 命令失败：${String(err)}`);
     }
   }, [refreshAiStatus, pushToast]);
+
+  const handleCleanupLegacyDuplicates = useCallback(async () => {
+    try {
+      const res = await api.cleanupLegacySkillDuplicates();
+      setAiStatus(res.status);
+      pushToast(
+        "success",
+        res.removed > 0
+          ? `已清理 ${res.removed} 份旧目录重复副本，共享池保留完好`
+          : "未发现需要清理的旧副本",
+      );
+    } catch (err) {
+      pushToast("error", `清理旧副本失败：${String(err)}`);
+    }
+  }, [pushToast]);
 
   const handleSendTestSignal = useCallback(async () => {
     try {
@@ -1968,6 +2008,7 @@ export default function App() {
                       onInstallAiTargets={handleInstallAiTargets}
                       onUninstallAiClient={handleUninstallAiClient}
                       onSyncAiSkills={handleSyncAiSkills}
+                      onCleanupLegacyDuplicates={handleCleanupLegacyDuplicates}
                       onAddCustomAiDir={handleAddCustomAiDir}
                       onRemoveCustomAiDir={handleRemoveCustomAiDir}
                       onNotify={handleStudioNotify}
@@ -2085,17 +2126,31 @@ export default function App() {
             reminder={activeReminder}
             pack={activePack}
             onDismiss={() => setActiveReminder(null)}
-            onComplete={(id) => handleComplete(id)}
+            onComplete={(id) => {
+              if (id) void handleComplete(id);
+            }}
             onSnooze={async (id, mins) => {
-              markLocalMutation();
-              await api.deferItem(id, null, Date.now() + mins * 60_000);
-              await refresh();
-              pushToast(
-                "info",
-                `已推迟提醒 ${mins >= 60 ? `${mins / 60} 小时` : `${mins} 分钟`}`,
-              );
+              if (!id) {
+                pushToast(
+                  "info",
+                  `演示推迟 ${mins >= 24 * 60 ? "到明天" : mins >= 60 ? `${mins / 60} 小时` : `${mins} 分钟`}`,
+                );
+                return;
+              }
+              try {
+                markLocalMutation();
+                await api.deferItem(id, null, Date.now() + mins * 60_000);
+                await refresh();
+                pushToast(
+                  "info",
+                  `已推迟提醒 ${mins >= 24 * 60 ? "到明天" : mins >= 60 ? `${mins / 60} 小时` : `${mins} 分钟`}`,
+                );
+              } catch (err) {
+                pushToast("error", `顺延失败：${String(err)}`);
+              }
             }}
             onOpenDetail={(id) => {
+              if (!id) return;
               setActiveModuleId(null);
               selectTab("timetable");
               setSelectedId(id);

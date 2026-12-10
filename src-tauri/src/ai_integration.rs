@@ -4,8 +4,12 @@
 //! writes to `vetrobox_core::skill_sync` so CLI and GUI share one authoritative sync path.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use vetrobox_core::agent_registry::resolve_agent_skill_path;
+use vetrobox_core::agent_registry::{
+    detect_legacy_skill_duplicates, orchestrator_agents, resolve_agent_skill_path,
+    shared_pool_member_agents, SkillMode, SHARED_AGENTS_SKILL_REL,
+};
 use vetrobox_core::models::ModuleRecord;
 use vetrobox_core::skill_sync::{
     atomic_write_file, find_skill_agent, is_skill_up_to_date, render_skill_md,
@@ -27,6 +31,8 @@ pub struct AiClientStatus {
     #[serde(default)]
     pub category: String,
     #[serde(default)]
+    pub skill_mode: Option<SkillMode>,
+    #[serde(default)]
     pub custom: bool,
     pub detected: bool,
     pub installed: bool,
@@ -35,11 +41,47 @@ pub struct AiClientStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SharedPoolMember {
+    pub slug: String,
+    pub name: String,
+    pub short_label: String,
+    pub icon_key: String,
+    pub category: String,
+    pub vendor: String,
+    pub detected: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SharedPoolStatus {
+    pub id: String,
+    pub skill_path: String,
+    pub installed: bool,
+    pub up_to_date: bool,
+    pub detected_count: usize,
+    pub total_count: usize,
+    pub members: Vec<SharedPoolMember>,
+    pub legacy_duplicates: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrchestratorSummary {
+    pub slug: String,
+    pub name: String,
+    pub short_label: String,
+    pub icon_key: String,
+    pub vendor: String,
+    pub detected: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AiIntegrationStatus {
     pub cli_bin_dir: String,
     pub cli_installed: bool,
     pub cli_in_path: bool,
     pub cli_source_available: bool,
+    pub shared_pool: SharedPoolStatus,
+    pub orchestrators: Vec<OrchestratorSummary>,
+    /// Unique physical skill targets (`agents` shared pool + 10 dedicated tools + custom dirs).
     pub clients: Vec<AiClientStatus>,
 }
 
@@ -209,6 +251,71 @@ pub fn inspect_status_with_custom_in(
     let cli_in_path = is_dir_in_user_path(&bin_dir);
     let cli_source_available = find_bundled_cli_exe().is_some();
 
+    // 1. Inspect shared `~/.agents/skills/` pool & its 28 native members
+    let mut shared_members: Vec<SharedPoolMember> = shared_pool_member_agents()
+        .map(|spec| {
+            let det = home
+                .map(|h| spec.probe_dirs.iter().any(|rel| h.join(rel).exists()))
+                .unwrap_or(false);
+            SharedPoolMember {
+                slug: spec.slug.to_string(),
+                name: spec.name.to_string(),
+                short_label: spec.short_label.to_string(),
+                icon_key: spec.icon_key.to_string(),
+                category: spec.category.to_string(),
+                vendor: spec.vendor.to_string(),
+                detected: det,
+            }
+        })
+        .collect();
+    // Sort detected members first, preserving registry order within each tier
+    shared_members.sort_by_key(|m| !m.detected);
+    let shared_detected_count = shared_members.iter().filter(|m| m.detected).count();
+    let shared_skill_path = home
+        .map(|h| h.join(SHARED_AGENTS_SKILL_REL))
+        .unwrap_or_else(|| PathBuf::from(SHARED_AGENTS_SKILL_REL));
+    let (shared_installed, shared_up_to_date) = match std::fs::read_to_string(&shared_skill_path) {
+        Ok(existing) => (true, is_skill_up_to_date(&existing, modules)),
+        Err(_) => (false, false),
+    };
+    let legacy_duplicates: Vec<String> = home
+        .map(|h| {
+            detect_legacy_skill_duplicates(h)
+                .into_iter()
+                .map(|p| p.display().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    let shared_pool = SharedPoolStatus {
+        id: "agents".to_string(),
+        skill_path: shared_skill_path.display().to_string(),
+        installed: shared_installed,
+        up_to_date: shared_up_to_date,
+        detected_count: shared_detected_count,
+        total_count: shared_members.len(),
+        members: shared_members,
+        legacy_duplicates,
+    };
+
+    // 2. Inspect ADE orchestrators (attribution & icon only)
+    let mut orchestrators: Vec<OrchestratorSummary> = orchestrator_agents()
+        .map(|spec| {
+            let det = home
+                .map(|h| spec.probe_dirs.iter().any(|rel| h.join(rel).exists()))
+                .unwrap_or(false);
+            OrchestratorSummary {
+                slug: spec.slug.to_string(),
+                name: spec.name.to_string(),
+                short_label: spec.short_label.to_string(),
+                icon_key: spec.icon_key.to_string(),
+                vendor: spec.vendor.to_string(),
+                detected: det,
+            }
+        })
+        .collect();
+    orchestrators.sort_by_key(|o| !o.detected);
+
+    // 3. Unique physical skill targets (`agents` shared pool + 10 dedicated tools + custom dirs)
     let skill_specs: Vec<_> = skill_capable_agents().collect();
     let mut clients = Vec::with_capacity(skill_specs.len() + custom_dirs.len());
     for spec in skill_specs {
@@ -216,7 +323,11 @@ pub fn inspect_status_with_custom_in(
             continue;
         };
         let (detected, skill_path, rules_path) = if let Some(h) = home {
-            let det = spec.probe_dirs.iter().any(|rel| h.join(rel).exists());
+            let det = if spec.skill_mode == SkillMode::Universal {
+                shared_detected_count > 0 || spec.probe_dirs.iter().any(|rel| h.join(rel).exists())
+            } else {
+                spec.probe_dirs.iter().any(|rel| h.join(rel).exists())
+            };
             let sp = resolve_agent_skill_path(spec, h).unwrap_or_else(|| h.join(primary_rel));
             let rp = spec.rules_rel.map(|r| h.join(r).display().to_string());
             (det, sp, rp)
@@ -239,6 +350,7 @@ pub fn inspect_status_with_custom_in(
             vendor: spec.vendor.to_string(),
             rules_path,
             category: spec.category.to_string(),
+            skill_mode: Some(spec.skill_mode),
             custom: false,
             detected,
             installed,
@@ -268,6 +380,7 @@ pub fn inspect_status_with_custom_in(
             vendor: "Custom".to_string(),
             rules_path: None,
             category: "custom".to_string(),
+            skill_mode: Some(SkillMode::Dedicated),
             custom: true,
             detected: true,
             installed,
@@ -281,6 +394,8 @@ pub fn inspect_status_with_custom_in(
         cli_installed,
         cli_in_path,
         cli_source_available,
+        shared_pool,
+        orchestrators,
         clients,
     }
 }
@@ -348,28 +463,40 @@ pub fn install_integration_with_custom_in(
     }
 
     let effective_ids: Vec<String> = if targets.is_empty() {
-        let detected: Vec<String> = skill_capable_agents()
-            .filter(|s| s.probe_dirs.iter().any(|p| home_dir.join(p).exists()))
-            .map(|s| s.slug.to_string())
-            .collect();
-        if detected.is_empty() {
-            vec!["agents".to_string()]
-        } else {
-            detected
+        let mut chosen = Vec::new();
+        let any_shared = shared_pool_member_agents()
+            .any(|s| s.probe_dirs.iter().any(|p| home_dir.join(p).exists()))
+            || home_dir.join(".agents").exists();
+        if any_shared {
+            chosen.push("agents".to_string());
         }
+        for spec in skill_capable_agents() {
+            if spec.skill_mode == SkillMode::Dedicated
+                && spec.probe_dirs.iter().any(|p| home_dir.join(p).exists())
+            {
+                chosen.push(spec.slug.to_string());
+            }
+        }
+        if chosen.is_empty() {
+            chosen.push("agents".to_string());
+        }
+        chosen
     } else {
         targets.to_vec()
     };
 
     let mut installed_clients = Vec::new();
+    let mut written_paths: BTreeSet<PathBuf> = BTreeSet::new();
     for id in &effective_ids {
         if let Some(raw_custom) = id.strip_prefix("custom:") {
             let dst = resolve_custom_skill_file(raw_custom)?;
-            let existing = std::fs::read_to_string(&dst).ok();
-            let (rendered, _) = render_skill_md(existing.as_deref(), modules);
-            atomic_write_file(&dst, &rendered)
-                .map_err(|e| format!("写入自定义目录技能失败：{e}"))?;
-            installed_clients.push(id.clone());
+            if written_paths.insert(dst.clone()) {
+                let existing = std::fs::read_to_string(&dst).ok();
+                let (rendered, _) = render_skill_md(existing.as_deref(), modules);
+                atomic_write_file(&dst, &rendered)
+                    .map_err(|e| format!("写入自定义目录技能失败：{e}"))?;
+                installed_clients.push(id.clone());
+            }
             continue;
         }
         let Some(spec) = find_skill_agent(id) else {
@@ -378,11 +505,13 @@ pub fn install_integration_with_custom_in(
         let Some(dst) = resolve_agent_skill_path(spec, home_dir) else {
             return Err(format!("{} 不支持全局 SKILL.md 目录", spec.name));
         };
-        let existing = std::fs::read_to_string(&dst).ok();
-        let (rendered, _) = render_skill_md(existing.as_deref(), modules);
-        atomic_write_file(&dst, &rendered)
-            .map_err(|e| format!("写入 {} 技能失败：{e}", spec.name))?;
-        installed_clients.push(spec.slug.to_string());
+        if written_paths.insert(dst.clone()) {
+            let existing = std::fs::read_to_string(&dst).ok();
+            let (rendered, _) = render_skill_md(existing.as_deref(), modules);
+            atomic_write_file(&dst, &rendered)
+                .map_err(|e| format!("写入 {} 技能失败：{e}", spec.name))?;
+            installed_clients.push(spec.slug.to_string());
+        }
     }
 
     let status = inspect_status_with_custom_in(Some(home_dir), data_dir, modules, custom_dirs);
@@ -458,6 +587,43 @@ pub fn uninstall_client_skill(
     uninstall_client_skill_with_custom_in(home.as_deref(), data_dir, target_id, modules, custom_dirs)
 }
 
+/// Remove stale duplicate `vetrobox/SKILL.md` files from old per-tool directories whose tools
+/// now natively read `~/.agents/skills/` (never touches `~/.agents/skills/vetrobox/SKILL.md`
+/// or any non-VetroBox skill).
+pub fn cleanup_legacy_duplicates_in(
+    home: Option<&Path>,
+    data_dir: &Path,
+    modules: &[ModuleRecord],
+    custom_dirs: &[String],
+) -> std::result::Result<(usize, AiIntegrationStatus), String> {
+    let Some(home_dir) = home else {
+        return Err("无法定位当前用户主目录".to_string());
+    };
+    let dups = detect_legacy_skill_duplicates(home_dir);
+    let mut removed = 0usize;
+    for path in dups {
+        if path.is_file() {
+            std::fs::remove_file(&path)
+                .map_err(|e| format!("清理旧副本失败（{}）：{e}", path.display()))?;
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::remove_dir(parent);
+            }
+            removed += 1;
+        }
+    }
+    let status = inspect_status_with_custom_in(Some(home_dir), data_dir, modules, custom_dirs);
+    Ok((removed, status))
+}
+
+pub fn cleanup_legacy_duplicates(
+    data_dir: &Path,
+    modules: &[ModuleRecord],
+    custom_dirs: &[String],
+) -> std::result::Result<(usize, AiIntegrationStatus), String> {
+    let home = user_home_dir();
+    cleanup_legacy_duplicates_in(home.as_deref(), data_dir, modules, custom_dirs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -511,22 +677,27 @@ mod tests {
             &[],
             std::slice::from_ref(&custom_s),
         );
-        assert!(st0.clients.len() >= 36);
-        // Grok Build detected via .grok AND accepts legacy "cursor" alias; Qoder CN detects .lingma
-        assert!(st0.clients.iter().find(|c| c.id == "grok-build").unwrap().detected);
+        // 1 universal shared pool + 10 dedicated tools + 1 custom dir = 12 unique physical targets (zero duplicate cards)
+        assert_eq!(st0.clients.len(), 12);
+        assert_eq!(st0.shared_pool.total_count, 28);
+        assert_eq!(st0.orchestrators.len(), 6);
+        // Grok Build, OpenClaw, Qoder CN, DSH detected inside shared pool members; TRAE & WorkBuddy detected as dedicated
+        assert!(st0.shared_pool.members.iter().find(|m| m.slug == "grok-build").unwrap().detected);
+        assert!(st0.shared_pool.members.iter().find(|m| m.slug == "openclaw").unwrap().detected);
+        assert!(st0.shared_pool.members.iter().find(|m| m.slug == "qoder-cn").unwrap().detected);
+        assert!(st0.shared_pool.members.iter().find(|m| m.slug == "dsh").unwrap().detected);
+        assert!(st0.clients.iter().find(|c| c.id == "agents").unwrap().detected);
         assert!(st0.clients.iter().find(|c| c.id == "trae").unwrap().detected);
         assert!(st0.clients.iter().find(|c| c.id == "workbuddy").unwrap().detected);
-        assert!(st0.clients.iter().find(|c| c.id == "openclaw").unwrap().detected);
-        assert!(st0.clients.iter().find(|c| c.id == "qoder-cn").unwrap().detected);
-        assert!(st0.clients.iter().find(|c| c.id == "dsh").unwrap().detected);
 
+        // Installing shared-pool aliases ("cursor", "lingma", "dsh") deduplicates cleanly into ONE canonical ~/.agents/skills/vetrobox/SKILL.md!
         let res = install_integration_with_custom_in(
             Some(&home),
             &data,
             &[
-                "cursor".to_string(), // legacy alias -> grok-build
+                "cursor".to_string(),
                 "trae".to_string(),
-                "lingma".to_string(), // legacy alias -> qoder-cn (falls back to .lingma when .qoder-cn absent)
+                "lingma".to_string(),
                 "dsh".to_string(),
                 format!("custom:{custom_s}"),
             ],
@@ -535,19 +706,34 @@ mod tests {
             std::slice::from_ref(&custom_s),
         )
         .unwrap();
-        assert!(res.installed_clients.contains(&"grok-build".to_string()));
+        assert_eq!(
+            res.installed_clients.iter().filter(|id| id.as_str() == "agents").count(),
+            1,
+            "shared-pool aliases must deduplicate to a single canonical write"
+        );
         assert!(res.installed_clients.contains(&"trae".to_string()));
-        assert!(res.installed_clients.contains(&"qoder-cn".to_string()));
-        assert!(res.installed_clients.contains(&"dsh".to_string()));
-        assert!(home.join(".grok/skills/vetrobox/SKILL.md").is_file());
+        assert!(home.join(".agents/skills/vetrobox/SKILL.md").is_file());
+        assert!(!home.join(".codex/skills/vetrobox/SKILL.md").exists());
+        assert!(!home.join(".dsh/skills/vetrobox/SKILL.md").exists());
         assert!(home.join(".trae/skills/vetrobox/SKILL.md").is_file());
-        assert!(home.join(".lingma/skills/vetrobox/SKILL.md").is_file());
-        let dsh_md = std::fs::read_to_string(home.join(".dsh/skills/vetrobox/SKILL.md")).unwrap();
+        let shared_md = std::fs::read_to_string(home.join(".agents/skills/vetrobox/SKILL.md")).unwrap();
         assert!(
-            dsh_md.lines().any(|l| l.starts_with("description: \"") && l.ends_with('"')),
-            "DSH SKILL.md frontmatter description must be double-quoted for YAML safety"
+            shared_md.lines().any(|l| l.starts_with("description: \"") && l.ends_with('"')),
+            "SKILL.md frontmatter description must be double-quoted for DSH YAML safety"
         );
         assert!(custom_dir.join("vetrobox/SKILL.md").is_file());
+
+        // Legacy duplicate detection & cleanup (e.g., old ~/.codex/skills/vetrobox & ~/.gemini/skills/vetrobox)
+        std::fs::create_dir_all(home.join(".codex/skills/vetrobox")).unwrap();
+        std::fs::write(home.join(".codex/skills/vetrobox/SKILL.md"), "old").unwrap();
+        std::fs::create_dir_all(home.join(".gemini/skills/vetrobox")).unwrap();
+        std::fs::write(home.join(".gemini/skills/vetrobox/SKILL.md"), "old").unwrap();
+        let st_dup = inspect_status_in(Some(&home), &data, &[]);
+        assert_eq!(st_dup.shared_pool.legacy_duplicates.len(), 2);
+        let (removed, st_clean) = cleanup_legacy_duplicates_in(Some(&home), &data, &[], &[]).unwrap();
+        assert_eq!(removed, 2);
+        assert!(st_clean.shared_pool.legacy_duplicates.is_empty());
+        assert!(home.join(".agents/skills/vetrobox/SKILL.md").is_file());
 
         // Path traversal & relative paths strictly blocked on custom skill dir
         assert!(resolve_custom_skill_file("relative/path").is_err());

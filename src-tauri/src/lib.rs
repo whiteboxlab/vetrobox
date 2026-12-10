@@ -471,21 +471,21 @@ fn dispatch_reminder_payload(
         .get_webview_window("main")
         .and_then(|w| w.is_visible().ok())
         .unwrap_or(false);
-    if pet_vis || main_vis || payload.is_test {
-        let _ = app.emit("vetrobox://reminder", payload);
-        if !pet_vis && main_vis && payload.is_test {
-            let notice = TransientNotice {
-                id: new_id(),
-                agent: payload.agent.clone(),
-                title: if payload.title.is_empty() { None } else { Some(payload.title.clone()) },
-                message: payload.subtitle.clone(),
-                level: if payload.level.is_empty() { "info".to_string() } else { payload.level.clone() },
-                mood: if payload.mood.is_empty() { None } else { Some(payload.mood.clone()) },
-                raw_agent: None,
-                created_at: now_ms(),
-            };
-            let _ = app.emit("vetrobox://in-app-notice", &notice);
+    if payload.is_test {
+        // Test pops from Phrase Studio / Reminder Center:
+        // - If desktop pet is currently visible, pop directly on the real desktop pet.
+        // - If main window is visible (pet hidden), ReminderCenterView renders the returned
+        //   ReminderPayload inside its live floating Pet Preview Stage — ZERO duplicate toasts!
+        if pet_vis {
+            let _ = app.emit_to("pet", "vetrobox://reminder", payload);
         }
+        return;
+    }
+    if pet_vis {
+        // Strictly single-channel delivery: when pet is visible, emit ONLY to `pet` window.
+        let _ = app.emit_to("pet", "vetrobox://reminder", payload);
+    } else if main_vis {
+        let _ = app.emit_to("main", "vetrobox://reminder", payload);
     } else if let Ok(mut q) = missed.lock() {
         // Minimized to tray: strictly ZERO Windows native notifications; RAM ring buffer only
         let notice = TransientNotice {
@@ -832,6 +832,16 @@ fn sync_ai_skills(
         None,
         &custom_dirs,
     ))
+}
+
+#[tauri::command]
+fn cleanup_legacy_skill_duplicates(
+    state: State<'_, AppState>,
+) -> std::result::Result<serde_json::Value, String> {
+    let (modules, custom_dirs) = load_modules_and_custom_dirs(&state.store)?;
+    let (removed, status) =
+        ai_integration::cleanup_legacy_duplicates(&state.data_dir, &modules, &custom_dirs)?;
+    Ok(serde_json::json!({ "removed": removed, "status": status }))
 }
 
 #[tauri::command]
@@ -1943,6 +1953,7 @@ pub fn run() {
             install_ai_integration,
             uninstall_ai_skill,
             sync_ai_skills,
+            cleanup_legacy_skill_duplicates,
             add_custom_ai_skill_dir,
             remove_custom_ai_skill_dir,
             list_modules,

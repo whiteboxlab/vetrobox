@@ -575,6 +575,8 @@ export interface ReminderPayload {
   is_test?: boolean;
 }
 
+export type SkillMode = "universal" | "shared_agents" | "dedicated" | "orchestrator";
+
 export interface AiClientStatus {
   id: string;
   name: string;
@@ -583,6 +585,7 @@ export interface AiClientStatus {
   vendor?: string;
   rules_path?: string | null;
   category?: "universal" | "global" | "domestic" | "custom" | "orchestrator" | string;
+  skill_mode?: SkillMode;
   custom?: boolean;
   detected: boolean;
   installed: boolean;
@@ -590,11 +593,43 @@ export interface AiClientStatus {
   skill_path: string;
 }
 
+export interface SharedPoolMember {
+  slug: string;
+  name: string;
+  short_label: string;
+  icon_key: string;
+  category: string;
+  vendor: string;
+  detected: boolean;
+}
+
+export interface SharedPoolStatus {
+  id: string;
+  skill_path: string;
+  installed: boolean;
+  up_to_date: boolean;
+  detected_count: number;
+  total_count: number;
+  members: SharedPoolMember[];
+  legacy_duplicates: string[];
+}
+
+export interface OrchestratorSummary {
+  slug: string;
+  name: string;
+  short_label: string;
+  icon_key: string;
+  vendor: string;
+  detected: boolean;
+}
+
 export interface AiIntegrationStatus {
   cli_bin_dir: string;
   cli_installed: boolean;
   cli_in_path: boolean;
   cli_source_available: boolean;
+  shared_pool?: SharedPoolStatus;
+  orchestrators?: OrchestratorSummary[];
   clients: AiClientStatus[];
 }
 
