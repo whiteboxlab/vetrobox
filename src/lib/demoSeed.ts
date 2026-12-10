@@ -770,9 +770,9 @@ export function createBrowserDemoBootstrap(): BootstrapPayload {
     },
   ];
 
-  // 90-day deterministic luminous heatmap
-  const heatmap = Array.from({ length: 91 }, (_, i) => {
-    const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - (90 - i));
+  // 365-day deterministic luminous heatmap (allows adaptive week count across any window width)
+  const heatmap = Array.from({ length: 365 }, (_, i) => {
+    const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - (364 - i));
     const seed = (d.getDate() * 7 + d.getMonth() * 13 + i * 3) % 11;
     return {
       date: fmtDate(d),

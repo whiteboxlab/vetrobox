@@ -58,17 +58,14 @@ export const AnalyticsView = memo(function AnalyticsView({
     };
 
     const all = report.heatmap;
+    // Fixed 1:1 square cells (GitHub-style): NEVER stretch into rectangles; adapt week count to container width
+    const cellSize = 16;
+    const gap = 4;
     const width = heatmapWidth > 0 ? heatmapWidth : 480;
-    const gap = width < 360 ? 4 : width < 520 ? 5 : 6;
-    const minCell = 14;
-    const maxCell = 28;
-
-    const fullLeading = all.length > 0 ? isoWeekday(all[0].date) : 0;
-    const totalCols = Math.max(1, Math.ceil((fullLeading + all.length) / 7));
-    const maxFitCols = Math.max(1, Math.floor((width + gap) / (minCell + gap)));
+    const maxFitCols = Math.max(1, Math.floor((width + gap) / (cellSize + gap)));
 
     let visible = all;
-    if (all.length > 0 && totalCols > maxFitCols) {
+    if (all.length > 0) {
       const lastDow = isoWeekday(all[all.length - 1].date);
       const keepDays = Math.min(all.length, (maxFitCols - 1) * 7 + (lastDow + 1));
       visible = all.slice(all.length - keepDays);
@@ -76,15 +73,13 @@ export const AnalyticsView = memo(function AnalyticsView({
 
     const leadingEmptyDays = visible.length > 0 ? isoWeekday(visible[0].date) : 0;
     const colCount = Math.max(1, Math.ceil((leadingEmptyDays + visible.length) / 7));
-    const rawCellW = (width - Math.max(0, colCount - 1) * gap) / colCount;
-    const cellHeight = Math.round(Math.min(maxCell, Math.max(minCell, rawCellW)));
 
     return {
       visible,
       leadingEmptyDays,
       colCount,
       gap,
-      cellHeight,
+      cellSize,
       startLabel: visible[0]?.date?.slice(5) ?? "",
       endLabel: visible[visible.length - 1]?.date?.slice(5) ?? "",
     };
@@ -278,13 +273,13 @@ export const AnalyticsView = memo(function AnalyticsView({
         })}
       </div>
 
-      {/* 90-Day Square Heatmap + Tag Time Budget */}
+      {/* Adaptive Square Heatmap + Tag Time Budget */}
       <div className="relative z-10 grid grid-cols-1 lg:grid-cols-12 gap-3.5 shrink-0">
         <div className="lg:col-span-6 lg-card rounded-[18px] p-4 flex flex-col justify-between gap-3">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-baseline gap-2 min-w-0">
               <span className="text-[13px] font-semibold whitespace-nowrap">
-                近 {heatmapLayout.visible.length} 天活跃度
+                活跃度 · 近 {heatmapLayout.colCount} 周
               </span>
               {heatmapLayout.startLabel && heatmapLayout.endLabel && (
                 <span className="tabular font-mono text-[11px] text-[var(--text-muted)] truncate">
@@ -313,7 +308,7 @@ export const AnalyticsView = memo(function AnalyticsView({
             <div
               className="grid text-[11px] text-[var(--text-muted)] pr-0.5 shrink-0"
               style={{
-                gridTemplateRows: `repeat(7, ${heatmapLayout.cellHeight}px)`,
+                gridTemplateRows: `repeat(7, ${heatmapLayout.cellSize}px)`,
                 gap: `${heatmapLayout.gap}px`,
               }}
             >
@@ -323,15 +318,15 @@ export const AnalyticsView = memo(function AnalyticsView({
                 </span>
               ))}
             </div>
-            <div ref={heatmapBoxRef} className="flex-1 min-w-0">
+            <div ref={heatmapBoxRef} className="flex-1 min-w-0 overflow-hidden">
               <div
                 style={{
                   display: "grid",
                   gridAutoFlow: "column",
-                  gridTemplateRows: `repeat(7, ${heatmapLayout.cellHeight}px)`,
-                  gridTemplateColumns: `repeat(${heatmapLayout.colCount}, minmax(0, 1fr))`,
+                  gridTemplateRows: `repeat(7, ${heatmapLayout.cellSize}px)`,
+                  gridTemplateColumns: `repeat(${heatmapLayout.colCount}, ${heatmapLayout.cellSize}px)`,
                   gap: `${heatmapLayout.gap}px`,
-                  width: "100%",
+                  width: "max-content",
                 }}
               >
                 {Array.from({ length: heatmapLayout.leadingEmptyDays }).map((_, i) => (
@@ -361,14 +356,14 @@ export const AnalyticsView = memo(function AnalyticsView({
                   return (
                     <div
                       key={h.date}
-                      className="w-full h-full min-w-0 min-h-0 flex [&>span]:w-full [&>span]:h-full"
+                      className="w-full h-full flex [&>span]:w-full [&>span]:h-full"
                     >
                       <Tooltip
                         side="top"
                         label={`${h.date} · 完成 ${h.completed} 项 · 用时 ${h.focus_min}m${h.missed ? ` · 未完成 ${h.missed}` : ""}${h.skipped ? ` · 跳过 ${h.skipped}` : ""}`}
                       >
                         <div
-                          className="w-full h-full rounded-[5px] border border-[var(--hairline)] transition-transform hover:scale-105"
+                          className="w-full h-full rounded-[4px] border border-[var(--hairline)] transition-transform hover:scale-105"
                           style={{ background: bg }}
                         />
                       </Tooltip>

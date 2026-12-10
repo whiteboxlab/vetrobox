@@ -15,7 +15,7 @@ impl Store {
         let today_d = parse_date(&logical_today).unwrap_or_else(|| Local::now().date_naive());
         let start_d = today_d - Duration::days(range - 1);
         let start_str = start_d.format("%Y-%m-%d").to_string();
-        let heatmap_start_d = today_d - Duration::days(range.max(90) - 1);
+        let heatmap_start_d = today_d - Duration::days(range.max(365) - 1);
         let heatmap_start_str = heatmap_start_d.format("%Y-%m-%d").to_string();
         let cutoff_ms = now - range * 86_400_000;
 
@@ -190,11 +190,32 @@ impl Store {
         let total_focus_ms = self.focus_union_ms_in_window(range_start_ms, range_end_ms, now)?;
         let total_focus_min = total_focus_ms / 60_000;
 
+        // Single-query focus intervals across the entire heatmap window, then clip per logical day in memory
+        let heatmap_start_ms =
+            day_range_ms(&heatmap_start_str, settings.rollover_hour, settings.rollover_minute)
+                .map(|(s, _)| s)
+                .unwrap_or(now - 366 * 86_400_000);
+        let merged_heat_intervals = super::focus::merge_intervals_ms(
+            &self.collect_focus_intervals(heatmap_start_ms, range_end_ms, now)?,
+        );
         for (ld, he) in heat.iter_mut() {
             if let Some((d_start, d_end)) =
                 day_range_ms(ld, settings.rollover_hour, settings.rollover_minute)
             {
-                let day_ms = self.focus_union_ms_in_window(d_start, d_end, now)?;
+                let mut day_ms = 0i64;
+                for &(lo, hi) in &merged_heat_intervals {
+                    if hi <= d_start {
+                        continue;
+                    }
+                    if lo >= d_end {
+                        break;
+                    }
+                    let s = lo.max(d_start);
+                    let e = hi.min(d_end);
+                    if e > s {
+                        day_ms = day_ms.saturating_add(e - s);
+                    }
+                }
                 he.3 = day_ms / 60_000;
             }
         }
