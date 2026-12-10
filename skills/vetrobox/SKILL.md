@@ -1,159 +1,82 @@
 ---
 name: vetrobox
-description: "Full-permission VetroBox local workbench CLI (`vetrobox` / `vb`) for time-bounded todos, daily recurring tasks, untimed short/long tasks, fleeting ideas, parallel focus timers, pet reminders/phrases, workspace config/audit/review, linked sub-workbenches, and instant non-blocking user reminders (`vb notify` whenever a long run finishes or user confirmation is needed)."
+description: "Full-permission VetroBox local workbench CLI (`vetrobox` / `vb`) for todos, dailies, untimed tasks, ideas, focus timers, pet reminders/phrases, custom character packs (`vb pack`), audit/config, linked sub-workbenches, and instant non-blocking reminders (`vb notify`)."
 ---
 
-<!-- vetrobox:core:start v=3 -->
+<!-- vetrobox:core:start v=4 -->
 # VetroBox 全权限本地工作台指南（`vetrobox` / `vb`）
 
-你拥有用户本机 VetroBox 桌面日程工作台命令行 `vetrobox`（短别名 `vb`）的完整读写、编辑、计时、配置、审计与提醒权限。数据全部存在本机 SQLite WAL，不走云端，每次写入都会记入审计日志，改错了随时能 `vb undo` 撤回。凡是能用 `vb` 做完的事（建任务、改标题和截止时间、增删子步骤、记灵感、开关提醒、改配置、查统计和复盘），一律直接调用命令完成，不要让用户切回窗口自己手动点。
+你拥有用户本机 VetroBox 桌面日程工作台命令行 `vetrobox`（短别名 `vb`）的完整读写、计时、提醒、台词、角色包与子工作台权限。数据全部存在本机 SQLite WAL，每次写入都记入审计日志，随时可 `vb undo` 撤回。凡是能用 `vb` 做完的事一律直接调用命令完成，不要让用户切回窗口自己手动点。
+
+## 按需查阅参考手册（渐进式加载）
+
+本 Skill 采用多文件渐进结构，只读取当前任务对应的参考文档，不要把无关手册一次性塞进上下文：
+
+| 任务场景 | 查阅文档（位于本 Skill 目录下） | 说明 |
+|---|---|---|
+| **完整命令与参数速查** | `references/cli-reference.md` | 任务/每日/不限时/灵感/并行计时/提醒规则/语句库/角色包/配置与子工作台全量命令 |
+| **为用户制作、定制或打包桌宠角色包** | `references/pack-authoring.md` | **必读**。从 1 张图极速起步到多态/自定义状态/透明 WebM/2K 壁纸/人设台词 `phrases.json`、`vb pack` 校验与安装全流程 |
+| **生成或校验 `pack.json` / `phrases.json`** | `references/pack-schema.json` | VetroPack v2 机器可读 JSON Schema 字段契约 |
 
 ---
 
 ## 一、三板块分类标准（外加灵感）
 
-写任务前先按下面标准归类，别把不同性质的事塞进同一个地方：
-
-1. **待办（`todo`）**：只要有明确截止时间（`--due`），就放待办。
-   - 开始时间（`--start`）默认就是**现在**；现在就能动手的事直接填 `--due`，不用额外传 `--start`。
-   - 只有会议、面试、预约、定时提交，或者必须等未来某个时间点才能开始的事，才传未来的 `--start`。
-2. **每日任务（`--daily`）**：每天或按固定星期重复的习惯和例行事项，按用户设置的跨日切点（默认凌晨 `03:00`）自动刷新，昨天漏打的记录会留着等用户补卡或跳过，不会静默清零。
-   - 有固定时间段的补 `--start HH:MM`（在界面里会排在全天随时可做的项目前面）；
-   - 不限时间点就不填 `--start`；仅工作日重复传 `--weekdays weekdays`（也支持 `mon,wed,fri` 或 `everyday`）。
-3. **不限时任务（`--kind untimed`）**：没有硬截止时间的事，必须明确区分 `--effort short` 和 `--effort long`：
-   - **`--effort short`（短期不限时）**：一次坐下来就能做完的小事（几分钟到半小时，比如买日用品、回条消息、看一篇文章、清理几个旧文件），不需要跨天拆里程碑。
-   - **`--effort long`（长期不限时）**：要跨多天推进、分阶段完成，或者中途需要等待外部审核、物流、别人回复的事（比如办证件、等沙箱过审、跨周代码重构）。这类任务尽量用多个 `--step` 拆出推进步骤。
-4. **灵感（`vb idea`）**：还算不上任务的想法、点子、待验证念头，先记进灵感里，等确定要落地了再用 `vb idea promote` 转成待办或不限时任务。
+1. **待办（`todo`）**：有明确截止时间（`--due`）的任务。开始时间（`--start`）默认就是现在；只有会议、预约或未来才能启动的事才传未来 `--start`。
+2. **每日任务（`--daily`）**：按每日刷新点（默认凌晨 `03:00`）自动重置的例行事项。有固定时段补 `--start HH:MM`，不限时段留空；支持 `--weekdays weekdays|mon,wed,fri|everyday`。
+3. **不限时任务（`--kind untimed`）**：没有硬截止时间，必须显式区分：
+   - `--effort short`：一次就能做完的小事（几分钟到半小时）。
+   - `--effort long`：跨多天推进或需等待外部审核/回复的大事，尽量用多个 `--step` 拆步骤。
+4. **灵感（`vb idea`）**：任何想法、点子都可以随手记下来；需要落地时再用 `vb idea promote` 转成任务。
 
 ---
 
 ## 二、执行铁律
 
-1. **写前先查重，查询必带 `--json --compact`**：
-   - 新建或调整任务前，先跑 `vb today --json --compact` 或 `vb list --search "<关键词>" --json --compact` 扫一眼现有记录。已有同类任务就直接 `vb edit` / `vb step add` 更新，避免重复建两条一样的。
-2. **绝不猜测用户是否办完**：
-   - 想知道用户有没有完成某件事、或者办完后留了什么单号、密码、结论，先跑 `vb show <id> --json` 读取 `completion_note` 字段，不要靠猜，也不要让用户把已经填进工作台的结果再打一遍。
-3. **多步骤与线下办理顺手拆清楚**：
-   - 事情超过两步，或者需要用户切浏览器、切手机、去线下跑腿，建单时直接用多个 `--step` 拆清清单，顺手补齐 `--detail`（Markdown 说明）、`--link "标题|https://..."`、`--path`（本地目录或文件）、`--snippet "标签|内容"`（可一键复制的命令或表单模板）、`--cost`（费用备注）和 `--material`（材料标签）。
-4. **需要用户拍板或长任务跑完，立刻发 `vb notify`（非阻塞）**：
-   - 遇到耗时较长的构建、全量测试、打包、批量处理刚跑完，或者中途卡在需要用户拍板、做选择、给授权、确认推送/发布的节点，**立刻**执行：
-     ```bash
-     vb --agent <规范slug> notify "<说清出了什么结果、要用户做什么>" --title "<简短标题>" --level warn --json
-     ```
-   - 普通完成用 `--level info`，需要决策确认用 `--level warn`，出错卡死用 `--level critical`。
-   - `vb notify` 只发内存气泡，不写任务库，执行完瞬间返回。**发完立刻继续往下干或者结束本轮，不要阻塞干等。**
-5. **随时可以随手给桌宠发一句台词或改提醒规则**：
-   - 想单纯让桌宠在桌面说一句话（比如阶段性鼓励或提醒喝水）用 `vb pet say`；管理提醒引擎和桌宠语句库用 `vb reminder` 与 `vb phrase`。
+1. **写前先查重，查询必带 `--json --compact`**：建单前先 `vb today --json --compact` 或 `vb list --search "<关键词>" --json --compact`，已有同类项直接 `vb edit` / `vb step add`。
+2. **绝不猜测用户是否办完**：想知道结果、单号或结论，直接 `vb show <id> --json` 读 `completion_note`。
+3. **长任务跑完或卡在需要用户拍板时，立刻发 `vb notify`（非阻塞）**：
+   ```bash
+   vb --agent <规范slug> notify "<说清结果和需要用户做什么>" --title "<简短标题>" --level warn --json
+   ```
+   普通完成 `--level info`，待确认 `--level warn`，报错阻塞 `--level critical`。`vb notify` 只弹内存气泡、瞬间返回，发完立刻继续或结束当前轮。
+4. **制作或修改桌宠角色包全走 `vb pack` 闭环**：先读 `references/pack-authoring.md`，再走 `vb pack init` → 准备素材与 `phrases.json` → `vb pack validate --strict --json` 直到 `ok: true` → `vb pack install --activate --json` 热加载生效。
+5. **子工作台调用前先读实时帮助**：`vb mod list --json` 与 `vb mod <id> help --json`。
 
 ---
 
-## 三、`--agent` 规范枚举表（只能填工具名，不能填模型名）
+## 三、`--agent` 规范枚举（填工具 slug，绝不填模型名）
 
-所有写入、提醒和信号命令都应带上 `--agent <slug>`（若环境变量 `VETROBOX_AGENT` 已设可省）。**必须填你当前运行的客户端/工具（harness 或 ADE）规范 slug，绝不要填模型名**（不要传 `claude-3.7`、`gpt-5`、`gemini-2.5-pro`、`deepseek-r1`、`qwen-max` 等模型名）。需要核对本机最新名单时直接跑 `vb agents --json`。
+所有写入、提醒命令都应带 `--agent <slug>`（已设环境变量 `VETROBOX_AGENT` 可省），**只能填当前客户端/工具规范 slug，绝不要填模型名**（实时全量名单查 `vb agents --json`）：
 
-- **海外主流编码 Agent（24 个）**：
-  - 共享 `~/.agents/skills/`（19 个）：`antigravity`（Antigravity / `agy` CLI）、`codex`（Codex 桌面/CLI/IDE）、`grok-build`（Grok Build，原 Cursor）、`devin`（Devin 桌面/CLI，原 Windsurf）、`github-copilot`（GitHub Copilot）、`gemini-cli`（Gemini CLI 企业版）、`opencode`（OpenCode）、`openclaw`（OpenClaw）、`pi`（Pi）、`zed`（Zed）、`cline`（Cline）、`kilo-code`（Kilo Code）、`goose`（Goose）、`crush`（Crush）、`droid`（Factory Droid）、`amp`（Amp）、`warp`（Warp）、`augment`（Augment Code）、`junie`（JetBrains Junie）
-  - 独立目录（5 个）：`claude-code`（Claude Code）、`kiro`（Kiro）、`hermes`（Hermes Agent）、`openhands`（OpenHands）、`continue`（Continue）
-- **国内主流编码与桌面 Agent（14 个）**：
-  - 共享 `~/.agents/skills/`（9 个）：`dsh`（DeepSeek Harness）、`kimi-code`（Kimi Code）、`minimax-code`（MiniMax Code / `mcode`）、`zcode`（ZCode）、`doubao`（豆包任务模式/CLI）、`qwen-code`（Qwen Code）、`qoder`（Qoder）、`qoder-cn`（Qoder CN，原通义灵码）、`comate`（文心快码 Comate）
-  - 独立目录（5 个）：`trae`（TRAE）、`trae-cn`（TRAE CN）、`codebuddy`（CodeBuddy / 腾讯云代码助手）、`workbuddy`（WorkBuddy）、`codearts-agent`（华为云码道 CodeArts）
-- **多 Agent 编排底座 ADE（6 个，复用底层 Agent 的 Skill，发任务时可独立填自己以显示对应图标）**：
-  - `orca`（Orca）、`t3-code`（T3 Code）、`mira`（Mira）、`conductor`（Conductor）、`paradev`（Paradev，原 Superset）、`vibe-kanban`（Vibe Kanban）
-
-如果当前宿主工具不在上表，传该工具简短的小写英文短名即可，后端会自动清洗保留，同样不要填模型名。
+- **共享 `~/.agents/skills/`（28 个）**：`antigravity`、`codex`、`grok-build`（原 Cursor）、`devin`（原 Windsurf）、`github-copilot`、`gemini-cli`、`opencode`、`openclaw`、`pi`、`zed`、`cline`、`kilo-code`、`goose`、`crush`、`droid`、`amp`、`warp`、`augment`、`junie`、`dsh`、`kimi-code`、`minimax-code`、`zcode`、`doubao`、`qwen-code`、`qoder`、`qoder-cn`、`comate`
+- **独立目录（10 个）**：`claude-code`、`kiro`、`hermes`、`openhands`、`continue`、`trae`、`trae-cn`、`codebuddy`、`workbuddy`、`codearts-agent`
+- **多 Agent 编排底座 ADE（6 个）**：`orca`、`t3-code`、`mira`、`conductor`、`paradev`、`vibe-kanban`
 
 ---
 
-## 四、子工作台发现与调用规则
+## 四、首次代装或配置时的两项必问
 
-1. 调用任何子工作台命令（`vb mod <id> <cmd>`）前，先执行 **`vb mod <id> help --json`** 核对实时子命令与参数。
-2. 如果用户在本会话里新装、启停或移除了子工作台，以 **`vb mod list --json`** 的实时返回为准。
-3. 新建并挂载子工作台的标准流程：`vb mod spec --json` → `vb mod init` → `vb mod validate` → `vb mod link`。
-
----
-
-## 五、帮用户代装或首次配置时的两项必问
-
-如果用户让你代装 VetroBox 或检查本地配置，未经同意**不要**直接改动用户的全局规则文件，也**不要**静默下载第三方角色扩展包。装完后向用户明确确认两件事：
-1. **（强烈推荐）是否将 VetroBox 协作规则无损写入全局 `AGENTS.md` / `CLAUDE.md` / `GEMINI.md`**：Skill 未触发时模型只能看到简短描述，写进全局规则后 AI 才会在长任务结束或需要拍板时稳定发 `vb notify`。写入前先读全文、只增补或替换 VetroBox 段落、写完回读确认。
-2. **（可选）是否下载社区桌宠与 2K 动态壁纸扩展包**：VetroBox 主程序为 MIT 协议、自带几何「光学棱镜」；社区 4 套角色包托管在 `whiteboxlab/vetrobox-packs`（也可在桌面端「设置 → 外观与形象」下载），遵循 **CC BY-NC-SA 4.0，仅限个人非商用自用，严禁商用或二次售卖**。
+未经用户同意，**不要**擅自改写用户全局规则文件，也**不要**静默下载第三方角色扩展包：
+1. **（强烈推荐）是否将 VetroBox 协作规则无损写入全局 `AGENTS.md` / `CLAUDE.md` / `GEMINI.md`**：让 AI 在未触发 Skill 时也会稳定发 `vb notify`。
+2. **（可选）是否下载官方社区示例角色包（`whiteboxlab/vetrobox-packs`）**：主程序为 MIT 协议仅自带几何「光学棱镜」；社区示例包托管在 `whiteboxlab/vetrobox-packs`（也可在桌面端「设置 → 外观与桌宠」一键下载，遵循 CC BY-NC-SA 4.0 个人非商用协议），既可直接日常使用，也适合作为自制角色包时的标准打样参考。
 
 ---
 
-## 六、全权限命令速查
+## 五、高频速查（全量见 `references/cli-reference.md`）
 
 ```bash
-# 1. 查看、搜索与注册表校验
 vb today --json --compact
-vb week --json --compact
-vb untimed --effort long --json --compact
-vb daily --json
-vb daily --unsettled --json
-vb overdue --json
-vb list --bucket todo --search "OAuth" --json --compact
-vb show <id前缀或完整id> --json
-vb agents --json
-vb agents --resolve "cursor" --json
-
-# 2. 在三个板块创建任务
-vb --agent claude-code add "审核并部署 OAuth2 沙箱" --due "tomorrow 20:00" --priority high --step "创建应用" --step "配置回调地址" --link "Docs|https://oauth.net/2/" --json
-vb --agent codex add "后端评审会" --start "tomorrow 10:00" --due "tomorrow 11:00" --json
-vb --agent antigravity add "办理出入境证件与取件跟进" --kind untimed --effort long --step "线上预约" --step "现场采集" --cost "¥120 工本费" --json
-vb --agent zcode add "看那篇 SQLite WAL 源码剖析" --kind untimed --effort short --json
-vb --agent dsh add "英语听力 30 分钟" --daily --start "08:00" --minutes 30 --json
-
-# 3. 修改任务、管理步骤、完成、跳过、顺延、重开、删除与撤回
-vb edit <id> --title "新标题" --due "+48h" --priority high --json
-vb edit <id> --kind untimed --effort long --clear-due --json
-vb edit <id> --daily-start "21:30" --weekdays "weekdays" --json
-vb step add <id> "补齐回归用例" --json
-vb step done <id> 1 --json
-vb step undone <id> 1 --json
-vb step rm <id> 2 --json
-vb done <id> --note "已完成，凭据已保存" --json
-vb skip <id> --reason "临时改期" --json
-vb defer <id> --due "tomorrow 18:00" --json
-vb reopen <id> --json
-vb rm <id> --json
-vb undo --json
-
-# 4. 灵感捕获、编辑与转任务
-vb --agent claude-code idea add "周末给桌宠补一组深夜彩蛋台词" --tag ux --json
-vb idea list --json
-vb idea edit <id> --content "更新后的想法" --pin true --json
-vb idea promote <id> --due "+24h" --json
-vb idea promote <id> --kind untimed --effort long --json
-vb idea rm <id> --json
-
-# 5. 并行专注计时（支持多任务并行与跨重启暂停状态）
-vb focus start <id> --json
-vb focus pause <session_or_item_id> --json
-vb focus resume <session_or_item_id> --json
-vb focus stop <session_or_item_id> --completed --note "这段已收尾" --json
-vb focus list --json
-
-# 6. 非阻塞提醒、桌宠随手说话、提醒引擎与语句库
-vb --agent claude-code notify "全量测试已跑完，请回终端确认是否推送远端" --title "需要你确认" --level warn --json
-vb pet say "这段重构全绿啦，喝口水歇一分钟" --mood idle --json
-vb pet random --category idle_chatter --json
-vb reminder list --json
-vb reminder set before_due --enabled true --json
-vb reminder test before_due --json
-vb phrase list --persona dafeiyu --category idle_chatter --json
-vb phrase add --category idle_chatter --persona dafeiyu "今天节奏挺稳的，继续保持" --json
-vb phrase edit <phrase_id> "修改后的台词" --json
-vb phrase rm <phrase_id> --json
-vb phrase reset --persona dafeiyu --category idle_chatter --json
-
-# 7. 工作台配置、统计、复盘、审计与子工作台
-vb config get --json
-vb config set --rollover-hour 4 --theme obsidian --json
-vb stats --range 7 --json
-vb review --range 7 --json
-vb audit --limit 20 --json
-vb mod list --json
-vb mod <id> help --json
-vb mod <id> <cmd> --json
+vb --agent claude-code add "审核 OAuth2 沙箱" --due "tomorrow 20:00" --priority high --step "建应用" --step "配回调" --json
+vb --agent codex add "英语听力 30 分钟" --daily --start "08:00" --minutes 30 --json
+vb --agent antigravity add "办护照跟进" --kind untimed --effort long --step "线上预约" --step "取件" --json
+vb --agent claude-code idea add "给桌宠加一个喝咖啡状态" --tag pack --json
+vb done <id> --note "已完成，结果已存档" --json
+vb --agent claude-code notify "全量测试已通过，等待确认是否推送" --title "需要确认" --level warn --json
+vb pet say "构建全绿啦，歇一分钟喝口水" --mood idle --json
+vb pack list --json
+vb pack validate ./my-pack --strict --json
+vb pack install ./my-pack --activate --json
 ```
 <!-- vetrobox:core:end -->
 

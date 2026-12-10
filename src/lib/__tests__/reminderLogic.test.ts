@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   RULE_LIMITS,
   buildLivePreviewBubble,
+  getMoodDisplayLabel,
+  getPackStateOptions,
   isCrossMidnightQuietHours,
   isInQuietHours,
   mergePhraseEntries,
@@ -15,6 +17,8 @@ import {
   validatePhraseTemplate,
   validateRulePatch,
 } from "../reminderLogic";
+import { buildCreateCustomPackPrompt } from "../aiPrompts";
+import { getCharacterVoice } from "../petDialogue";
 import type { PetPack } from "../types";
 import {
   DEFAULT_REMINDER_GLOBAL,
@@ -231,8 +235,8 @@ describe("validatePhraseTemplate, tokenizePhraseTemplate & renderPhrasePreview",
 
 describe("mergePhraseEntries (default + custom override merge)", () => {
   const condDefault: PhraseEntry = {
-    id: "dafeiyu:before_due:1",
-    persona_id: "dafeiyu",
+    id: "demo-cat:before_due:1",
+    persona_id: "demo-cat",
     category_id: "before_due",
     text: "「{title}」还有 {minutes} 分钟截止",
     default_text: "「{title}」还有 {minutes} 分钟截止",
@@ -244,8 +248,8 @@ describe("mergePhraseEntries (default + custom override merge)", () => {
   };
 
   const genDefault: PhraseEntry = {
-    id: "dafeiyu:poke:1",
-    persona_id: "dafeiyu",
+    id: "demo-cat:poke:1",
+    persona_id: "demo-cat",
     category_id: "poke",
     text: "别戳我啦",
     default_text: "别戳我啦",
@@ -268,7 +272,7 @@ describe("mergePhraseEntries (default + custom override merge)", () => {
         // Attempt to delete conditional default — must be ignored!
         {
           id: condDefault.id,
-          persona_id: "dafeiyu",
+          persona_id: "demo-cat",
           category_id: "before_due",
           text: "「{title}」快到点啦",
           is_custom: false,
@@ -277,7 +281,7 @@ describe("mergePhraseEntries (default + custom override merge)", () => {
         // Legitimate delete of general default
         {
           id: genDefault.id,
-          persona_id: "dafeiyu",
+          persona_id: "demo-cat",
           category_id: "poke",
           text: genDefault.text,
           is_custom: false,
@@ -285,16 +289,16 @@ describe("mergePhraseEntries (default + custom override merge)", () => {
         },
         // Attempt to inject custom phrase into conditional category — must be ignored!
         {
-          id: "dafeiyu:before_due:custom-1",
-          persona_id: "dafeiyu",
+          id: "demo-cat:before_due:custom-1",
+          persona_id: "demo-cat",
           category_id: "before_due",
           text: "「{title}」非法新增",
           is_custom: true,
         },
         // Legitimate custom phrase in general category
         {
-          id: "dafeiyu:poke:custom-1",
-          persona_id: "dafeiyu",
+          id: "demo-cat:poke:custom-1",
+          persona_id: "demo-cat",
           category_id: "poke",
           text: "哼，今天状态不错",
           is_custom: true,
@@ -308,7 +312,7 @@ describe("mergePhraseEntries (default + custom override merge)", () => {
     expect(merged[0].text).toBe("「{title}」快到点啦");
     expect(merged[0].is_modified).toBe(true);
 
-    expect(merged[1].id).toBe("dafeiyu:poke:custom-1");
+    expect(merged[1].id).toBe("demo-cat:poke:custom-1");
     expect(merged[1].is_custom).toBe(true);
     expect(merged[1].allow_add_delete).toBe(true);
   });
@@ -319,7 +323,7 @@ describe("mergePhraseEntries (default + custom override merge)", () => {
       [
         {
           id: condDefault.id,
-          persona_id: "dafeiyu",
+          persona_id: "demo-cat",
           category_id: "before_due",
           text: `  ${condDefault.text}  `,
           is_custom: false,
@@ -421,6 +425,79 @@ describe("buildLivePreviewBubble & resolvePackMediaForMood (workbench live pet s
     expect(resolvePackMediaForMood(samplePack, "focus").imageUrl).toBe("/focus.png");
     expect(resolvePackMediaForMood(samplePack, "remind").imageUrl).toBe("/remind.png");
     expect(resolvePackMediaForMood(samplePack, "sleep").imageUrl).toBe("/sleep.png");
+  });
+
+  it("resolves VetroPack v2 custom states, multi-hop fallbacks, and breaks fallback cycles safely", () => {
+    const v2Pack: PetPack = {
+      ...samplePack,
+      schema_version: 2,
+      states: {
+        idle: { key: "idle", label: "待机", imageUrl: "/v2-idle.png", videoUrl: "/v2-idle.webm" },
+        remind: { key: "remind", label: "摇铃", imageUrl: "/v2-remind.png", fallback: "idle" },
+        coffee: { key: "coffee", label: "端咖啡", imageUrl: "/v2-coffee.png", fallback: "idle" },
+        celebrate: { key: "celebrate", label: "撒花庆祝", fallback: "remind" },
+        loop_a: { key: "loop_a", label: "环A", fallback: "loop_b" },
+        loop_b: { key: "loop_b", label: "环B", fallback: "loop_a" },
+      },
+    };
+    expect(resolvePackMediaForMood(v2Pack, "coffee").imageUrl).toBe("/v2-coffee.png");
+    expect(resolvePackMediaForMood(v2Pack, "celebrate").imageUrl).toBe("/v2-remind.png");
+    expect(resolvePackMediaForMood(v2Pack, "loop_a").imageUrl).toBe("/v2-idle.png");
+
+    const opts = getPackStateOptions(v2Pack);
+    expect(opts.slice(0, 5).map((o) => o.value)).toEqual([
+      "idle",
+      "focus",
+      "remind",
+      "pout",
+      "sleep",
+    ]);
+    expect(opts.filter((o) => o.isCustom).map((o) => o.value)).toEqual([
+      "celebrate",
+      "coffee",
+      "loop_a",
+      "loop_b",
+    ]);
+    expect(getMoodDisplayLabel(v2Pack, "coffee")).toBe("端咖啡");
+    expect(getMoodDisplayLabel(v2Pack, "remind")).toBe("摇铃");
+  });
+
+  it("overlays live backend phrases in getCharacterVoice and formats AI pack creation prompt", () => {
+    const liveVoice = getCharacterVoice("orange-cat", [
+      {
+        id: "orange-cat:poke:1",
+        persona_id: "orange-cat",
+        category_id: "poke",
+        text: "别戳橘猫肚子！",
+        default_text: "别戳橘猫肚子！",
+        is_custom: false,
+        is_modified: false,
+        allow_add_delete: true,
+        vars: [],
+        required_vars: [],
+      },
+      {
+        id: "orange-cat:soothe:1",
+        persona_id: "orange-cat",
+        category_id: "soothe",
+        text: "看在小鱼干份上原谅你。",
+        default_text: "看在小鱼干份上原谅你。",
+        is_custom: false,
+        is_modified: false,
+        allow_add_delete: true,
+        vars: [],
+        required_vars: [],
+      },
+    ]);
+    expect(liveVoice.pokes).toEqual(["别戳橘猫肚子！"]);
+    expect(liveVoice.sootheReply).toBe("看在小鱼干份上原谅你。");
+
+    const prompt = buildCreateCustomPackPrompt("C:/packs");
+    expect(prompt).toContain("references/pack-authoring.md");
+    expect(prompt).toContain("vb pack init");
+    expect(prompt).toContain("vb pack validate");
+    expect(prompt).toContain("vb pack install");
+    expect(prompt).toContain("whiteboxlab/vetrobox-packs");
   });
 
   it("maps before_due to remind bubble, overdue/pout to pout bubble, and ambient phrases to chat bubble", () => {

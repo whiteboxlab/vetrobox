@@ -23,4 +23,4 @@ tauri = { version = "2", features = ["tray-icon"] }
 tokio = { version = "1", features = ["net", "io-util", "time", "sync"] }
 uuid.workspace = true
 vetrobox-core = { path = "../crates/vetrobox-core" }
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip.workspace = true

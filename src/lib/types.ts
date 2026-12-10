@@ -228,7 +228,8 @@ export interface PackBackground {
   videoUrl?: string;
 }
 
-export type PetMood = "idle" | "focus" | "remind" | "sleep" | "pout";
+export type CorePetMood = "idle" | "focus" | "remind" | "sleep" | "pout";
+export type PetMood = CorePetMood | (string & {});
 export type PetBubbleKind = "chat" | "remind" | "pout" | "alert" | "digest";
 
 export type ModuleKind = "headless" | "bundle" | "local_app";
@@ -434,7 +435,16 @@ export interface SendTestSignalResult {
   signal: SignalRecord;
 }
 
+export interface PackStateMedia {
+  key: string;
+  label: string;
+  imageUrl?: string;
+  videoUrl?: string;
+  fallback?: string;
+}
+
 export interface PetPack {
+  schema_version?: number;
   id: string;
   name: string;
   subtitle: string;
@@ -444,6 +454,10 @@ export interface PetPack {
   renderer: "prism" | "image" | "sprite" | "video" | "live2d";
   credit: string;
   license: string;
+  states?: Record<string, PackStateMedia>;
+  event_moods?: Record<string, string>;
+  has_phrases?: boolean;
+  phrase_count?: number;
   chibiUrl?: string;
   avatarUrl?: string;
   chibiFocusUrl?: string;

@@ -1,4 +1,4 @@
-import { memo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   Bell,
@@ -32,8 +32,12 @@ import { PetSpeechBubble, type PetBubbleState } from "./PetSpeechBubble";
 import { AiIntegrationSubView } from "./AiIntegrationSubView";
 import { ReminderCenterView } from "./ReminderCenterView";
 import { Tooltip } from "./Tooltip";
+import { CopyPromptButton } from "./CopyPromptButton";
+import { buildCreateCustomPackPrompt, COPY_BUTTON_META } from "../lib/aiPrompts";
 import { getCharacterVoice } from "../lib/petDialogue";
 import { groupAiClients } from "../lib/aiClientSort";
+import { reminderApi, type PhraseEntry } from "../lib/reminderApi";
+import { getPackStateOptions, resolvePackMediaForMood } from "../lib/reminderLogic";
 import { api } from "../lib/api";
 
 export type SettingsSubPage = "home" | "appearance" | "ai" | "reminders";
@@ -107,8 +111,29 @@ export const PetStudioView = memo(function PetStudioView({
     kind: "chat" | "pout";
     message: string;
   } | null>(null);
+  const [studioPhrases, setStudioPhrases] = useState<PhraseEntry[]>([]);
   const studioPokeTimesRef = useRef<number[]>([]);
   const studioPokeIdxRef = useRef(0);
+
+  useEffect(() => {
+    let alive = true;
+    setPetMood("idle");
+    setStudioBubbleNote(null);
+    reminderApi
+      .listPetPhrases(activePack.id, null)
+      .then((res) => {
+        if (alive) setStudioPhrases(res.phrases);
+      })
+      .catch(() => {
+        if (alive) setStudioPhrases([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [activePack.id]);
+
+  const activePackStateOptions = useMemo(() => getPackStateOptions(activePack), [activePack]);
+  const createPackPrompt = useMemo(() => buildCreateCustomPackPrompt(packsDir), [packsDir]);
 
   // Open VetroPack Registry state (used in Appearance subpage)
   const [registryOpen, setRegistryOpen] = useState(false);
@@ -231,33 +256,12 @@ export const PetStudioView = memo(function PetStudioView({
 
   // ==================== SUBPAGE: APPEARANCE & PET STUDIO ====================
   if (subPage === "appearance") {
-    const previewImg =
-      petMood === "focus"
-        ? activePack.chibiFocusUrl ?? activePack.chibiUrl
-        : petMood === "remind"
-          ? activePack.chibiRemindUrl ?? activePack.chibiUrl
-          : petMood === "sleep"
-            ? activePack.chibiSleepUrl ?? activePack.chibiUrl
-            : petMood === "pout"
-              ? activePack.chibiPoutUrl ?? activePack.chibiUrl
-              : activePack.chibiUrl;
+    const { imageUrl: previewImg, videoUrl: previewVideo } = resolvePackMediaForMood(
+      activePack,
+      petMood,
+    );
 
-    const previewVideo =
-      petMood === "focus"
-        ? activePack.chibiFocusVideoUrl ??
-          (activePack.chibiFocusUrl ? undefined : activePack.chibiVideoUrl)
-        : petMood === "remind"
-          ? activePack.chibiRemindVideoUrl ??
-            (activePack.chibiRemindUrl ? undefined : activePack.chibiVideoUrl)
-          : petMood === "sleep"
-            ? activePack.chibiSleepVideoUrl ??
-              (activePack.chibiSleepUrl ? undefined : activePack.chibiVideoUrl)
-            : petMood === "pout"
-              ? activePack.chibiPoutVideoUrl ??
-                (activePack.chibiPoutUrl ? undefined : activePack.chibiVideoUrl)
-              : activePack.chibiVideoUrl;
-
-    const previewVoice = getCharacterVoice(activePack.id);
+    const previewVoice = getCharacterVoice(activePack.id, studioPhrases);
     const handleStudioPoke = () => {
       triggerBounce();
       const now = Date.now();
@@ -541,10 +545,17 @@ export const PetStudioView = memo(function PetStudioView({
                         </div>
                         <div className="text-[11px] text-[var(--text-secondary)] truncate mt-1">
                           {p.backgrounds.length > 0
-                            ? `${p.backgrounds.length} 张壁纸${p.backgrounds.some((b) => b.videoUrl) ? " · 支持动态" : ""}`
-                            : "纯色背景"}
-                          {p.chibiVideoUrl ? " · 动态桌宠" : ""} ·{" "}
-                          {p.isBuiltin ? "内置" : "扩展包"}
+                            ? `${p.backgrounds.length} 张壁纸${p.backgrounds.some((b) => b.videoUrl) ? " · 动态" : ""}`
+                            : "纯桌宠"}
+                          {p.states && Object.keys(p.states).length > 5
+                            ? ` · ${Object.keys(p.states).length} 态含自定义`
+                            : p.chibiVideoUrl
+                              ? " · 动态桌宠"
+                              : ""}
+                          {p.has_phrases && (p.phrase_count ?? 0) > 0
+                            ? ` · ${p.phrase_count} 句台词`
+                            : ""}{" "}
+                          · {p.isBuiltin ? "内置" : "扩展包"}
                         </div>
                       </div>
                     </button>
@@ -735,30 +746,22 @@ export const PetStudioView = memo(function PetStudioView({
             <div className="relative z-10 lg-card rounded-[18px] p-4 flex flex-col gap-3">
               <div className="w-full flex items-center justify-between gap-2 flex-wrap">
                 <span className="text-[13.5px] font-bold">桌宠与气泡预览</span>
-                <div className="inline-flex rounded-full p-0.5 bg-[var(--glass-surface-soft)] border border-[var(--hairline)] text-[11px]">
-                  {(["idle", "focus", "remind", "pout", "sleep"] as const).map((m) => (
+                <div className="inline-flex flex-wrap gap-0.5 rounded-2xl p-0.5 bg-[var(--glass-surface-soft)] border border-[var(--hairline)] text-[11px]">
+                  {activePackStateOptions.map((st) => (
                     <button
-                      key={m}
+                      key={st.value}
                       type="button"
                       onClick={() => {
                         setStudioBubbleNote(null);
-                        setPetMood(m);
+                        setPetMood(st.value);
                       }}
                       className={`px-2 py-0.5 rounded-full cursor-pointer whitespace-nowrap ${
-                        petMood === m
+                        petMood === st.value
                           ? "bg-[var(--accent-soft)] text-[var(--text-primary)] font-medium"
                           : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
                       }`}
                     >
-                      {m === "idle"
-                        ? "待机"
-                        : m === "focus"
-                          ? "计时"
-                          : m === "remind"
-                            ? "提醒"
-                            : m === "pout"
-                              ? "傲娇"
-                              : "夜间"}
+                      {st.label}
                     </button>
                   ))}
                 </div>
@@ -836,6 +839,44 @@ export const PetStudioView = memo(function PetStudioView({
                   className="flex-1 h-9 rounded-xl text-[12px] font-medium bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer"
                 >
                   预览提醒弹窗
+                </button>
+              </div>
+            </div>
+
+            {/* AI-First Custom Character Pack Card (replaces manual multi-form wizard) */}
+            <div
+              data-testid="ai-create-pack-card"
+              className="relative z-10 lg-card rounded-[18px] p-4 flex flex-col gap-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[13px] font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" />
+                  让 AI 制作你的专属角色
+                </span>
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[var(--glass-surface-soft)] border border-[var(--hairline)] text-[var(--text-secondary)]">
+                  VetroPack v2
+                </span>
+              </div>
+              <p className="m-0 text-[12px] leading-relaxed text-[var(--text-secondary)]">
+                不用手写配置。复制下方提示词发给已接入 VetroBox 的 AI，最少 1 张图即可起步，支持自定义任意动作状态与专属台词包，校验通过后自动热加载生效。
+              </p>
+              <div className="flex items-center gap-2 flex-wrap pt-0.5">
+                <CopyPromptButton
+                  text={createPackPrompt}
+                  label={COPY_BUTTON_META.createCustomPack.label}
+                  summary={COPY_BUTTON_META.createCustomPack.description}
+                  variant="primary"
+                  side="top"
+                  onCopied={() => onNotify(COPY_BUTTON_META.createCustomPack.toast)}
+                  onError={onError}
+                />
+                <button
+                  type="button"
+                  onClick={() => void onReloadPacks()}
+                  className="h-8 px-3 rounded-xl text-[12px] font-medium bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  重新扫描
                 </button>
               </div>
             </div>

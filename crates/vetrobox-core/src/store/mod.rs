@@ -84,6 +84,7 @@ impl Store {
         }
         Self::migrate_v3_workspace_model(&mut conn)?;
         Self::migrate_v4_parallel_focus_and_reminders(&mut conn)?;
+        Self::migrate_v5_phrase_mood(&mut conn)?;
         let device_id: String = match conn
             .query_row("SELECT value FROM meta WHERE key = 'device_id'", [], |r| r.get(0))
             .optional()?
@@ -443,6 +444,38 @@ impl Store {
             )?;
         }
         Ok(())
+    }
+
+    /// Idempotent lossless v5 migration: adds optional per-phrase `mood` column on
+    /// `pet_phrase_overrides` so any phrase (default or custom) can target any pack state.
+    fn migrate_v5_phrase_mood(conn: &mut Connection) -> Result<()> {
+        let has_mood: bool = conn
+            .prepare("PRAGMA table_info(pet_phrase_overrides)")?
+            .query_map([], |r| r.get::<_, String>(1))?
+            .filter_map(|r| r.ok())
+            .any(|name| name == "mood");
+        if !has_mood {
+            conn.execute("ALTER TABLE pet_phrase_overrides ADD COLUMN mood TEXT", [])?;
+        }
+        let cur_ver: i64 = conn
+            .query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()?
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(0);
+        if cur_ver < 5 {
+            conn.execute(
+                "INSERT INTO meta(key, value) VALUES('schema_version', '5')
+                 ON CONFLICT(key) DO UPDATE SET value = '5'",
+                [],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn packs_dir(&self) -> PathBuf {
+        self.data_dir.join("packs")
     }
 
     pub fn data_dir(&self) -> &Path {

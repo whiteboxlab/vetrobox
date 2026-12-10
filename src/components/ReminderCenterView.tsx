@@ -38,6 +38,8 @@ import {
 import {
   RULE_LIMITS,
   buildLivePreviewBubble,
+  getMoodDisplayLabel,
+  getPackStateOptions,
   isCrossMidnightQuietHours,
   isInQuietHours,
   renderPhrasePreview,
@@ -212,7 +214,9 @@ export function ReminderCenterView({
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>("before_due");
   const [editingPhraseId, setEditingPhraseId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState("");
+  const [editingMood, setEditingMood] = useState<PetMood>("idle");
   const [newPhraseText, setNewPhraseText] = useState("");
+  const [newPhraseMood, setNewPhraseMood] = useState<PetMood>("idle");
   const [phraseBusyKey, setPhraseBusyKey] = useState<string | null>(null);
   const [confirmResetCat, setConfirmResetCat] = useState(false);
 
@@ -626,7 +630,11 @@ export function ReminderCenterView({
     }
     setPhraseBusyKey(entry.id);
     try {
-      const updated = await reminderApi.updatePetPhrase(entry.id, editingText.trim());
+      const updated = await reminderApi.updatePetPhrase(
+        entry.id,
+        editingText.trim(),
+        editingMood,
+      );
       setCatalog((prev) =>
         prev
           ? {
@@ -664,6 +672,7 @@ export function ReminderCenterView({
         selectedPersonaId,
         activeCategory.id,
         newPhraseText.trim(),
+        newPhraseMood,
       );
       setCatalog((prev) => (prev ? { ...prev, phrases: [...prev.phrases, created] } : prev));
       setNewPhraseText("");
@@ -734,7 +743,11 @@ export function ReminderCenterView({
     }
   };
 
-  const handleTestPhrase = async (entry: PhraseEntry, overrideText?: string) => {
+  const handleTestPhrase = async (
+    entry: PhraseEntry,
+    overrideText?: string,
+    overrideMood?: PetMood,
+  ) => {
     const raw = overrideText ?? entry.text;
     const check = validatePhraseTemplate(raw, entry.vars, entry.required_vars);
     if (!check.ok) {
@@ -743,9 +756,9 @@ export function ReminderCenterView({
     }
     setPhraseBusyKey(`test:${entry.id}`);
     try {
-      const targetMood: PetMood = activeCategory?.mood ?? "remind";
+      const targetMood: PetMood = overrideMood ?? entry.mood ?? activeCategory?.mood ?? "remind";
       const payload = await reminderApi.testPetPhrase({
-        phraseId: overrideText ? null : entry.id,
+        phraseId: overrideText || overrideMood ? null : entry.id,
         text: raw,
         categoryId: entry.category_id,
         mood: targetMood,
@@ -808,6 +821,19 @@ export function ReminderCenterView({
       };
     });
   }, [packs, activePack.id, catalog?.personas]);
+
+  const selectedPack = useMemo(
+    () => packs.find((p) => p.id === selectedPersonaId) ?? activePack,
+    [packs, selectedPersonaId, activePack],
+  );
+  const selectedPackStateOptions = useMemo(
+    () => getPackStateOptions(selectedPack),
+    [selectedPack],
+  );
+
+  useEffect(() => {
+    setNewPhraseMood(activeCategory?.mood ?? "idle");
+  }, [activeCategory?.id, activeCategory?.mood, selectedPersonaId]);
 
   const hasCurrentCatCustomOrMod = currentPhrases.some((p) => p.is_custom || p.is_modified);
 
@@ -1772,20 +1798,39 @@ export function ReminderCenterView({
                                   )}
 
                                   <div className="flex items-center justify-between gap-2 flex-wrap">
-                                    <span
-                                      className={`font-mono tabular text-[11px] ${
-                                        charCount > RULE_LIMITS.phrase_max_chars
-                                          ? "text-[var(--danger)]"
-                                          : "text-[var(--text-muted)]"
-                                      }`}
-                                    >
-                                      {charCount} / {RULE_LIMITS.phrase_max_chars}
-                                    </span>
+                                    <div className="flex items-center gap-2.5 flex-wrap">
+                                      <div className="inline-flex items-center gap-1.5">
+                                        <span className="text-[11px] text-[var(--text-muted)]">动作</span>
+                                        <div className="w-[116px]">
+                                          <CustomSelect
+                                            ariaLabel="选择台词动作状态"
+                                            compact
+                                            value={editingMood}
+                                            onChange={setEditingMood}
+                                            options={selectedPackStateOptions.map((o) => ({
+                                              value: o.value,
+                                              label: o.isCustom ? `${o.label} · 自定义` : o.label,
+                                            }))}
+                                          />
+                                        </div>
+                                      </div>
+                                      <span
+                                        className={`font-mono tabular text-[11px] ${
+                                          charCount > RULE_LIMITS.phrase_max_chars
+                                            ? "text-[var(--danger)]"
+                                            : "text-[var(--text-muted)]"
+                                        }`}
+                                      >
+                                        {charCount} / {RULE_LIMITS.phrase_max_chars}
+                                      </span>
+                                    </div>
                                     <div className="flex items-center gap-1.5">
                                       <button
                                         type="button"
                                         disabled={!editValidation?.ok || isBusy}
-                                        onClick={() => void handleTestPhrase(entry, editingText)}
+                                        onClick={() =>
+                                          void handleTestPhrase(entry, editingText, editingMood)
+                                        }
                                         className="h-7 px-2.5 rounded-lg inline-flex items-center gap-1 text-[11.5px] bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer disabled:opacity-40"
                                       >
                                         <Play className="w-3 h-3" />
@@ -1824,7 +1869,7 @@ export function ReminderCenterView({
                                     text={entry.text}
                                     allowedVars={entry.vars}
                                   />
-                                  <div className="mt-1 flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
+                                  <div className="mt-1 flex items-center gap-2 text-[11px] text-[var(--text-muted)] flex-wrap">
                                     {entry.is_custom ? (
                                       <span className="px-1.5 py-0.5 rounded bg-[var(--ok-soft)] text-[var(--ok)]">
                                         自定义
@@ -1833,9 +1878,16 @@ export function ReminderCenterView({
                                       <span className="px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--text-primary)]">
                                         已修改
                                       </span>
+                                    ) : entry.source === "pack" ? (
+                                      <span className="px-1.5 py-0.5 rounded bg-[var(--glass-surface-soft)] border border-[var(--hairline)] text-[var(--text-secondary)]">
+                                        角色包原厂
+                                      </span>
                                     ) : (
                                       <span>默认</span>
                                     )}
+                                    <span className="px-1.5 py-0.5 rounded bg-[var(--glass-surface-soft)] border border-[var(--hairline)] text-[var(--text-secondary)]">
+                                      动作：{getMoodDisplayLabel(selectedPack, entry.mood ?? activeCategory.mood)}
+                                    </span>
                                   </div>
                                 </div>
 
@@ -1858,6 +1910,7 @@ export function ReminderCenterView({
                                     onClick={() => {
                                       setEditingPhraseId(entry.id);
                                       setEditingText(entry.text);
+                                      setEditingMood(entry.mood ?? activeCategory.mood);
                                     }}
                                     className="h-7 px-2 rounded-lg text-[11.5px] font-medium bg-[var(--glass-surface-soft)] border border-[var(--hairline)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--glass-surface-hover)] cursor-pointer whitespace-nowrap"
                                   >
@@ -1918,19 +1971,33 @@ export function ReminderCenterView({
                               placeholder={`为「${activeCategory.label}」写一句新台词…`}
                               className="flex-1 min-w-0 p-2.5 rounded-xl text-[12.5px] leading-relaxed bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent)] resize-none"
                             />
-                            <button
-                              type="button"
-                              disabled={
-                                !newPhraseText.trim() ||
-                                (newValidation != null && !newValidation.ok) ||
-                                phraseBusyKey === "add"
-                              }
-                              onClick={() => void handleAddPhrase()}
-                              className="h-9 px-3.5 rounded-xl inline-flex items-center gap-1.5 text-[12px] font-semibold bg-[var(--accent)] text-[var(--text-on-accent)] hover:opacity-90 cursor-pointer disabled:opacity-40 shrink-0 whitespace-nowrap"
-                            >
-                              <Plus className="w-3.5 h-3.5" />
-                              添加台词
-                            </button>
+                            <div className="flex flex-col gap-1.5 shrink-0">
+                              <div className="w-[116px]">
+                                <CustomSelect
+                                  ariaLabel="新台词动作状态"
+                                  compact
+                                  value={newPhraseMood}
+                                  onChange={setNewPhraseMood}
+                                  options={selectedPackStateOptions.map((o) => ({
+                                    value: o.value,
+                                    label: o.isCustom ? `${o.label} · 自定义` : o.label,
+                                  }))}
+                                />
+                              </div>
+                              <button
+                                type="button"
+                                disabled={
+                                  !newPhraseText.trim() ||
+                                  (newValidation != null && !newValidation.ok) ||
+                                  phraseBusyKey === "add"
+                                }
+                                onClick={() => void handleAddPhrase()}
+                                className="h-8.5 px-3.5 rounded-xl inline-flex items-center justify-center gap-1.5 text-[12px] font-semibold bg-[var(--accent)] text-[var(--text-on-accent)] hover:opacity-90 cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                添加台词
+                              </button>
+                            </div>
                           </div>
                           {newValidation && !newValidation.ok && (
                             <div className="flex items-center gap-1.5 text-[11.5px] text-[var(--danger)]">

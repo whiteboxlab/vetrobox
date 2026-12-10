@@ -1,0 +1,136 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://whiteboxlab.github.io/vetrobox/schemas/vetropack-v2.schema.json",
+  "title": "VetroPack v2 Manifest & Phrases Schema",
+  "description": "Machine-readable schema for VetroBox character packs (pack.json + optional phrases.json).",
+  "$defs": {
+    "stateKey": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+      "description": "Lowercase state/mood identifier. Core slots: idle, focus, remind, pout, sleep. Custom states allowed freely."
+    },
+    "safeRelPath": {
+      "type": "string",
+      "minLength": 1,
+      "not": {
+        "pattern": "(^[/\\\\]|\\.\\.|[:\\u0000-\\u001f])"
+      },
+      "description": "Safe relative path inside the pack root directory (no .., no drive letter, no leading slash)."
+    },
+    "stateAsset": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24,
+          "description": "Human-readable display name shown in Appearance & Phrase Studio (e.g. '待机', '撒花庆祝')."
+        },
+        "image": {
+          "$ref": "#/$defs/safeRelPath",
+          "description": "Transparent PNG/WebP static image (512x512 recommended)."
+        },
+        "video": {
+          "$ref": "#/$defs/safeRelPath",
+          "description": "Optional transparent VP9-alpha WebM clip (yuva420p, 24fps, 512x512)."
+        },
+        "fallback": {
+          "$ref": "#/$defs/stateKey",
+          "description": "Fallback state key when this state has no media (defaults to 'idle', must not form cycles)."
+        }
+      }
+    },
+    "backgroundSpec": {
+      "type": "object",
+      "required": ["id", "label", "file"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 48 },
+        "file": { "$ref": "#/$defs/safeRelPath" },
+        "video": {
+          "oneOf": [
+            { "$ref": "#/$defs/safeRelPath" },
+            { "type": "null" }
+          ]
+        },
+        "object_position": {
+          "type": ["string", "null"],
+          "examples": ["68% center", "50% center"]
+        }
+      }
+    },
+    "packManifest": {
+      "type": "object",
+      "required": ["id", "name"],
+      "properties": {
+        "schema_version": { "type": "integer", "enum": [1, 2], "default": 2 },
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9_-]{0,47}$",
+          "not": { "const": "default-prism" }
+        },
+        "name": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "subtitle": { "type": "string", "maxLength": 80 },
+        "accent": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+        "accent_secondary": { "type": ["string", "null"] },
+        "renderer": { "type": "string", "enum": ["image", "video", "sprite", "prism", "live2d"] },
+        "credit": { "type": "string" },
+        "license": { "type": "string" },
+        "avatar": { "oneOf": [{ "$ref": "#/$defs/safeRelPath" }, { "type": "null" }] },
+        "states": {
+          "type": "object",
+          "required": ["idle"],
+          "propertyNames": { "$ref": "#/$defs/stateKey" },
+          "additionalProperties": { "$ref": "#/$defs/stateAsset" }
+        },
+        "event_moods": {
+          "type": "object",
+          "description": "Optional mapping from reminder/interaction category_id to any state key in this pack.",
+          "additionalProperties": { "$ref": "#/$defs/stateKey" }
+        },
+        "phrases_file": {
+          "oneOf": [{ "$ref": "#/$defs/safeRelPath" }, { "type": "null" }],
+          "default": "phrases.json"
+        },
+        "backgrounds": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/backgroundSpec" },
+          "default": []
+        }
+      }
+    },
+    "phraseItem": {
+      "oneOf": [
+        { "type": "string", "minLength": 1, "maxLength": 200 },
+        {
+          "type": "object",
+          "required": ["text"],
+          "additionalProperties": false,
+          "properties": {
+            "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+            "text": { "type": "string", "minLength": 1, "maxLength": 200 },
+            "mood": { "$ref": "#/$defs/stateKey" }
+          }
+        }
+      ]
+    },
+    "phrasesFile": {
+      "type": "object",
+      "required": ["categories"],
+      "properties": {
+        "schema_version": { "type": "integer", "enum": [1, 2], "default": 2 },
+        "categories": {
+          "type": "object",
+          "description": "Map of category_id (13 conditional + 6 general) to non-empty arrays of phrases.",
+          "additionalProperties": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "$ref": "#/$defs/phraseItem" }
+          }
+        }
+      }
+    }
+  }
+}

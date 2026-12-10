@@ -101,6 +101,10 @@ pub enum HostNotify {
     ReminderPreview(Box<ReminderPayload>),
     ShowMain,
     SignalArrived(Box<SignalRecord>),
+    PacksChanged {
+        pack_id: Option<String>,
+        message: Option<String>,
+    },
 }
 
 pub type NotifyCallback = Arc<dyn Fn(HostNotify) + Send + Sync + 'static>;
@@ -584,6 +588,12 @@ pub async fn handle_dual_ipc_connection(
                                 actor: ev.actor,
                                 message: ev.message,
                                 item_id: ev.item_id,
+                            });
+                        }
+                        "packs_changed" => {
+                            notify(HostNotify::PacksChanged {
+                                pack_id: ev.item_id,
+                                message: ev.message,
                             });
                         }
                         "notify" | "pet_say" => {
@@ -1196,6 +1206,9 @@ mod tests {
                     HostNotify::ReminderPreview(r) => format!("rem:{}", r.rule_id),
                     HostNotify::ShowMain => "show".to_string(),
                     HostNotify::SignalArrived(s) => format!("sig:{}:{}", s.module_id, s.hit_count),
+                    HostNotify::PacksChanged { pack_id, .. } => {
+                        format!("packs:{}", pack_id.unwrap_or_default())
+                    }
                 };
                 n_clone.lock().unwrap().push(tag);
             });
@@ -1354,6 +1367,9 @@ mod tests {
                 HostNotify::ReminderPreview(r) => format!("rem:{}", r.rule_id),
                 HostNotify::ShowMain => "show".to_string(),
                 HostNotify::SignalArrived(s) => format!("sig:{}:{}", s.module_id, s.hit_count),
+                HostNotify::PacksChanged { pack_id, .. } => {
+                    format!("packs:{}", pack_id.unwrap_or_default())
+                }
             };
             n_clone.lock().unwrap().push(tag);
         });

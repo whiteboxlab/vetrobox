@@ -865,6 +865,7 @@ export const api = {
       try {
         const manifests = await tauriInvoke<
           Array<{
+            schema_version?: number;
             id: string;
             name: string;
             subtitle: string;
@@ -873,6 +874,18 @@ export const api = {
             renderer: PetPack["renderer"];
             credit: string;
             license: string;
+            states?: Record<
+              string,
+              {
+                label?: string | null;
+                image?: string | null;
+                video?: string | null;
+                fallback?: string | null;
+              }
+            >;
+            event_moods?: Record<string, string>;
+            has_phrases?: boolean;
+            phrase_count?: number;
             chibi?: string | null;
             avatar?: string | null;
             chibi_focus?: string | null;
@@ -906,7 +919,22 @@ export const api = {
             url: urlOf(b.file),
             videoUrl: urlOf(b.video),
           }));
+          const states: PetPack["states"] = {};
+          if (m.states) {
+            for (const [key, spec] of Object.entries(m.states)) {
+              const normKey = key.trim().toLowerCase();
+              if (!normKey) continue;
+              states[normKey] = {
+                key: normKey,
+                label: spec.label?.trim() || normKey,
+                imageUrl: urlOf(spec.image),
+                videoUrl: urlOf(spec.video),
+                fallback: spec.fallback?.trim().toLowerCase() || undefined,
+              };
+            }
+          }
           list.push({
+            schema_version: m.schema_version ?? 1,
             id: m.id,
             name: m.name,
             subtitle: m.subtitle || "本地自定义形象包",
@@ -915,17 +943,21 @@ export const api = {
             renderer: m.renderer || "image",
             credit: m.credit || "Local Pack",
             license: m.license || "Custom",
-            chibiUrl: urlOf(m.chibi),
+            states: Object.keys(states).length > 0 ? states : undefined,
+            event_moods: m.event_moods,
+            has_phrases: Boolean(m.has_phrases),
+            phrase_count: m.phrase_count ?? 0,
+            chibiUrl: states.idle?.imageUrl ?? urlOf(m.chibi),
             avatarUrl: urlOf(m.avatar),
-            chibiFocusUrl: urlOf(m.chibi_focus),
-            chibiRemindUrl: urlOf(m.chibi_remind),
-            chibiSleepUrl: urlOf(m.chibi_sleep),
-            chibiPoutUrl: urlOf(m.chibi_pout),
-            chibiVideoUrl: urlOf(m.chibi_video),
-            chibiFocusVideoUrl: urlOf(m.chibi_focus_video),
-            chibiRemindVideoUrl: urlOf(m.chibi_remind_video),
-            chibiSleepVideoUrl: urlOf(m.chibi_sleep_video),
-            chibiPoutVideoUrl: urlOf(m.chibi_pout_video),
+            chibiFocusUrl: states.focus?.imageUrl ?? urlOf(m.chibi_focus),
+            chibiRemindUrl: states.remind?.imageUrl ?? urlOf(m.chibi_remind),
+            chibiSleepUrl: states.sleep?.imageUrl ?? urlOf(m.chibi_sleep),
+            chibiPoutUrl: states.pout?.imageUrl ?? urlOf(m.chibi_pout),
+            chibiVideoUrl: states.idle?.videoUrl ?? urlOf(m.chibi_video),
+            chibiFocusVideoUrl: states.focus?.videoUrl ?? urlOf(m.chibi_focus_video),
+            chibiRemindVideoUrl: states.remind?.videoUrl ?? urlOf(m.chibi_remind_video),
+            chibiSleepVideoUrl: states.sleep?.videoUrl ?? urlOf(m.chibi_sleep_video),
+            chibiPoutVideoUrl: states.pout?.videoUrl ?? urlOf(m.chibi_pout_video),
             portraitUrl: urlOf(m.portrait),
             backgrounds: bgs,
             root_dir: m.root_dir,

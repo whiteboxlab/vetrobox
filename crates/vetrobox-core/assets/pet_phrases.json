@@ -1,11 +1,7 @@
 {
   "schema_version": 1,
   "personas": [
-    "default-prism",
-    "dafeiyu",
-    "hajimi",
-    "daxiaojie",
-    "xiaobailong"
+    "default-prism"
   ],
   "categories": [
     {
@@ -14,8 +10,13 @@
       "kind": "conditional",
       "allow_add_delete": false,
       "mood": "remind",
-      "vars": ["title", "minutes"],
-      "required_vars": ["title"]
+      "vars": [
+        "title",
+        "minutes"
+      ],
+      "required_vars": [
+        "title"
+      ]
     },
     {
       "id": "due_or_overdue",
@@ -23,7 +24,11 @@
       "kind": "conditional",
       "allow_add_delete": false,
       "mood": "pout",
-      "vars": ["title", "ago", "count"],
+      "vars": [
+        "title",
+        "ago",
+        "count"
+      ],
       "required_vars": []
     },
     {
@@ -32,8 +37,13 @@
       "kind": "conditional",
       "allow_add_delete": false,
       "mood": "remind",
-      "vars": ["count", "title"],
-      "required_vars": ["count"]
+      "vars": [
+        "count",
+        "title"
+      ],
+      "required_vars": [
+        "count"
+      ]
     },
     {
       "id": "long_task_stale",
@@ -41,8 +51,14 @@
       "kind": "conditional",
       "allow_add_delete": false,
       "mood": "pout",
-      "vars": ["title", "days", "count"],
-      "required_vars": ["title"]
+      "vars": [
+        "title",
+        "days",
+        "count"
+      ],
+      "required_vars": [
+        "title"
+      ]
     },
     {
       "id": "daily_evening_wrap",
@@ -50,8 +66,13 @@
       "kind": "conditional",
       "allow_add_delete": false,
       "mood": "remind",
-      "vars": ["count", "title"],
-      "required_vars": ["count"]
+      "vars": [
+        "count",
+        "title"
+      ],
+      "required_vars": [
+        "count"
+      ]
     },
     {
       "id": "bedtime_gentle",
@@ -59,7 +80,10 @@
       "kind": "conditional",
       "allow_add_delete": false,
       "mood": "sleep",
-      "vars": ["time", "count"],
+      "vars": [
+        "time",
+        "count"
+      ],
       "required_vars": []
     },
     {
@@ -68,7 +92,9 @@
       "kind": "conditional",
       "allow_add_delete": false,
       "mood": "pout",
-      "vars": ["time"],
+      "vars": [
+        "time"
+      ],
       "required_vars": []
     },
     {
@@ -77,7 +103,11 @@
       "kind": "conditional",
       "allow_add_delete": false,
       "mood": "idle",
-      "vars": ["todo_count", "daily_count", "overdue_count"],
+      "vars": [
+        "todo_count",
+        "daily_count",
+        "overdue_count"
+      ],
       "required_vars": []
     },
     {
@@ -86,8 +116,13 @@
       "kind": "conditional",
       "allow_add_delete": false,
       "mood": "remind",
-      "vars": ["title", "minutes"],
-      "required_vars": ["minutes"]
+      "vars": [
+        "title",
+        "minutes"
+      ],
+      "required_vars": [
+        "minutes"
+      ]
     },
     {
       "id": "all_clear_celebrate",
@@ -95,7 +130,9 @@
       "kind": "conditional",
       "allow_add_delete": false,
       "mood": "idle",
-      "vars": ["count"],
+      "vars": [
+        "count"
+      ],
       "required_vars": []
     },
     {
@@ -104,8 +141,14 @@
       "kind": "conditional",
       "allow_add_delete": false,
       "mood": "remind",
-      "vars": ["module", "title", "count"],
-      "required_vars": ["module"]
+      "vars": [
+        "module",
+        "title",
+        "count"
+      ],
+      "required_vars": [
+        "module"
+      ]
     },
     {
       "id": "external_notify",
@@ -113,7 +156,11 @@
       "kind": "conditional",
       "allow_add_delete": false,
       "mood": "remind",
-      "vars": ["agent", "title", "message"],
+      "vars": [
+        "agent",
+        "title",
+        "message"
+      ],
       "required_vars": []
     },
     {
@@ -122,8 +169,13 @@
       "kind": "conditional",
       "allow_add_delete": false,
       "mood": "remind",
-      "vars": ["count", "summary"],
-      "required_vars": ["count"]
+      "vars": [
+        "count",
+        "summary"
+      ],
+      "required_vars": [
+        "count"
+      ]
     },
     {
       "id": "idle_chatter",
@@ -158,7 +210,9 @@
       "kind": "general",
       "allow_add_delete": true,
       "mood": "idle",
-      "vars": ["hour"],
+      "vars": [
+        "hour"
+      ],
       "required_vars": []
     },
     {
@@ -183,587 +237,350 @@
   "phrases": {
     "default-prism": {
       "before_due": [
-        { "id": "default-prism:before_due:1", "text": "「{title}」还有 {minutes} 分钟截止，建议尽快收口。" },
-        { "id": "default-prism:before_due:2", "text": "距「{title}」截止剩 {minutes} 分钟，可以先切过去核对一遍。" },
-        { "id": "default-prism:before_due:3", "text": "提醒：「{title}」将在 {minutes} 分钟后到期，如需延期可顺手改期。" },
-        { "id": "default-prism:before_due:4", "text": "「{title}」进入最后 {minutes} 分钟窗口，优先确认是否能按时交差。" }
+        {
+          "id": "default-prism:before_due:1",
+          "text": "「{title}」还有 {minutes} 分钟截止，建议尽快收口。"
+        },
+        {
+          "id": "default-prism:before_due:2",
+          "text": "距「{title}」截止剩 {minutes} 分钟，可以先切过去核对一遍。"
+        },
+        {
+          "id": "default-prism:before_due:3",
+          "text": "提醒：「{title}」将在 {minutes} 分钟后到期，如需延期可顺手改期。"
+        },
+        {
+          "id": "default-prism:before_due:4",
+          "text": "「{title}」进入最后 {minutes} 分钟窗口，优先确认是否能按时交差。"
+        }
       ],
       "due_or_overdue": [
-        { "id": "default-prism:due_or_overdue:1", "text": "「{title}」已逾期 {ago}，请优先确认处理。" },
-        { "id": "default-prism:due_or_overdue:2", "text": "「{title}」超过了截止时间 {ago}，看看是现在补完还是改期。" },
-        { "id": "default-prism:due_or_overdue:3", "text": "当前有 {count} 项待办已逾期，「{title}」已过点 {ago}。" },
-        { "id": "default-prism:due_or_overdue:4", "text": "「{title}」已到点，点开可直接标记完成、顺延或记录跳过原因。" }
+        {
+          "id": "default-prism:due_or_overdue:1",
+          "text": "「{title}」已逾期 {ago}，请优先确认处理。"
+        },
+        {
+          "id": "default-prism:due_or_overdue:2",
+          "text": "「{title}」超过了截止时间 {ago}，看看是现在补完还是改期。"
+        },
+        {
+          "id": "default-prism:due_or_overdue:3",
+          "text": "当前有 {count} 项待办已逾期，「{title}」已过点 {ago}。"
+        },
+        {
+          "id": "default-prism:due_or_overdue:4",
+          "text": "「{title}」已到点，点开可直接标记完成、顺延或记录跳过原因。"
+        }
       ],
       "untimed_backlog": [
-        { "id": "default-prism:untimed_backlog:1", "text": "不限时短任务已积压 {count} 条，可以先顺手清掉「{title}」。" },
-        { "id": "default-prism:untimed_backlog:2", "text": "短期池里攒了 {count} 件小事，抽十分钟先解决「{title}」会轻松不少。" },
-        { "id": "default-prism:untimed_backlog:3", "text": "有 {count} 条零碎短任务待清理，比如「{title}」，不再需要的可以直接删掉。" },
-        { "id": "default-prism:untimed_backlog:4", "text": "不限时短任务达到 {count} 条，空档期顺手划掉一两条吧。" }
+        {
+          "id": "default-prism:untimed_backlog:1",
+          "text": "不限时短任务已积压 {count} 条，可以先顺手清掉「{title}」。"
+        },
+        {
+          "id": "default-prism:untimed_backlog:2",
+          "text": "短期池里攒了 {count} 件小事，抽十分钟先解决「{title}」会轻松不少。"
+        },
+        {
+          "id": "default-prism:untimed_backlog:3",
+          "text": "有 {count} 条零碎短任务待清理，比如「{title}」，不再需要的可以直接删掉。"
+        },
+        {
+          "id": "default-prism:untimed_backlog:4",
+          "text": "不限时短任务达到 {count} 条，空档期顺手划掉一两条吧。"
+        }
       ],
       "long_task_stale": [
-        { "id": "default-prism:long_task_stale:1", "text": "长期任务「{title}」已经 {days} 天没推进了，今天可以推一小步。" },
-        { "id": "default-prism:long_task_stale:2", "text": "「{title}」静置了 {days} 天，打开看看下一步卡在哪里。" },
-        { "id": "default-prism:long_task_stale:3", "text": "有 {count} 项长期事项停滞较久，「{title}」已 {days} 天无更新。" },
-        { "id": "default-prism:long_task_stale:4", "text": "「{title}」搁置满 {days} 天，哪怕补一条进度备注也能把线接起来。" }
+        {
+          "id": "default-prism:long_task_stale:1",
+          "text": "长期任务「{title}」已经 {days} 天没推进了，今天可以推一小步。"
+        },
+        {
+          "id": "default-prism:long_task_stale:2",
+          "text": "「{title}」静置了 {days} 天，打开看看下一步卡在哪里。"
+        },
+        {
+          "id": "default-prism:long_task_stale:3",
+          "text": "有 {count} 项长期事项停滞较久，「{title}」已 {days} 天无更新。"
+        },
+        {
+          "id": "default-prism:long_task_stale:4",
+          "text": "「{title}」搁置满 {days} 天，哪怕补一条进度备注也能把线接起来。"
+        }
       ],
       "daily_evening_wrap": [
-        { "id": "default-prism:daily_evening_wrap:1", "text": "今天还有 {count} 项每日任务没打卡，比如「{title}」。" },
-        { "id": "default-prism:daily_evening_wrap:2", "text": "晚间核对：每日清单剩 {count} 项未完成，可以先处理「{title}」。" },
-        { "id": "default-prism:daily_evening_wrap:3", "text": "今天还差 {count} 项日常打卡，做完或记录跳过都可以。" },
-        { "id": "default-prism:daily_evening_wrap:4", "text": "收尾前看一眼每日任务：剩 {count} 项，包含「{title}」。" }
+        {
+          "id": "default-prism:daily_evening_wrap:1",
+          "text": "今天还有 {count} 项每日任务没打卡，比如「{title}」。"
+        },
+        {
+          "id": "default-prism:daily_evening_wrap:2",
+          "text": "晚间核对：每日清单剩 {count} 项未完成，可以先处理「{title}」。"
+        },
+        {
+          "id": "default-prism:daily_evening_wrap:3",
+          "text": "今天还差 {count} 项日常打卡，做完或记录跳过都可以。"
+        },
+        {
+          "id": "default-prism:daily_evening_wrap:4",
+          "text": "收尾前看一眼每日任务：剩 {count} 项，包含「{title}」。"
+        }
       ],
       "bedtime_gentle": [
-        { "id": "default-prism:bedtime_gentle:1", "text": "现在已经 {time}，今天剩 {count} 项未完，差不多准备收尾吧。" },
-        { "id": "default-prism:bedtime_gentle:2", "text": "时间到了 {time}，不急的事项可以挪到明天，先整理桌面。" },
-        { "id": "default-prism:bedtime_gentle:3", "text": "{time} 了，余下 {count} 项按轻重排一下，留足休息时间。" },
-        { "id": "default-prism:bedtime_gentle:4", "text": "夜色渐深（{time}），把正在做的段落保存好就准备歇着吧。" }
+        {
+          "id": "default-prism:bedtime_gentle:1",
+          "text": "现在已经 {time}，今天剩 {count} 项未完，差不多准备收尾吧。"
+        },
+        {
+          "id": "default-prism:bedtime_gentle:2",
+          "text": "时间到了 {time}，不急的事项可以挪到明天，先整理桌面。"
+        },
+        {
+          "id": "default-prism:bedtime_gentle:3",
+          "text": "{time} 了，余下 {count} 项按轻重排一下，留足休息时间。"
+        },
+        {
+          "id": "default-prism:bedtime_gentle:4",
+          "text": "夜色渐深（{time}），把正在做的段落保存好就准备歇着吧。"
+        }
       ],
       "bedtime_firm": [
-        { "id": "default-prism:bedtime_firm:1", "text": "已经 {time} 了，别熬太晚，剩下的留给明天吧。" },
-        { "id": "default-prism:bedtime_firm:2", "text": "当前 {time}，继续硬撑效率会掉得很快，建议现在收工。" },
-        { "id": "default-prism:bedtime_firm:3", "text": "{time} 提示：进度已保存在本地，合上电脑早点睡。" },
-        { "id": "default-prism:bedtime_firm:4", "text": "都 {time} 了，明天的事明天再推，先去休息。" }
+        {
+          "id": "default-prism:bedtime_firm:1",
+          "text": "已经 {time} 了，别熬太晚，剩下的留给明天吧。"
+        },
+        {
+          "id": "default-prism:bedtime_firm:2",
+          "text": "当前 {time}，继续硬撑效率会掉得很快，建议现在收工。"
+        },
+        {
+          "id": "default-prism:bedtime_firm:3",
+          "text": "{time} 提示：进度已保存在本地，合上电脑早点睡。"
+        },
+        {
+          "id": "default-prism:bedtime_firm:4",
+          "text": "都 {time} 了，明天的事明天再推，先去休息。"
+        }
       ],
       "morning_briefing": [
-        { "id": "default-prism:morning_briefing:1", "text": "新的一天开始了：待办 {todo_count} 项、每日 {daily_count} 项、逾期 {overdue_count} 项。" },
-        { "id": "default-prism:morning_briefing:2", "text": "今日概览：待办 {todo_count}、每日 {daily_count}、逾期 {overdue_count}，先挑最重要的一件开场。" },
-        { "id": "default-prism:morning_briefing:3", "text": "早安。今天安排了 {todo_count} 项待办和 {daily_count} 项每日任务，当前逾期 {overdue_count} 项。" },
-        { "id": "default-prism:morning_briefing:4", "text": "逻辑日已刷新：待办 {todo_count} 项、日常 {daily_count} 项、逾期 {overdue_count} 项。" }
+        {
+          "id": "default-prism:morning_briefing:1",
+          "text": "新的一天开始了：待办 {todo_count} 项、每日 {daily_count} 项、逾期 {overdue_count} 项。"
+        },
+        {
+          "id": "default-prism:morning_briefing:2",
+          "text": "今日概览：待办 {todo_count}、每日 {daily_count}、逾期 {overdue_count}，先挑最重要的一件开场。"
+        },
+        {
+          "id": "default-prism:morning_briefing:3",
+          "text": "早安。今天安排了 {todo_count} 项待办和 {daily_count} 项每日任务，当前逾期 {overdue_count} 项。"
+        },
+        {
+          "id": "default-prism:morning_briefing:4",
+          "text": "逻辑日已刷新：待办 {todo_count} 项、日常 {daily_count} 项、逾期 {overdue_count} 项。"
+        }
       ],
       "focus_too_long": [
-        { "id": "default-prism:focus_too_long:1", "text": "「{title}」已经连续专注 {minutes} 分钟，起来喝口水活动一下。" },
-        { "id": "default-prism:focus_too_long:2", "text": "本段计时已满 {minutes} 分钟，建议离开屏幕歇三五分钟。" },
-        { "id": "default-prism:focus_too_long:3", "text": "你在「{title}」上连续跑了 {minutes} 分钟，眼睛和肩颈可以放松一下。" },
-        { "id": "default-prism:focus_too_long:4", "text": "连续计时 {minutes} 分钟了，暂停喝杯水再接着推也不迟。" }
+        {
+          "id": "default-prism:focus_too_long:1",
+          "text": "「{title}」已经连续专注 {minutes} 分钟，起来喝口水活动一下。"
+        },
+        {
+          "id": "default-prism:focus_too_long:2",
+          "text": "本段计时已满 {minutes} 分钟，建议离开屏幕歇三五分钟。"
+        },
+        {
+          "id": "default-prism:focus_too_long:3",
+          "text": "你在「{title}」上连续跑了 {minutes} 分钟，眼睛和肩颈可以放松一下。"
+        },
+        {
+          "id": "default-prism:focus_too_long:4",
+          "text": "连续计时 {minutes} 分钟了，暂停喝杯水再接着推也不迟。"
+        }
       ],
       "all_clear_celebrate": [
-        { "id": "default-prism:all_clear_celebrate:1", "text": "今日计划全部清空，共完成 {count} 项，干得漂亮。" },
-        { "id": "default-prism:all_clear_celebrate:2", "text": "今天的 {count} 项安排都收完了，剩下的时间完全归你。" },
-        { "id": "default-prism:all_clear_celebrate:3", "text": "清单归零，今日共划掉 {count} 项，节奏很稳。" },
-        { "id": "default-prism:all_clear_celebrate:4", "text": "{count} 项任务全部结清，今天可以安心合上清单了。" }
+        {
+          "id": "default-prism:all_clear_celebrate:1",
+          "text": "今日计划全部清空，共完成 {count} 项，干得漂亮。"
+        },
+        {
+          "id": "default-prism:all_clear_celebrate:2",
+          "text": "今天的 {count} 项安排都收完了，剩下的时间完全归你。"
+        },
+        {
+          "id": "default-prism:all_clear_celebrate:3",
+          "text": "清单归零，今日共划掉 {count} 项，节奏很稳。"
+        },
+        {
+          "id": "default-prism:all_clear_celebrate:4",
+          "text": "{count} 项任务全部结清，今天可以安心合上清单了。"
+        }
       ],
       "module_signal": [
-        { "id": "default-prism:module_signal:1", "text": "{module} 发来新动态：「{title}」。" },
-        { "id": "default-prism:module_signal:2", "text": "{module} 有事项待确认：「{title}」，点开可直接切过去看。" },
-        { "id": "default-prism:module_signal:3", "text": "{module} 推送了 {count} 条消息，最新一条是「{title}」。" },
-        { "id": "default-prism:module_signal:4", "text": "来自 {module} 的提醒：「{title}」。" }
+        {
+          "id": "default-prism:module_signal:1",
+          "text": "{module} 发来新动态：「{title}」。"
+        },
+        {
+          "id": "default-prism:module_signal:2",
+          "text": "{module} 有事项待确认：「{title}」，点开可直接切过去看。"
+        },
+        {
+          "id": "default-prism:module_signal:3",
+          "text": "{module} 推送了 {count} 条消息，最新一条是「{title}」。"
+        },
+        {
+          "id": "default-prism:module_signal:4",
+          "text": "来自 {module} 的提醒：「{title}」。"
+        }
       ],
       "external_notify": [
-        { "id": "default-prism:external_notify:1", "text": "{agent} 通知：{message}" },
-        { "id": "default-prism:external_notify:2", "text": "{agent} 发来「{title}」：{message}" },
-        { "id": "default-prism:external_notify:3", "text": "收到 {agent} 的即时消息：{message}" },
-        { "id": "default-prism:external_notify:4", "text": "{agent} 提醒你回来确认（{title}）：{message}" }
+        {
+          "id": "default-prism:external_notify:1",
+          "text": "{agent} 通知：{message}"
+        },
+        {
+          "id": "default-prism:external_notify:2",
+          "text": "{agent} 发来「{title}」：{message}"
+        },
+        {
+          "id": "default-prism:external_notify:3",
+          "text": "收到 {agent} 的即时消息：{message}"
+        },
+        {
+          "id": "default-prism:external_notify:4",
+          "text": "{agent} 提醒你回来确认（{title}）：{message}"
+        }
       ],
       "sleep_wake_digest": [
-        { "id": "default-prism:sleep_wake_digest:1", "text": "刚才离线期间汇总了 {count} 条提醒：{summary}" },
-        { "id": "default-prism:sleep_wake_digest:2", "text": "欢迎回来。休眠期间错过的 {count} 条提示已合并：{summary}" },
-        { "id": "default-prism:sleep_wake_digest:3", "text": "已将离线时段的 {count} 条提醒并成一条：{summary}" },
-        { "id": "default-prism:sleep_wake_digest:4", "text": "电脑唤醒，离线期间共有 {count} 处变动：{summary}" }
+        {
+          "id": "default-prism:sleep_wake_digest:1",
+          "text": "刚才离线期间汇总了 {count} 条提醒：{summary}"
+        },
+        {
+          "id": "default-prism:sleep_wake_digest:2",
+          "text": "欢迎回来。休眠期间错过的 {count} 条提示已合并：{summary}"
+        },
+        {
+          "id": "default-prism:sleep_wake_digest:3",
+          "text": "已将离线时段的 {count} 条提醒并成一条：{summary}"
+        },
+        {
+          "id": "default-prism:sleep_wake_digest:4",
+          "text": "电脑唤醒，离线期间共有 {count} 处变动：{summary}"
+        }
       ],
       "idle_chatter": [
-        { "id": "default-prism:idle_chatter:1", "text": "我在桌角待命，有事随时点我展开工作台。" },
-        { "id": "default-prism:idle_chatter:2", "text": "本地日程实时同步中，按自己的节奏推进就行。" },
-        { "id": "default-prism:idle_chatter:3", "text": "冒出零碎念头时，按快捷键就能直接塞进灵感里。" },
-        { "id": "default-prism:idle_chatter:4", "text": "刚替你扫了一眼清单，现在没有急着到点的事。" },
-        { "id": "default-prism:idle_chatter:5", "text": "保持专注，需要计时或记备注时点一下我就好。" }
+        {
+          "id": "default-prism:idle_chatter:1",
+          "text": "我在桌角待命，有事随时点我展开工作台。"
+        },
+        {
+          "id": "default-prism:idle_chatter:2",
+          "text": "本地日程实时同步中，按自己的节奏推进就行。"
+        },
+        {
+          "id": "default-prism:idle_chatter:3",
+          "text": "冒出零碎念头时，按快捷键就能直接塞进灵感里。"
+        },
+        {
+          "id": "default-prism:idle_chatter:4",
+          "text": "刚替你扫了一眼清单，现在没有急着到点的事。"
+        },
+        {
+          "id": "default-prism:idle_chatter:5",
+          "text": "保持专注，需要计时或记备注时点一下我就好。"
+        }
       ],
       "poke": [
-        { "id": "default-prism:poke:1", "text": "收到，随时可以展开工作台查看安排。" },
-        { "id": "default-prism:poke:2", "text": "在的。需要查今天待办，还是记一条新灵感？" },
-        { "id": "default-prism:poke:3", "text": "光学棱镜状态正常，单击就能切回主界面。" },
-        { "id": "default-prism:poke:4", "text": "一切运行平稳，AI 新派的任务我会第一时间亮起来。" },
-        { "id": "default-prism:poke:5", "text": "刚替你核了一遍本地账本，数据都在，随时可用。" }
+        {
+          "id": "default-prism:poke:1",
+          "text": "收到，随时可以展开工作台查看安排。"
+        },
+        {
+          "id": "default-prism:poke:2",
+          "text": "在的。需要查今天待办，还是记一条新灵感？"
+        },
+        {
+          "id": "default-prism:poke:3",
+          "text": "光学棱镜状态正常，单击就能切回主界面。"
+        },
+        {
+          "id": "default-prism:poke:4",
+          "text": "一切运行平稳，AI 新派的任务我会第一时间亮起来。"
+        },
+        {
+          "id": "default-prism:poke:5",
+          "text": "刚替你核了一遍本地账本，数据都在，随时可用。"
+        }
       ],
       "poke_annoyed": [
-        { "id": "default-prism:poke_annoyed:1", "text": "连续点击已触发互动保护，先歇一会儿吧。" },
-        { "id": "default-prism:poke_annoyed:2", "text": "棱镜被晃得有点晕，再点也不会掉出隐藏彩蛋。" },
-        { "id": "default-prism:poke_annoyed:3", "text": "连续戳了好几下了，手闲着的话不如清一条短任务。" }
+        {
+          "id": "default-prism:poke_annoyed:1",
+          "text": "连续点击已触发互动保护，先歇一会儿吧。"
+        },
+        {
+          "id": "default-prism:poke_annoyed:2",
+          "text": "棱镜被晃得有点晕，再点也不会掉出隐藏彩蛋。"
+        },
+        {
+          "id": "default-prism:poke_annoyed:3",
+          "text": "连续戳了好几下了，手闲着的话不如清一条短任务。"
+        }
       ],
       "easter_egg": [
-        { "id": "default-prism:easter_egg:1", "text": "{hour} 点整，保持当前节奏。" },
-        { "id": "default-prism:easter_egg:2", "text": "整点报时：{hour} 点了，顺便看一眼远处的窗外。" },
-        { "id": "default-prism:easter_egg:3", "text": "现在是 {hour} 点，喝口水换口气再继续。" },
-        { "id": "default-prism:easter_egg:4", "text": "{hour} 点的桌面很安静，适合静下心推完手头这一步。" },
-        { "id": "default-prism:easter_egg:5", "text": "时针走过 {hour} 点，记得定期把改动存好再离座。" }
+        {
+          "id": "default-prism:easter_egg:1",
+          "text": "{hour} 点整，保持当前节奏。"
+        },
+        {
+          "id": "default-prism:easter_egg:2",
+          "text": "整点报时：{hour} 点了，顺便看一眼远处的窗外。"
+        },
+        {
+          "id": "default-prism:easter_egg:3",
+          "text": "现在是 {hour} 点，喝口水换口气再继续。"
+        },
+        {
+          "id": "default-prism:easter_egg:4",
+          "text": "{hour} 点的桌面很安静，适合静下心推完手头这一步。"
+        },
+        {
+          "id": "default-prism:easter_egg:5",
+          "text": "时针走过 {hour} 点，记得定期把改动存好再离座。"
+        }
       ],
       "soothe": [
-        { "id": "default-prism:soothe:1", "text": "已收到，继续按当前节奏推进即可。" },
-        { "id": "default-prism:soothe:2", "text": "没关系，慢慢来，优先把最重要的一件做完。" },
-        { "id": "default-prism:soothe:3", "text": "状态已恢复平静，随时可以继续。" }
+        {
+          "id": "default-prism:soothe:1",
+          "text": "已收到，继续按当前节奏推进即可。"
+        },
+        {
+          "id": "default-prism:soothe:2",
+          "text": "没关系，慢慢来，优先把最重要的一件做完。"
+        },
+        {
+          "id": "default-prism:soothe:3",
+          "text": "状态已恢复平静，随时可以继续。"
+        }
       ],
       "pet_say_reply": [
-        { "id": "default-prism:pet_say_reply:1", "text": "随时待命中，需要我记点什么吗？" },
-        { "id": "default-prism:pet_say_reply:2", "text": "听到了，有新想法随时丢进工作台。" },
-        { "id": "default-prism:pet_say_reply:3", "text": "一切就绪，进度条交给你。" },
-        { "id": "default-prism:pet_say_reply:4", "text": "我在桌角看着表，不用担心忘事。" }
-      ]
-    },
-    "dafeiyu": {
-      "before_due": [
-        { "id": "dafeiyu:before_due:1", "text": "喂，鱼尾提醒你一下，「{title}」还有 {minutes} 分钟就截止啦。" },
-        { "id": "dafeiyu:before_due:2", "text": "叮咚~ 「{title}」只剩 {minutes} 分钟了，别等到踩线才慌呀。" },
-        { "id": "dafeiyu:before_due:3", "text": "呆毛竖起来了，「{title}」再过 {minutes} 分钟到期，快收个尾！" },
-        { "id": "dafeiyu:before_due:4", "text": "小声催你一句，「{title}」还剩 {minutes} 分钟，来不及的话先改期也行。" }
-      ],
-      "due_or_overdue": [
-        { "id": "dafeiyu:due_or_overdue:1", "text": "哼，都逾期 {ago} 了，「{title}」还晾在水面呢。" },
-        { "id": "dafeiyu:due_or_overdue:2", "text": "才不是一直在等你呢…可「{title}」确实超时 {ago} 啦，快看看！" },
-        { "id": "dafeiyu:due_or_overdue:3", "text": "已经有 {count} 条待办超点咯，「{title}」都挂了 {ago}，赶紧捞一下。" },
-        { "id": "dafeiyu:due_or_overdue:4", "text": "「{title}」过点 {ago} 啦，要是不做了就写个跳过原因，别让它泡着嘛。" }
-      ],
-      "untimed_backlog": [
-        { "id": "dafeiyu:untimed_backlog:1", "text": "短任务攒了 {count} 条啦，顺手把「{title}」先捞起来吧。" },
-        { "id": "dafeiyu:untimed_backlog:2", "text": "水面飘着 {count} 件小事呢，先把「{title}」清掉一条好不好？" },
-        { "id": "dafeiyu:untimed_backlog:3", "text": "不限时短任务有 {count} 条啦，趁现在手头空，顺手解决「{title}」呗。" },
-        { "id": "dafeiyu:untimed_backlog:4", "text": "零碎池都积了 {count} 条咯，像「{title}」这种几分钟就能划掉的先消了吧。" }
-      ],
-      "long_task_stale": [
-        { "id": "dafeiyu:long_task_stale:1", "text": "「{title}」都 {days} 天没动静了，再放下去要长水草咯。" },
-        { "id": "dafeiyu:long_task_stale:2", "text": "喂，「{title}」已经在水底躺了 {days} 天，今天推一小步也好呀。" },
-        { "id": "dafeiyu:long_task_stale:3", "text": "有 {count} 件长期的事好久没动了，「{title}」都隔了 {days} 天啦。" },
-        { "id": "dafeiyu:long_task_stale:4", "text": "「{title}」停了 {days} 天呢，打开瞄一眼下一步，别让它彻底沉底哦。" }
-      ],
-      "daily_evening_wrap": [
-        { "id": "dafeiyu:daily_evening_wrap:1", "text": "快到收尾时间啦，还有 {count} 项每日任务没点，比如「{title}」。" },
-        { "id": "dafeiyu:daily_evening_wrap:2", "text": "晚上好呀，今天的日常还差 {count} 项没亮灯，「{title}」别忘咯。" },
-        { "id": "dafeiyu:daily_evening_wrap:3", "text": "离跨日刷新不远啦，每日清单还剩 {count} 项，趁早打完卡安心~" },
-        { "id": "dafeiyu:daily_evening_wrap:4", "text": "鱼尾晃一晃提醒：今天还留着 {count} 项每日任务，先看看「{title}」吧。" }
-      ],
-      "bedtime_gentle": [
-        { "id": "dafeiyu:bedtime_gentle:1", "text": "都 {time} 了，还剩 {count} 项没做完，准备收工休息吧。" },
-        { "id": "dafeiyu:bedtime_gentle:2", "text": "已经 {time} 啦，水波都安静下来了，剩下的事明天接着弄吧。" },
-        { "id": "dafeiyu:bedtime_gentle:3", "text": "{time} 咯，手头还有 {count} 项不急的话先放放，早点洗漱对身体好。" },
-        { "id": "dafeiyu:bedtime_gentle:4", "text": "悄悄报个时，{time} 了哦，收完这一小段就去歇着吧~" }
-      ],
-      "bedtime_firm": [
-        { "id": "dafeiyu:bedtime_firm:1", "text": "已经 {time} 啦！再熬夜鱼尾都要打结了，快去睡！" },
-        { "id": "dafeiyu:bedtime_firm:2", "text": "喂！都 {time} 了还不关屏幕，明天起不来可别赖我没拦你！" },
-        { "id": "dafeiyu:bedtime_firm:3", "text": "{time} 了啊，强制收工！任务我都帮你存好了，现在立刻去睡觉！" },
-        { "id": "dafeiyu:bedtime_firm:4", "text": "哼，{time} 还在亮着灯，再不睡我可要抱紧鱼尾装睡不理你了！" }
-      ],
-      "morning_briefing": [
-        { "id": "dafeiyu:morning_briefing:1", "text": "早呀！今天待办 {todo_count} 项、每日 {daily_count} 项，逾期 {overdue_count} 项。" },
-        { "id": "dafeiyu:morning_briefing:2", "text": "新的一天冒个泡~ 待办 {todo_count}、日常 {daily_count}、逾期 {overdue_count}，先喝口水再开工。" },
-        { "id": "dafeiyu:morning_briefing:3", "text": "帮你把今天的单子浮上来啦：待办 {todo_count} 项、每日 {daily_count} 项、逾期 {overdue_count} 项。" },
-        { "id": "dafeiyu:morning_briefing:4", "text": "早安早安！今天 {todo_count} 条待办加 {daily_count} 项日常，一步步来不着急。" }
-      ],
-      "focus_too_long": [
-        { "id": "dafeiyu:focus_too_long:1", "text": "「{title}」连轴转 {minutes} 分钟啦，喝口水伸个懒腰再继续。" },
-        { "id": "dafeiyu:focus_too_long:2", "text": "已经连续计时 {minutes} 分钟咯，鱼都要缺氧啦，快起来走两步！" },
-        { "id": "dafeiyu:focus_too_long:3", "text": "盯着「{title}」满 {minutes} 分钟啦，歇五分钟让眼睛透透气好不好？" },
-        { "id": "dafeiyu:focus_too_long:4", "text": "专注 {minutes} 分钟真厉害，但别把脖子坐僵啦，暂停晃一晃肩膀~" }
-      ],
-      "all_clear_celebrate": [
-        { "id": "dafeiyu:all_clear_celebrate:1", "text": "哇，今天 {count} 项全都清光啦！今晚奖励你早点歇着。" },
-        { "id": "dafeiyu:all_clear_celebrate:2", "text": "今天的 {count} 件事一个不落全划掉啦，给你鼓鼓掌~" },
-        { "id": "dafeiyu:all_clear_celebrate:3", "text": "水面彻底清空咯！{count} 项全部拿下，剩下的时间放心去玩吧。" },
-        { "id": "dafeiyu:all_clear_celebrate:4", "text": "哼哼，今天完成了 {count} 项，算你没有偷懒，干得真不错！" }
-      ],
-      "module_signal": [
-        { "id": "dafeiyu:module_signal:1", "text": "{module} 那边刚传消息来：「{title}」。" },
-        { "id": "dafeiyu:module_signal:2", "text": "冒泡通报！{module} 有件事等你确认：「{title}」。" },
-        { "id": "dafeiyu:module_signal:3", "text": "{module} 现在有 {count} 条动态待看，刚到的是「{title}」哦。" },
-        { "id": "dafeiyu:module_signal:4", "text": "刚替你接住了 {module} 的信号：「{title}」，点开瞧一眼吧~" }
-      ],
-      "external_notify": [
-        { "id": "dafeiyu:external_notify:1", "text": "{agent} 让我捎个话：{message}" },
-        { "id": "dafeiyu:external_notify:2", "text": "{agent} 叫你回去看「{title}」：{message}" },
-        { "id": "dafeiyu:external_notify:3", "text": "叮！{agent} 刚发来提醒：{message}" },
-        { "id": "dafeiyu:external_notify:4", "text": "{agent} 那头有新进展啦（{title}）：{message}" }
-      ],
-      "sleep_wake_digest": [
-        { "id": "dafeiyu:sleep_wake_digest:1", "text": "欢迎回来！刚才攒了 {count} 条提醒帮你并成一条：{summary}" },
-        { "id": "dafeiyu:sleep_wake_digest:2", "text": "你走开这会儿来了 {count} 条动静，我没刷屏，全拢在这啦：{summary}" },
-        { "id": "dafeiyu:sleep_wake_digest:3", "text": "醒啦~ 离线期间一共有 {count} 条提示：{summary}" },
-        { "id": "dafeiyu:sleep_wake_digest:4", "text": "刚替你守着水面呢，攒了 {count} 条消息一起递给你：{summary}" }
-      ],
-      "idle_chatter": [
-        { "id": "dafeiyu:idle_chatter:1", "text": "晃晃鱼尾透透气，你那边进展顺不顺呀？" },
-        { "id": "dafeiyu:idle_chatter:2", "text": "海水今天很安静，手头有新想法记得丢进灵感里~" },
-        { "id": "dafeiyu:idle_chatter:3", "text": "刚帮你看了一圈待办，别忘了顺手喝口水哦。" },
-        { "id": "dafeiyu:idle_chatter:4", "text": "呆毛轻晃了一下，有要我盯紧的事随时叫我。" },
-        { "id": "dafeiyu:idle_chatter:5", "text": "安静陪你在桌角漂一会儿，专心干活不用管我~" }
-      ],
-      "poke": [
-        { "id": "dafeiyu:poke:1", "text": "诶呀别突然戳呆毛啦，有事点我就行。" },
-        { "id": "dafeiyu:poke:2", "text": "唔？叫我干嘛呀，要打开工作台还是记新事？" },
-        { "id": "dafeiyu:poke:3", "text": "轻轻戳一下倒是可以，我在认真帮你看着表呢~" },
-        { "id": "dafeiyu:poke:4", "text": "怎么啦，是不是敲代码敲累了想歇十秒钟？" },
-        { "id": "dafeiyu:poke:5", "text": "戳我就冒个泡给你看！要不要顺手看一眼今天的进度？" }
-      ],
-      "poke_annoyed": [
-        { "id": "dafeiyu:poke_annoyed:1", "text": "喂！再一直戳我真的要鼓起腮帮子生气咯！" },
-        { "id": "dafeiyu:poke_annoyed:2", "text": "鱼尾和呆毛都不能一直戳啦！快把手指收回去！" },
-        { "id": "dafeiyu:poke_annoyed:3", "text": "哼！戳了这么多下，你是不是偷偷在摸鱼啊！" }
-      ],
-      "easter_egg": [
-        { "id": "dafeiyu:easter_egg:1", "text": "叮，已经 {hour} 点啦，顺便活动下肩膀吧。" },
-        { "id": "dafeiyu:easter_egg:2", "text": "{hour} 点报时！抬头看远处十秒钟，保护一下眼睛~" },
-        { "id": "dafeiyu:easter_egg:3", "text": "整点气泡咕噜咕噜，现在 {hour} 点咯。" },
-        { "id": "dafeiyu:easter_egg:4", "text": "{hour} 点了呢，如果还在忙，记得给自己倒杯温水。" },
-        { "id": "dafeiyu:easter_egg:5", "text": "水面晃出一圈涟漪，{hour} 点整啦，今天辛苦你咯~" }
-      ],
-      "soothe": [
-        { "id": "dafeiyu:soothe:1", "text": "唔……好吧，拉钩下次不许再放鸽子哦。" },
-        { "id": "dafeiyu:soothe:2", "text": "哼，那我就勉强消气啦，继续帮你守着桌面。" },
-        { "id": "dafeiyu:soothe:3", "text": "好啦好啦不气了，顺着节奏慢慢推进就行~" }
-      ],
-      "pet_say_reply": [
-        { "id": "dafeiyu:pet_say_reply:1", "text": "我在水面盯着呢，随时叫我！" },
-        { "id": "dafeiyu:pet_say_reply:2", "text": "收到啦，有什么新安排尽管交给我记~" },
-        { "id": "dafeiyu:pet_say_reply:3", "text": "呆毛天线信号满格，说吧说吧！" },
-        { "id": "dafeiyu:pet_say_reply:4", "text": "一直在旁边陪着你呢，安心往前推吧。" }
-      ]
-    },
-    "hajimi": {
-      "before_due": [
-        { "id": "hajimi:before_due:1", "text": "喵！还有 {minutes} 分钟就到「{title}」截止了，快冲一波！" },
-        { "id": "hajimi:before_due:2", "text": "叮铃铃~ 「{title}」倒计时 {minutes} 分钟，别发呆啦！" },
-        { "id": "hajimi:before_due:3", "text": "竖起猫耳提醒：「{title}」还剩 {minutes} 分钟，先去把尾收了！" },
-        { "id": "hajimi:before_due:4", "text": "「{title}」再过 {minutes} 分钟就到点咯，来不及就赶紧调下时间。" }
-      ],
-      "due_or_overdue": [
-        { "id": "hajimi:due_or_overdue:1", "text": "喵哼！「{title}」都逾期 {ago} 了，别想摸猫耳混过去！" },
-        { "id": "hajimi:due_or_overdue:2", "text": "尾巴晃得飞快，「{title}」超点 {ago} 啦，快点开处理！" },
-        { "id": "hajimi:due_or_overdue:3", "text": "警报喵！现在有 {count} 条逾期了，「{title}」已经过了 {ago}。" },
-        { "id": "hajimi:due_or_overdue:4", "text": "「{title}」超时 {ago} 咯，补完、顺延还是跳过，快选一个吧！" }
-      ],
-      "untimed_backlog": [
-        { "id": "hajimi:untimed_backlog:1", "text": "短任务堆了 {count} 条啦，先扑倒「{title}」再说！" },
-        { "id": "hajimi:untimed_backlog:2", "text": "零碎小事攒到 {count} 件咯，花五分钟把「{title}」划掉超爽的！" },
-        { "id": "hajimi:untimed_backlog:3", "text": "短期池快堆成小山啦（{count} 条），先把「{title}」干掉吧喵。" },
-        { "id": "hajimi:untimed_backlog:4", "text": "这里有 {count} 条不用费脑的小任务，顺手清两条轻松一下！" }
-      ],
-      "long_task_stale": [
-        { "id": "hajimi:long_task_stale:1", "text": "「{title}」放了 {days} 天都没碰，快去啃一口！" },
-        { "id": "hajimi:long_task_stale:2", "text": "喵？「{title}」都积灰 {days} 天了，今天推完一个小步骤也好呀。" },
-        { "id": "hajimi:long_task_stale:3", "text": "有 {count} 个长期大件停着呢，「{title}」已经 {days} 天没挪窝啦。" },
-        { "id": "hajimi:long_task_stale:4", "text": "「{title}」晾了 {days} 天咯，点开看一眼卡点，别让它冷掉啦！" }
-      ],
-      "daily_evening_wrap": [
-        { "id": "hajimi:daily_evening_wrap:1", "text": "今晚还有 {count} 个每日打卡没亮灯，「{title}」还在等你喵。" },
-        { "id": "hajimi:daily_evening_wrap:2", "text": "晚间点名！日常还差 {count} 项，先把「{title}」拿下保住连胜！" },
-        { "id": "hajimi:daily_evening_wrap:3", "text": "今天还剩 {count} 个习惯没勾哦，早点做完早点躺平~" },
-        { "id": "hajimi:daily_evening_wrap:4", "text": "猫爪敲敲表盘：每日清单还留着 {count} 项，包含「{title}」。" }
-      ],
-      "bedtime_gentle": [
-        { "id": "hajimi:bedtime_gentle:1", "text": "{time} 了喵，还剩 {count} 件事，收拾收拾准备窝进被窝吧。" },
-        { "id": "hajimi:bedtime_gentle:2", "text": "已经 {time} 咯，不急的事留到明天，先去洗个热水澡！" },
-        { "id": "hajimi:bedtime_gentle:3", "text": "到 {time} 啦，剩 {count} 项看看哪些能挪走，别跟困意硬刚。" },
-        { "id": "hajimi:bedtime_gentle:4", "text": "{time} 报时~ 尾巴都蜷起来了，你也可以准备收摊咯。" }
-      ],
-      "bedtime_firm": [
-        { "id": "hajimi:bedtime_firm:1", "text": "都 {time} 了还在敲键盘！尾巴要炸毛啦，立刻去睡觉！" },
-        { "id": "hajimi:bedtime_firm:2", "text": "喵呜！{time} 了啊，再熬下去黑眼圈比猫眼线还重，快关机！" },
-        { "id": "hajimi:bedtime_firm:3", "text": "现在 {time}！命令你马上存盘睡觉，剩下的明天我陪你抢回来！" },
-        { "id": "hajimi:bedtime_firm:4", "text": "{time} 强制休眠警告！键盘放开，爪子离开鼠标，去睡觉！" }
-      ],
-      "morning_briefing": [
-        { "id": "hajimi:morning_briefing:1", "text": "开工喵！今天待办 {todo_count}、每日 {daily_count}、逾期 {overdue_count}。" },
-        { "id": "hajimi:morning_briefing:2", "text": "早安早安！今日清单：待办 {todo_count} 项、日常 {daily_count} 项、逾期 {overdue_count} 项，冲鸭！" },
-        { "id": "hajimi:morning_briefing:3", "text": "伸个大懒腰开工咯！待办 {todo_count} 项、每日 {daily_count} 项，挑一件最顺手的先打响头炮！" },
-        { "id": "hajimi:morning_briefing:4", "text": "新的一天刷新啦！今天有 {todo_count} 件待办和 {daily_count} 项习惯，逾期 {overdue_count} 条。" }
-      ],
-      "focus_too_long": [
-        { "id": "hajimi:focus_too_long:1", "text": "「{title}」连盯 {minutes} 分钟啦，眨眨眼喝口水再战！" },
-        { "id": "hajimi:focus_too_long:2", "text": "火力全开 {minutes} 分钟了喵！起来拉伸一下免得变僵硬猫。" },
-        { "id": "hajimi:focus_too_long:3", "text": "你在「{title}」上连敲 {minutes} 分钟啦，歇几分钟脑子转更快！" },
-        { "id": "hajimi:focus_too_long:4", "text": "连续专注满 {minutes} 分钟，站起来溜达一圈回来再接着干！" }
-      ],
-      "all_clear_celebrate": [
-        { "id": "hajimi:all_clear_celebrate:1", "text": "好耶！今日 {count} 项全清，给你盖个满分爪印！" },
-        { "id": "hajimi:all_clear_celebrate:2", "text": "太强啦！{count} 项任务全部扫光，今晚自由活动！" },
-        { "id": "hajimi:all_clear_celebrate:3", "text": "喵呼~ 今天 {count} 件安排一个不剩，效率拉满咯！" },
-        { "id": "hajimi:all_clear_celebrate:4", "text": "全清达成！今日共拿下 {count} 项，快奖励自己歇会儿！" }
-      ],
-      "module_signal": [
-        { "id": "hajimi:module_signal:1", "text": "喵！{module} 刚报来一条消息：「{title}」。" },
-        { "id": "hajimi:module_signal:2", "text": "{module} 发来急件：「{title}」，快点开瞧瞧！" },
-        { "id": "hajimi:module_signal:3", "text": "{module} 攒着 {count} 条新动静，最新是「{title}」喵。" },
-        { "id": "hajimi:module_signal:4", "text": "接住啦！{module} 有一条等你拍板：「{title}」。" }
-      ],
-      "external_notify": [
-        { "id": "hajimi:external_notify:1", "text": "{agent} 递小纸条来了：{message}" },
-        { "id": "hajimi:external_notify:2", "text": "{agent} 喊你回终端看「{title}」：{message}" },
-        { "id": "hajimi:external_notify:3", "text": "喵！{agent} 刚发通知：{message}" },
-        { "id": "hajimi:external_notify:4", "text": "{agent} 那边有事找你拍板（{title}）：{message}" }
-      ],
-      "sleep_wake_digest": [
-        { "id": "hajimi:sleep_wake_digest:1", "text": "你回来啦！离线期间有 {count} 条动静我替你理好了：{summary}" },
-        { "id": "hajimi:sleep_wake_digest:2", "text": "欢迎归位喵！刚才攒了 {count} 条提醒并成一条给你看：{summary}" },
-        { "id": "hajimi:sleep_wake_digest:3", "text": "屏幕亮起来啦~ 离线这会儿共 {count} 条更新：{summary}" },
-        { "id": "hajimi:sleep_wake_digest:4", "text": "刚帮你把错过的 {count} 条消息叠整齐了：{summary}" }
-      ],
-      "idle_chatter": [
-        { "id": "hajimi:idle_chatter:1", "text": "甩甩尾巴巡个逻，键盘声音听着挺稳的嘛。" },
-        { "id": "hajimi:idle_chatter:2", "text": "猫耳动了一下！脑子里冒出新点子记得顺手丢进灵感~" },
-        { "id": "hajimi:idle_chatter:3", "text": "我在桌角帮你盯着 AI 派下来的活呢，放心干。" },
-        { "id": "hajimi:idle_chatter:4", "text": "刚绕着日程巡了一圈，暂时风平浪静喵。" },
-        { "id": "hajimi:idle_chatter:5", "text": "手边水杯空了没有？顺手续一杯继续敲！" }
-      ],
-      "poke": [
-        { "id": "hajimi:poke:1", "text": "喵呜？干嘛戳我，是不是想摸鱼了？" },
-        { "id": "hajimi:poke:2", "text": "在呢在呢！点一下就能展开工作台看清单。" },
-        { "id": "hajimi:poke:3", "text": "猫耳抖了一下，有新任务要我帮你记吗？" },
-        { "id": "hajimi:poke:4", "text": "嘿嘿，手痒的话可以顺便勾掉一个子步骤哦~" },
-        { "id": "hajimi:poke:5", "text": "轻轻摸头可以，顺便让我看看今天进度推到哪啦！" }
-      ],
-      "poke_annoyed": [
-        { "id": "hajimi:poke_annoyed:1", "text": "喵呜！发卡都要被戳歪了，快去干正事！" },
-        { "id": "hajimi:poke_annoyed:2", "text": "喂喂！连戳这么多下尾巴都要炸毛啦，停手！" },
-        { "id": "hajimi:poke_annoyed:3", "text": "再戳就把你的待办排到明天凌晨三点哦！快收手！" }
-      ],
-      "easter_egg": [
-        { "id": "hajimi:easter_egg:1", "text": "{hour} 点报时喵！别忘了抬头看看远处。" },
-        { "id": "hajimi:easter_egg:2", "text": "整点打卡：{hour} 点咯，伸个懒腰活动下爪子~" },
-        { "id": "hajimi:easter_egg:3", "text": "已经 {hour} 点啦，今天的手感热起来了没？" },
-        { "id": "hajimi:easter_egg:4", "text": "{hour} 点整，猫爪准时报时，继续保持节奏！" },
-        { "id": "hajimi:easter_egg:5", "text": "滴答，{hour} 点了喵，不管白天黑夜都要照顾好眼睛哦。" }
-      ],
-      "soothe": [
-        { "id": "hajimi:soothe:1", "text": "哼哼，看在你认错挺快的份上，原谅你一次。" },
-        { "id": "hajimi:soothe:2", "text": "好吧好吧，顺毛有效，尾巴放下来了喵。" },
-        { "id": "hajimi:soothe:3", "text": "算你机灵，那我们继续专心干活吧~" }
-      ],
-      "pet_say_reply": [
-        { "id": "hajimi:pet_say_reply:1", "text": "竖起耳朵听着呢，说吧！" },
-        { "id": "hajimi:pet_say_reply:2", "text": "随时待命喵，有什么新点子快扔过来！" },
-        { "id": "hajimi:pet_say_reply:3", "text": "收到信号！桌面哨兵在线中。" },
-        { "id": "hajimi:pet_say_reply:4", "text": "在的在的，要开一段计时还是记条任务？" }
-      ]
-    },
-    "daxiaojie": {
-      "before_due": [
-        { "id": "daxiaojie:before_due:1", "text": "提醒一下，「{title}」只剩 {minutes} 分钟截止，别拖到最后一秒。" },
-        { "id": "daxiaojie:before_due:2", "text": "距「{title}」截止还有 {minutes} 分钟，趁现在从容收尾吧。" },
-        { "id": "daxiaojie:before_due:3", "text": "看一眼表，「{title}」{minutes} 分钟后到期，该核对的早点核对。" },
-        { "id": "daxiaojie:before_due:4", "text": "「{title}」只留 {minutes} 分钟余地了，若来不及便干脆调整排期。" }
-      ],
-      "due_or_overdue": [
-        { "id": "daxiaojie:due_or_overdue:1", "text": "真是拿你没办法，「{title}」已逾期 {ago}，还不快处理？" },
-        { "id": "daxiaojie:due_or_overdue:2", "text": "「{title}」超点 {ago} 了，这种拖延可要记在账本上的。" },
-        { "id": "daxiaojie:due_or_overdue:3", "text": "手头已有 {count} 项逾期，「{title}」晚了 {ago}，先把它理清吧。" },
-        { "id": "daxiaojie:due_or_overdue:4", "text": "「{title}」已过时限 {ago}，补完或是顺延，尽快给个交代。" }
-      ],
-      "untimed_backlog": [
-        { "id": "daxiaojie:untimed_backlog:1", "text": "零碎任务积了 {count} 项了，先顺手把「{title}」清掉吧。" },
-        { "id": "daxiaojie:untimed_backlog:2", "text": "短期池堆着 {count} 件杂事看着实在凌乱，先从「{title}」开始收拾。" },
-        { "id": "daxiaojie:untimed_backlog:3", "text": "不限时短任务已达 {count} 条，像「{title}」这种小事别总往后推。" },
-        { "id": "daxiaojie:untimed_backlog:4", "text": "攒了 {count} 条零散事项了，花一刻钟清掉几件，清单会体面很多。" }
-      ],
-      "long_task_stale": [
-        { "id": "daxiaojie:long_task_stale:1", "text": "「{title}」搁置 {days} 天了，好歹今天往前推一格。" },
-        { "id": "daxiaojie:long_task_stale:2", "text": "「{title}」已经 {days} 天毫无动静，难不成打算无限期放着？" },
-        { "id": "daxiaojie:long_task_stale:3", "text": "有 {count} 项长期计划久未推进，「{title}」已停摆 {days} 天。" },
-        { "id": "daxiaojie:long_task_stale:4", "text": "「{title}」停了 {days} 天，打开看看卡在何处，拆一步出来做。" }
-      ],
-      "daily_evening_wrap": [
-        { "id": "daxiaojie:daily_evening_wrap:1", "text": "晚间核对：今日每日任务还差 {count} 项，「{title}」别漏了。" },
-        { "id": "daxiaojie:daily_evening_wrap:2", "text": "天色晚了，日常清单还剩 {count} 项未勾，先处理「{title}」吧。" },
-        { "id": "daxiaojie:daily_evening_wrap:3", "text": "今日还缺 {count} 项日常打卡，习惯贵在不断档，抓紧补上。" },
-        { "id": "daxiaojie:daily_evening_wrap:4", "text": "睡前例行盘点：每日任务余 {count} 项，其中有「{title}」。" }
-      ],
-      "bedtime_gentle": [
-        { "id": "daxiaojie:bedtime_gentle:1", "text": "已经 {time} 了，余下 {count} 项收个尾，差不多该休息了。" },
-        { "id": "daxiaojie:bedtime_gentle:2", "text": "夜深了（{time}），不必强求今晚全清，留好精神给明天。" },
-        { "id": "daxiaojie:bedtime_gentle:3", "text": "此时 {time}，剩 {count} 项不紧要的先挪去明日，准备歇息吧。" },
-        { "id": "daxiaojie:bedtime_gentle:4", "text": "披风都凉了，已经 {time}，收完手头这一段就早点睡。" }
-      ],
-      "bedtime_firm": [
-        { "id": "daxiaojie:bedtime_firm:1", "text": "现在是 {time}，立刻收工休息，熬坏了明天效率更差。" },
-        { "id": "daxiaojie:bedtime_firm:2", "text": "都 {time} 了还不歇息？本小姐可不惯着你透支身体，快去睡。" },
-        { "id": "daxiaojie:bedtime_firm:3", "text": "{time} 已过，今日到此为止。保存进度，合上屏幕休息。" },
-        { "id": "daxiaojie:bedtime_firm:4", "text": "已经 {time} 了，剩下的事明天照样跑不了，现在立刻去睡。" }
-      ],
-      "morning_briefing": [
-        { "id": "daxiaojie:morning_briefing:1", "text": "今日清单已备好：待办 {todo_count} 项、每日 {daily_count} 项、逾期 {overdue_count} 项。" },
-        { "id": "daxiaojie:morning_briefing:2", "text": "早安。今日待办 {todo_count} 项、日常 {daily_count} 项、逾期 {overdue_count} 项，先理清轻重。" },
-        { "id": "daxiaojie:morning_briefing:3", "text": "日程已按序排妥：今日待办 {todo_count} 项、每日 {daily_count} 项，从容开局吧。" },
-        { "id": "daxiaojie:morning_briefing:4", "text": "新的一天开始，待办 {todo_count} 项、习惯 {daily_count} 项、逾期 {overdue_count} 项，稳步推进即可。" }
-      ],
-      "focus_too_long": [
-        { "id": "daxiaojie:focus_too_long:1", "text": "「{title}」连续专注了 {minutes} 分钟，起身歇五分钟再继续。" },
-        { "id": "daxiaojie:focus_too_long:2", "text": "已经埋头 {minutes} 分钟了，倒杯茶活动一下肩颈，别死磕。" },
-        { "id": "daxiaojie:focus_too_long:3", "text": "在「{title}」上连跑了 {minutes} 分钟，短暂歇息才走得长远。" },
-        { "id": "daxiaojie:focus_too_long:4", "text": "连续计时满 {minutes} 分钟，先暂停片刻让眼睛缓一缓。" }
-      ],
-      "all_clear_celebrate": [
-        { "id": "daxiaojie:all_clear_celebrate:1", "text": "今日 {count} 项悉数完成，表现还算配得上本小姐的监督。" },
-        { "id": "daxiaojie:all_clear_celebrate:2", "text": "今天的 {count} 项安排全部结清，难得这么干脆利落。" },
-        { "id": "daxiaojie:all_clear_celebrate:3", "text": "{count} 项清单清空完毕，剩下的时间你可以安心放松了。" },
-        { "id": "daxiaojie:all_clear_celebrate:4", "text": "全部收官，今日共完成 {count} 项，值得给自己倒杯好茶。" }
-      ],
-      "module_signal": [
-        { "id": "daxiaojie:module_signal:1", "text": "{module} 刚递来汇报：「{title}」。" },
-        { "id": "daxiaojie:module_signal:2", "text": "{module} 有一桩事等你定夺：「{title}」。" },
-        { "id": "daxiaojie:module_signal:3", "text": "{module} 当前有 {count} 条汇报，最新一条是「{title}」。" },
-        { "id": "daxiaojie:module_signal:4", "text": "请过目，{module} 发来新提示：「{title}」。" }
-      ],
-      "external_notify": [
-        { "id": "daxiaojie:external_notify:1", "text": "{agent} 发来消息：{message}" },
-        { "id": "daxiaojie:external_notify:2", "text": "{agent} 提请确认「{title}」：{message}" },
-        { "id": "daxiaojie:external_notify:3", "text": "刚收到 {agent} 的回报：{message}" },
-        { "id": "daxiaojie:external_notify:4", "text": "{agent} 等你拍板（{title}）：{message}" }
-      ],
-      "sleep_wake_digest": [
-        { "id": "daxiaojie:sleep_wake_digest:1", "text": "你不在的这段时间共汇拢 {count} 条提醒：{summary}" },
-        { "id": "daxiaojie:sleep_wake_digest:2", "text": "回来了？离线期间的 {count} 条动态已替你整成一份：{summary}" },
-        { "id": "daxiaojie:sleep_wake_digest:3", "text": "刚才错过的 {count} 条事项已按序归拢：{summary}" },
-        { "id": "daxiaojie:sleep_wake_digest:4", "text": "休眠期间共有 {count} 处提醒，一次看完即可：{summary}" }
-      ],
-      "idle_chatter": [
-        { "id": "daxiaojie:idle_chatter:1", "text": "节奏保持得不错，有需要随时吩咐。" },
-        { "id": "daxiaojie:idle_chatter:2", "text": "日程都替你理顺着呢，安心推进手头这一件吧。" },
-        { "id": "daxiaojie:idle_chatter:3", "text": "冒出好主意就立刻记进灵感，别指望过半小时还记得。" },
-        { "id": "daxiaojie:idle_chatter:4", "text": "喝口水歇息十秒也不算偷懒，别把弦绷太紧。" },
-        { "id": "daxiaojie:idle_chatter:5", "text": "眼下没有催命的截止线，按你自己的步调来就好。" }
-      ],
-      "poke": [
-        { "id": "daxiaojie:poke:1", "text": "咳，有事直说，不必用戳的。" },
-        { "id": "daxiaojie:poke:2", "text": "既然叫了我，就顺手把今天的进度过一遍吧。" },
-        { "id": "daxiaojie:poke:3", "text": "我在呢，单击就能切回主工作台。" },
-        { "id": "daxiaojie:poke:4", "text": "怎么，是需要我替你记条新事项，还是单纯手闲？" },
-        { "id": "daxiaojie:poke:5", "text": "嗯？要看今日排期还是记新灵感，点一下展开就好。" }
-      ],
-      "poke_annoyed": [
-        { "id": "daxiaojie:poke_annoyed:1", "text": "失礼了！一直戳来戳去像什么样子，快把正事办完！" },
-        { "id": "daxiaojie:poke_annoyed:2", "text": "够了，再戳下去本小姐可真要合上账本不管你了。" },
-        { "id": "daxiaojie:poke_annoyed:3", "text": "有这精力连戳屏幕，不如去把那条短任务先清了。" }
-      ],
-      "easter_egg": [
-        { "id": "daxiaojie:easter_egg:1", "text": "{hour} 点整，检查一下进度是否合拍。" },
-        { "id": "daxiaojie:easter_egg:2", "text": "报时：{hour} 点了，坐姿端正些，顺便远眺片刻。" },
-        { "id": "daxiaojie:easter_egg:3", "text": "已至 {hour} 点，今日光阴走得可比你想的快。" },
-        { "id": "daxiaojie:easter_egg:4", "text": "{hour} 点整，茶若凉了就去续一杯温的吧。" },
-        { "id": "daxiaojie:easter_egg:5", "text": "钟声敲过 {hour} 点，保持条理，别被琐事带乱了步调。" }
-      ],
-      "soothe": [
-        { "id": "daxiaojie:soothe:1", "text": "咳、既然你态度诚恳，这次就宽限一下。" },
-        { "id": "daxiaojie:soothe:2", "text": "行吧，本小姐大人有大量，下不为例。" },
-        { "id": "daxiaojie:soothe:3", "text": "知错肯改还算像话，继续专心做事吧。" }
-      ],
-      "pet_say_reply": [
-        { "id": "daxiaojie:pet_say_reply:1", "text": "我在听着，直接讲重点吧。" },
-        { "id": "daxiaojie:pet_say_reply:2", "text": "有新安排尽管开口，我都替你记着。" },
-        { "id": "daxiaojie:pet_say_reply:3", "text": "随时在席，继续按计划推进便是。" },
-        { "id": "daxiaojie:pet_say_reply:4", "text": "放心，时间与账目我都替你看顾着。" }
-      ]
-    },
-    "xiaobailong": {
-      "before_due": [
-        { "id": "xiaobailong:before_due:1", "text": "叮当~ 「{title}」还有 {minutes} 分钟就到截止线啦！" },
-        { "id": "xiaobailong:before_due:2", "text": "云端传来倒计时：「{title}」只剩 {minutes} 分钟，准备收尾咯。" },
-        { "id": "xiaobailong:before_due:3", "text": "龙角闪了一下，「{title}」再过 {minutes} 分钟截止，快确认一下！" },
-        { "id": "xiaobailong:before_due:4", "text": "提醒你呀，「{title}」还有 {minutes} 分钟到期，来不及就先顺延一点吧。" }
-      ],
-      "due_or_overdue": [
-        { "id": "xiaobailong:due_or_overdue:1", "text": "哼，「{title}」都逾期 {ago} 了，快去补上啦！" },
-        { "id": "xiaobailong:due_or_overdue:2", "text": "明明定好了时间，「{title}」却被晾了 {ago}，龙鳞都要气亮啦！" },
-        { "id": "xiaobailong:due_or_overdue:3", "text": "现在有 {count} 条逾期啦，「{title}」已过点 {ago}，快切过去处理。" },
-        { "id": "xiaobailong:due_or_overdue:4", "text": "「{title}」超过截止 {ago} 咯，补完、延期还是跳过，点一下决定吧。" }
-      ],
-      "untimed_backlog": [
-        { "id": "xiaobailong:untimed_backlog:1", "text": "不限时短任务攒了 {count} 条，先帮我把「{title}」划掉吧~" },
-        { "id": "xiaobailong:untimed_backlog:2", "text": "短期池里飘着 {count} 件小事呢，顺手把「{title}」收掉好不好？" },
-        { "id": "xiaobailong:untimed_backlog:3", "text": "有 {count} 条轻巧小任务积着啦，先搞定「{title}」会舒爽很多！" },
-        { "id": "xiaobailong:untimed_backlog:4", "text": "零碎任务凑满 {count} 条咯，趁空档消掉一两件吧~" }
-      ],
-      "long_task_stale": [
-        { "id": "xiaobailong:long_task_stale:1", "text": "「{title}」已经 {days} 天没推进了，今天给它添一小步嘛。" },
-        { "id": "xiaobailong:long_task_stale:2", "text": "「{title}」在云朵上落了 {days} 天灰啦，点开看看下一步怎么走吧。" },
-        { "id": "xiaobailong:long_task_stale:3", "text": "有 {count} 个长期任务好久没动静，「{title}」都停了 {days} 天呢。" },
-        { "id": "xiaobailong:long_task_stale:4", "text": "「{title}」搁着 {days} 天啦，哪怕只推进十分钟也是进展哦~" }
-      ],
-      "daily_evening_wrap": [
-        { "id": "xiaobailong:daily_evening_wrap:1", "text": "晚上啦，还有 {count} 项每日任务没打卡，比如「{title}」哦。" },
-        { "id": "xiaobailong:daily_evening_wrap:2", "text": "收尾小提醒：今日习惯还剩 {count} 项，「{title}」别落下啦~" },
-        { "id": "xiaobailong:daily_evening_wrap:3", "text": "今天还差 {count} 个每日任务就齐活啦，加油勾完吧！" },
-        { "id": "xiaobailong:daily_evening_wrap:4", "text": "趁还没到跨日时间，看看剩的 {count} 项日常，比如「{title}」。" }
-      ],
-      "bedtime_gentle": [
-        { "id": "xiaobailong:bedtime_gentle:1", "text": "已经 {time} 啦，剩 {count} 项不急的话就准备洗漱休息吧。" },
-        { "id": "xiaobailong:bedtime_gentle:2", "text": "月亮升得好高咯（{time}），把收尾做好就可以歇着啦~" },
-        { "id": "xiaobailong:bedtime_gentle:3", "text": "现在 {time} 了，余下 {count} 项留到明天，今晚好好睡一觉。" },
-        { "id": "xiaobailong:bedtime_gentle:4", "text": "{time} 报时~ 我都快蜷起尾巴打盹啦，你也准备休息吧。" }
-      ],
-      "bedtime_firm": [
-        { "id": "xiaobailong:bedtime_firm:1", "text": "都 {time} 了！龙鳞都要困暗了，赶紧去睡觉不许熬夜！" },
-        { "id": "xiaobailong:bedtime_firm:2", "text": "喂！已经 {time} 啦，快把电脑合上，明天才有力气继续冲！" },
-        { "id": "xiaobailong:bedtime_firm:3", "text": "{time} 啦！今天真的够久了，听话去躺平，日程我替你守着！" },
-        { "id": "xiaobailong:bedtime_firm:4", "text": "都 {time} 还在亮屏！再不睡我就要用尾巴遮住屏幕啦！" }
-      ],
-      "morning_briefing": [
-        { "id": "xiaobailong:morning_briefing:1", "text": "早安！今日待办 {todo_count} 项、每日 {daily_count} 项，逾期 {overdue_count} 项。" },
-        { "id": "xiaobailong:morning_briefing:2", "text": "晨雾散开啦~ 今天待办 {todo_count}、日常 {daily_count}、逾期 {overdue_count}，我们开始吧！" },
-        { "id": "xiaobailong:morning_briefing:3", "text": "新的一天元气满满！待办 {todo_count} 项、习惯 {daily_count} 项，挑件顺手的先热热身~" },
-        { "id": "xiaobailong:morning_briefing:4", "text": "早呀！今天要推 {todo_count} 项待办和 {daily_count} 项日常，逾期 {overdue_count} 项，一步步稳着来~" }
-      ],
-      "focus_too_long": [
-        { "id": "xiaobailong:focus_too_long:1", "text": "「{title}」连跑 {minutes} 分钟啦，快停一下喝口温水~" },
-        { "id": "xiaobailong:focus_too_long:2", "text": "已经连续专注 {minutes} 分钟咯，起身活动下脖子眼睛会舒服很多！" },
-        { "id": "xiaobailong:focus_too_long:3", "text": "你在「{title}」上坚持了 {minutes} 分钟真棒，但也得歇五分钟喘口气呀。" },
-        { "id": "xiaobailong:focus_too_long:4", "text": "专注满 {minutes} 分钟啦，先暂停看看窗外再回来继续！" }
-      ],
-      "all_clear_celebrate": [
-        { "id": "xiaobailong:all_clear_celebrate:1", "text": "太棒啦！今天 {count} 项全都搞定，龙角都亮晶晶的！" },
-        { "id": "xiaobailong:all_clear_celebrate:2", "text": "哇哦！今日 {count} 项任务全部清空，今晚可以痛快放松啦~" },
-        { "id": "xiaobailong:all_clear_celebrate:3", "text": "{count} 项全清达成！云端放一小朵烟花庆祝一下！" },
-        { "id": "xiaobailong:all_clear_celebrate:4", "text": "今天的 {count} 件事都画上句号啦，辛苦啦，好好犒劳自己吧~" }
-      ],
-      "module_signal": [
-        { "id": "xiaobailong:module_signal:1", "text": "{module} 那边刚传来消息：「{title}」。" },
-        { "id": "xiaobailong:module_signal:2", "text": "叮当！{module} 发来一条要你确认的事：「{title}」。" },
-        { "id": "xiaobailong:module_signal:3", "text": "{module} 那边有 {count} 条新信号，最新一条是「{title}」哦。" },
-        { "id": "xiaobailong:module_signal:4", "text": "刚接住 {module} 的来信：「{title}」，点开瞧瞧吧~" }
-      ],
-      "external_notify": [
-        { "id": "xiaobailong:external_notify:1", "text": "{agent} 托我带句话：{message}" },
-        { "id": "xiaobailong:external_notify:2", "text": "{agent} 喊你去看「{title}」：{message}" },
-        { "id": "xiaobailong:external_notify:3", "text": "叮当！收到 {agent} 的提醒：{message}" },
-        { "id": "xiaobailong:external_notify:4", "text": "{agent} 发来待确认消息（{title}）：{message}" }
-      ],
-      "sleep_wake_digest": [
-        { "id": "xiaobailong:sleep_wake_digest:1", "text": "醒来啦！刚才帮你攒了 {count} 条提醒：{summary}" },
-        { "id": "xiaobailong:sleep_wake_digest:2", "text": "欢迎回来~ 离线期间的 {count} 条动静我合成一条给你：{summary}" },
-        { "id": "xiaobailong:sleep_wake_digest:3", "text": "你不在的时候来了 {count} 条通知，一次看清不刷屏：{summary}" },
-        { "id": "xiaobailong:sleep_wake_digest:4", "text": "屏幕亮起来咯！错过的 {count} 条提示都收好了：{summary}" }
-      ],
-      "idle_chatter": [
-        { "id": "xiaobailong:idle_chatter:1", "text": "蜷着尾巴陪你守着屏幕，有需要随时戳我~" },
-        { "id": "xiaobailong:idle_chatter:2", "text": "一直在云端看着呢，AI 新记进来的任务我会马上告诉你。" },
-        { "id": "xiaobailong:idle_chatter:3", "text": "要不要趁现在开一段正向计时，把最想做的那件推完？" },
-        { "id": "xiaobailong:idle_chatter:4", "text": "今天云层很软，按你的节奏慢慢来就挺好。" },
-        { "id": "xiaobailong:idle_chatter:5", "text": "想到什么好玩的主意记得先塞进灵感里，别让它飘走啦~" }
-      ],
-      "poke": [
-        { "id": "xiaobailong:poke:1", "text": "唔呀，轻一点戳龙角啦，痒痒的~" },
-        { "id": "xiaobailong:poke:2", "text": "在呢在呢！点一下我就能切回工作台哦。" },
-        { "id": "xiaobailong:poke:3", "text": "嘿嘿，被你发现我在打量今天的待办清单啦。" },
-        { "id": "xiaobailong:poke:4", "text": "找我有什么事呀，要记任务还是聊两句？" },
-        { "id": "xiaobailong:poke:5", "text": "尾巴轻轻晃了晃，需要我帮你开一段专注计时吗？" }
-      ],
-      "poke_annoyed": [
-        { "id": "xiaobailong:poke_annoyed:1", "text": "不、不许一直戳龙角啦！再闹就不帮你盯日程了！" },
-        { "id": "xiaobailong:poke_annoyed:2", "text": "呜哇！脸都要气鼓起来了，龙角真的很敏感诶！" },
-        { "id": "xiaobailong:poke_annoyed:3", "text": "停手停手！再连戳我就要躲进云里十分钟不出来啦！" }
-      ],
-      "easter_egg": [
-        { "id": "xiaobailong:easter_egg:1", "text": "整点叮当！已经 {hour} 点啦，顺手放松下眼睛~" },
-        { "id": "xiaobailong:easter_egg:2", "text": "{hour} 点整，云端风铃响了一声，喝口水吧。" },
-        { "id": "xiaobailong:easter_egg:3", "text": "现在 {hour} 点咯，回头看看今天已经推进了不少吧？" },
-        { "id": "xiaobailong:easter_egg:4", "text": "报时小龙上线：{hour} 点啦，别忘了活动一下手腕~" },
-        { "id": "xiaobailong:easter_egg:5", "text": "{hour} 点整啦，不管还在忙还是快收工，都别忘了深呼吸一下~" }
-      ],
-      "soothe": [
-        { "id": "xiaobailong:soothe:1", "text": "唔……龙角可不是用来顺毛的，下不为例哦。" },
-        { "id": "xiaobailong:soothe:2", "text": "好啦好啦，看你这么诚心，龙鳞已经平复下来啦~" },
-        { "id": "xiaobailong:soothe:3", "text": "哼，那这次就原谅你，继续一起把今天搞定吧！" }
-      ],
-      "pet_say_reply": [
-        { "id": "xiaobailong:pet_say_reply:1", "text": "我在桌角守着呢，随时叫我就好~" },
-        { "id": "xiaobailong:pet_say_reply:2", "text": "收到收到！龙角天线已对准你啦。" },
-        { "id": "xiaobailong:pet_say_reply:3", "text": "随时在线，有新任务还是新灵感尽管丢给我！" },
-        { "id": "xiaobailong:pet_say_reply:4", "text": "嗯嗯，听着呢，今天也顺顺利利的~" }
+        {
+          "id": "default-prism:pet_say_reply:1",
+          "text": "随时待命中，需要我记点什么吗？"
+        },
+        {
+          "id": "default-prism:pet_say_reply:2",
+          "text": "听到了，有新想法随时丢进工作台。"
+        },
+        {
+          "id": "default-prism:pet_say_reply:3",
+          "text": "一切就绪，进度条交给你。"
+        },
+        {
+          "id": "default-prism:pet_say_reply:4",
+          "text": "我在桌角看着表，不用担心忘事。"
+        }
       ]
     }
   }

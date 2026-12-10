@@ -1,5 +1,6 @@
 mod extra_cmd;
 mod mod_cmd;
+mod pack_cmd;
 mod parse;
 
 use chrono::{Duration, Local};
@@ -9,6 +10,7 @@ use extra_cmd::{
     FocusCmd, PetCmd, PhraseCmd, ReminderCmd,
 };
 use mod_cmd::handle_mod_cmd;
+use pack_cmd::{handle_pack_cmd, PackCmd};
 use parse::{parse_cli_signal_actions, parse_flexible_dt, parse_weekday_mask, print_item_line, short_tail_id};
 use serde::Serialize;
 use std::io::Read;
@@ -250,6 +252,11 @@ enum Cmd {
     Mod {
         #[command(subcommand)]
         cmd: ModCmd,
+    },
+    /// Inspect, scaffold, validate, install, export, or switch VetroPack v2 character packs
+    Pack {
+        #[command(subcommand)]
+        cmd: PackCmd,
     },
 }
 
@@ -1486,6 +1493,7 @@ fn run(cli: Cli) -> Result<()> {
             }
         },
         Cmd::Mod { cmd } => handle_mod_cmd(cmd, &mut store, &data_dir, cli.json)?,
+        Cmd::Pack { cmd } => handle_pack_cmd(&mut store, &data_dir, &cli.agent, cli.json, cmd)?,
     }
     Ok(())
 }

@@ -71,6 +71,12 @@ export const COPY_BUTTON_META = {
       "复制自动安装指令，发给 AI 助手就能按 docs/ai-install.md 完成桌面端、vb CLI 和 Skill 配置",
     toast: "已复制 AI 代装指令",
   },
+  createCustomPack: {
+    label: "复制给 AI 帮我做角色",
+    description:
+      "复制角色包制作提示词，发给任意已接入 VetroBox Skill 的 AI 即可自动读取制作教程、生成素材与全套台词并热加载进工作台",
+    toast: "已复制「让 AI 制作专属角色」提示词，直接发给你的 AI 即可",
+  },
 } as const satisfies Record<string, CopyButtonMeta>;
 
 /**
@@ -185,11 +191,14 @@ vb pet random --category idle_chatter --json
 vb reminder list --json
 vb reminder set before_due --enabled true --json
 vb reminder test before_due --json
-vb phrase list --persona dafeiyu --json
-vb phrase add --category idle_chatter --persona dafeiyu "今天进度挺顺的，喝口水歇一分钟" --json
-vb phrase edit <phrase_id> "修改后的台词" --json
+vb phrase list --persona <pack_id> --json
+vb phrase add --category idle_chatter --persona <pack_id> --mood idle "今天进度挺顺的，喝口水歇一分钟" --json
+vb phrase edit <phrase_id> "修改后的台词" --mood remind --json
 vb phrase rm <phrase_id> --json
-vb phrase reset --persona dafeiyu --category idle_chatter --json
+vb phrase reset --persona <pack_id> --category idle_chatter --json
+vb pack list --json
+vb pack validate ./my-pack --strict --json
+vb pack install ./my-pack --activate --json
 
 # 设置、统计、复盘、审计与子工作台
 vb config get --json
@@ -389,5 +398,23 @@ export function buildAnalyticsSummaryPrompt(
     "```json",
     JSON.stringify(summary, null, 2),
     "```",
+  ].join("\n");
+}
+
+/**
+ * 外观与桌宠页：「复制给 AI 帮我做角色」提示词（全 AI 化角色包制作工作流）。
+ */
+export function buildCreateCustomPackPrompt(packsDir: string): string {
+  const safeDir = packsDir?.trim() || "本机 VetroBox 角色包目录（用 vb pack path --json 查询）";
+  return [
+    "请帮我为 VetroBox 制作一个全新的专属桌宠角色包（VetroPack v2），包括形象素材、自定义动作状态和全套人设台词，并校验安装到本机 VetroBox 里直接生效。",
+    "",
+    "请严格按下面步骤推进：",
+    "1. 先读取你已安装的 `vetrobox` Skill 目录下的 `references/pack-authoring.md` 和 `references/pack-schema.json`，完整掌握 VetroPack v2 规范（开放 `states` 字典、自定义状态与 `fallback` 降级链、`event_moods` 映射、19 类 `phrases.json` 变量契约）。",
+    "2. 执行 `vb pack list --json` 看看我本机现在装了哪些角色包；如果已经装了官方示例包，用 `vb pack show <pack_id> --json` 读它的 `pack.json` 和 `phrases.json` 打个样；如果还没装，问问我要不要先从社区仓库 `whiteboxlab/vetrobox-packs` 下一个示例包参考（不要未经同意静默下载）。",
+    "3. 先简短问我几个问题定调：角色叫什么名字、是什么性格、我手头有没有现成图片（或者要不要你直接生图）、只要极速 1 张图起步还是做多套动作（比如除了待机/专注/提醒/傲娇/休息，要不要加「撒花庆祝」「端咖啡」这类自定义状态）、要不要配壁纸。",
+    `4. 确认需求后，用 \`vb pack init <id> --name "<角色名>" --dir <临时工作目录> --json\` 生成标准骨架，补齐素材、\`pack.json\` 和去 AI 味的全套人设 \`phrases.json\`（本机角色包安装目录：\`${safeDir}\`）。`,
+    "5. 反复运行 `vb pack validate <工作目录> --strict --json`，把所有错误和警告修到 `ok: true`。",
+    "6. 运行 `vb pack install <工作目录> --activate --json` 原子安装并立即热重载生效，再跑一条 `vb pet say \"新角色报到！\" --mood idle --json` 让我当场验收效果。",
   ].join("\n");
 }

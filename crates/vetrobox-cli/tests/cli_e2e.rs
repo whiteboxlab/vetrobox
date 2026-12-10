@@ -756,7 +756,17 @@ fn cli_v22_parallel_focus_agents_pet_reminder_and_phrase_full_e2e_with_error_env
     ]);
     assert_eq!(say_ok["notice"]["agent"], "dsh");
     assert_eq!(say_ok["notice"]["mood"], "pout");
-    assert_json_err(&["pet", "say", "坏情绪", "--mood", "angry", "--json"]);
+    // Custom states (`celebrate`, `coffee`) are now allowed; malformed keys must still fail
+    let say_custom = env.run_json_ok(&[
+        "pet",
+        "say",
+        "庆祝构建全绿",
+        "--mood",
+        "celebrate",
+        "--json",
+    ]);
+    assert_eq!(say_custom["notice"]["mood"], "celebrate");
+    assert_json_err(&["pet", "say", "坏情绪", "--mood", "../bad mood!", "--json"]);
     assert_json_err(&["pet", "say", "   ", "--json"]);
 
     let rand_ok = env.run_json_ok(&[
@@ -765,10 +775,10 @@ fn cli_v22_parallel_focus_agents_pet_reminder_and_phrase_full_e2e_with_error_env
         "--category",
         "poke",
         "--persona",
-        "dafeiyu",
+        "demo-cat",
         "--json",
     ]);
-    assert_eq!(rand_ok["persona_id"], "dafeiyu");
+    assert_eq!(rand_ok["persona_id"], "demo-cat");
     assert!(!rand_ok["rendered"].as_str().unwrap_or("").is_empty());
     assert_json_err(&["pet", "random", "--category", "no_such_cat", "--json"]);
 
@@ -807,7 +817,7 @@ fn cli_v22_parallel_focus_agents_pet_reminder_and_phrase_full_e2e_with_error_env
     assert_eq!(r_set["threshold_min"], 20);
     assert_eq!(r_set["cooldown_min"], 10);
 
-    let r_test = env.run_json_ok(&["reminder", "test", "before_due", "--persona", "hajimi", "--json"]);
+    let r_test = env.run_json_ok(&["reminder", "test", "before_due", "--persona", "demo-fox", "--json"]);
     assert_eq!(r_test["reminder"]["rule_id"], "before_due");
     assert_eq!(r_test["reminder"]["is_test"], true);
 
@@ -821,7 +831,7 @@ fn cli_v22_parallel_focus_agents_pet_reminder_and_phrase_full_e2e_with_error_env
         "phrase",
         "list",
         "--persona",
-        "dafeiyu",
+        "demo-cat",
         "--category",
         "before_due",
         "--json",
@@ -833,17 +843,17 @@ fn cli_v22_parallel_focus_agents_pet_reminder_and_phrase_full_e2e_with_error_env
         "phrase",
         "add",
         "--persona",
-        "dafeiyu",
+        "demo-cat",
         "--category",
         "before_due",
         "「{title}」不能新增",
         "--json",
     ]);
-    assert_json_err(&["phrase", "rm", "dafeiyu:before_due:1", "--json"]);
+    assert_json_err(&["phrase", "rm", "demo-cat:before_due:1", "--json"]);
     assert_json_err(&[
         "phrase",
         "edit",
-        "dafeiyu:before_due:1",
+        "demo-cat:before_due:1",
         "漏了标题变量 {minutes}",
         "--json",
     ]);
@@ -852,7 +862,7 @@ fn cli_v22_parallel_focus_agents_pet_reminder_and_phrase_full_e2e_with_error_env
     let ph_edit = env.run_json_ok(&[
         "phrase",
         "edit",
-        "dafeiyu:before_due:1",
+        "demo-cat:before_due:1",
         "快看「{title}」，还剩 {minutes} 分！",
         "--json",
     ]);
@@ -862,16 +872,152 @@ fn cli_v22_parallel_focus_agents_pet_reminder_and_phrase_full_e2e_with_error_env
         "phrase",
         "add",
         "--persona",
-        "dafeiyu",
+        "demo-cat",
         "--category",
         "idle_chatter",
-        "水波晃一晃，起来走两步",
+        "--mood",
+        "coffee",
+        "去倒杯水歇一会",
         "--json",
     ]);
+    assert_eq!(ph_add["mood"], "coffee");
     let added_id = ph_add["id"].as_str().unwrap();
     let ph_rm = env.run_json_ok(&["phrase", "rm", added_id, "--json"]);
     assert_eq!(ph_rm["deleted"], true);
 
-    let ph_reset = env.run_json_ok(&["phrase", "reset", "--persona", "dafeiyu", "--json"]);
+    let ph_reset = env.run_json_ok(&["phrase", "reset", "--persona", "demo-cat", "--json"]);
     assert!(ph_reset["restored"].as_u64().unwrap() >= 1);
+}
+
+#[test]
+fn cli_e2e_vetropack_v2_full_ai_authoring_lifecycle_init_validate_install_export_rm() {
+    let env = IsolatedEnv::new("pack-v2-e2e");
+    let work = env.root.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+
+    // 1. `vb pack init` scaffolds valid v2 structure
+    let init_res = env.run_json_ok(&[
+        "pack",
+        "init",
+        "orange-cat",
+        "--name",
+        "橘总",
+        "--subtitle",
+        "毒舌橘猫",
+        "--accent",
+        "#F59E0B",
+        "--dir",
+        work.to_str().unwrap(),
+        "--json",
+    ]);
+    let pack_dir = PathBuf::from(init_res["dir"].as_str().unwrap());
+    assert!(pack_dir.join("pack.json").is_file());
+    assert!(pack_dir.join("phrases.json").is_file());
+
+    // Add idle + custom coffee images and extend pack.json & phrases.json
+    std::fs::write(pack_dir.join("chibi_idle.png"), b"\x89PNG\r\n\x1a\nidle").unwrap();
+    std::fs::write(pack_dir.join("chibi_coffee.png"), b"\x89PNG\r\n\x1a\ncoffee").unwrap();
+    let mut cfg: Value =
+        serde_json::from_str(&std::fs::read_to_string(pack_dir.join("pack.json")).unwrap())
+            .unwrap();
+    cfg["states"]["coffee"] = serde_json::json!({
+        "label": "端咖啡",
+        "image": "chibi_coffee.png",
+        "fallback": "idle"
+    });
+    cfg["event_moods"]["focus_too_long"] = serde_json::json!("coffee");
+    std::fs::write(
+        pack_dir.join("pack.json"),
+        serde_json::to_string_pretty(&cfg).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        pack_dir.join("phrases.json"),
+        serde_json::json!({
+            "schema_version": 2,
+            "categories": {
+                "idle_chatter": [
+                    { "id": "1", "text": "端起美式看看今天的待办吧。", "mood": "coffee" }
+                ]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // 2. `vb pack validate --strict` passes with custom state detected
+    let val = env.run_json_ok(&[
+        "pack",
+        "validate",
+        pack_dir.to_str().unwrap(),
+        "--strict",
+        "--json",
+    ]);
+    assert_eq!(val["ok"], true);
+    assert_eq!(val["summary"]["custom_state_keys"], serde_json::json!(["coffee"]));
+
+    // 3. `vb pack install --activate` installs atomically and activates
+    let inst = env.run_json_ok(&[
+        "pack",
+        "install",
+        pack_dir.to_str().unwrap(),
+        "--activate",
+        "--json",
+    ]);
+    assert_eq!(inst["activated"], true);
+    assert_eq!(inst["installed"]["id"], "orange-cat");
+
+    // 4. `vb pack list` & `vb pack show` expose full v2 metadata
+    let list = env.run_json_ok(&["pack", "list", "--json"]);
+    assert_eq!(list["active_pack_id"], "orange-cat");
+    assert!(list["packs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["id"] == "orange-cat" && p["active"] == true && p["has_phrases"] == true));
+
+    let shown = env.run_json_ok(&["pack", "show", "orange-cat", "--json"]);
+    assert_eq!(shown["manifest"]["id"], "orange-cat");
+    assert_eq!(shown["manifest"]["event_moods"]["focus_too_long"], "coffee");
+
+    // 5. Phrases reflect Layer 1 pack phrases.json + custom mood `coffee`
+    let ph = env.run_json_ok(&[
+        "phrase",
+        "list",
+        "--persona",
+        "orange-cat",
+        "--category",
+        "idle_chatter",
+        "--json",
+    ]);
+    let arr = ph["phrases"].as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["source"], "pack");
+    assert_eq!(arr[0]["mood"], "coffee");
+
+    // 6. `vb pack export` creates a clean shareable ZIP that passes `vb pack validate --strict`
+    let out_zip = work.join("orange-cat-v2.zip");
+    let exp = env.run_json_ok(&[
+        "pack",
+        "export",
+        "orange-cat",
+        "--out",
+        out_zip.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(exp["file_count"].as_u64().unwrap() >= 4);
+    let val_zip = env.run_json_ok(&[
+        "pack",
+        "validate",
+        out_zip.to_str().unwrap(),
+        "--strict",
+        "--json",
+    ]);
+    assert_eq!(val_zip["ok"], true);
+
+    // 7. `vb pack rm` removes pack and falls back active_pack_id to default-prism
+    let rm = env.run_json_ok(&["pack", "rm", "orange-cat", "--json"]);
+    assert_eq!(rm["removed"], true);
+    let list_after = env.run_json_ok(&["pack", "list", "--json"]);
+    assert_eq!(list_after["active_pack_id"], "default-prism");
 }

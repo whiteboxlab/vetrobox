@@ -147,9 +147,18 @@ pub(crate) enum PhraseCmd {
         category: String,
         #[arg(long)]
         persona: Option<String>,
+        /// Optional state/mood key for this phrase (supports core + custom pack states)
+        #[arg(long)]
+        mood: Option<String>,
     },
     /// Edit an existing phrase by ID (validates template placeholders)
-    Edit { id: String, text: String },
+    Edit {
+        id: String,
+        text: String,
+        /// Optional state/mood key override for this phrase
+        #[arg(long)]
+        mood: Option<String>,
+    },
     /// Delete a phrase by ID (allowed ONLY for general categories)
     Rm { id: String },
     /// Reset overridden/custom phrases back to embedded defaults
@@ -333,15 +342,7 @@ pub(crate) fn handle_pet_cmd(
             if clean_text.is_empty() {
                 return Err(VetroError::Validation("text cannot be empty".into()));
             }
-            let clean_mood = mood.trim().to_ascii_lowercase();
-            if !matches!(
-                clean_mood.as_str(),
-                "idle" | "focus" | "remind" | "pout" | "sleep"
-            ) {
-                return Err(VetroError::Validation(format!(
-                    "invalid mood '{mood}' (expected idle|focus|remind|pout|sleep)"
-                )));
-            }
+            let clean_mood = validate_state_key(&mood)?;
             let clean_level = match level.trim().to_ascii_lowercase().as_str() {
                 "warn" | "warning" => "warn",
                 "critical" | "error" => "critical",
@@ -644,6 +645,7 @@ pub(crate) fn handle_phrase_cmd(
             text,
             category,
             persona,
+            mood,
         } => {
             let settings = store.get_settings()?;
             let target_persona = persona
@@ -651,21 +653,26 @@ pub(crate) fn handle_phrase_cmd(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or(&settings.active_pack_id);
-            let entry = store.add_pet_phrase(target_persona, &category, &text)?;
+            let entry = store.add_pet_phrase_with_mood(
+                target_persona,
+                &category,
+                &text,
+                mood.as_deref(),
+            )?;
             ipc::try_notify_gui(data_dir, "db_changed", agent, None, None);
             if as_json {
                 println!("{}", serde_json::to_string(&Envelope { ok: true, data: entry })?);
             } else {
-                println!("已新增语句 {}：{}", entry.id, entry.text);
+                println!("已新增语句 {} [{}]：{}", entry.id, entry.mood, entry.text);
             }
         }
-        PhraseCmd::Edit { id, text } => {
-            let entry = store.update_pet_phrase(&id, &text)?;
+        PhraseCmd::Edit { id, text, mood } => {
+            let entry = store.update_pet_phrase_with_mood(&id, &text, mood.as_deref())?;
             ipc::try_notify_gui(data_dir, "db_changed", agent, None, None);
             if as_json {
                 println!("{}", serde_json::to_string(&Envelope { ok: true, data: entry })?);
             } else {
-                println!("已更新语句 {}：{}", entry.id, entry.text);
+                println!("已更新语句 {} [{}]：{}", entry.id, entry.mood, entry.text);
             }
         }
         PhraseCmd::Rm { id } => {

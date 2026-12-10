@@ -2,6 +2,7 @@ pub mod agent_registry;
 pub mod ics;
 pub mod ipc;
 pub mod models;
+pub mod pack;
 pub mod phrases;
 pub mod reminder;
 pub mod schema;
@@ -11,6 +12,7 @@ pub mod time_util;
 
 pub use agent_registry::*;
 pub use models::*;
+pub use pack::*;
 pub use phrases::*;
 pub use reminder::*;
 pub use store::{default_data_dir, merge_intervals_ms, new_id, union_duration_ms, ActorContext, Store};

@@ -533,14 +533,7 @@ fn format_overdue_ago(overdue_ms: i64) -> String {
 }
 
 fn validate_mood(mood: &str) -> Result<String> {
-    let m = mood.trim().to_ascii_lowercase();
-    if matches!(m.as_str(), "idle" | "focus" | "remind" | "pout" | "sleep") {
-        Ok(m)
-    } else {
-        Err(VetroError::Validation(format!(
-            "invalid mood '{mood}' (expected idle|focus|remind|pout|sleep)"
-        )))
-    }
+    crate::pack::validate_state_key(mood)
 }
 
 fn effective_limits(rule: &ReminderRuleConfig, intensity: ReminderIntensity) -> (i64, i64) {
@@ -898,7 +891,7 @@ impl Store {
             has_detail: false,
             is_overdue: rule.rule_id == "due_or_overdue",
             rule_id: rule.rule_id.clone(),
-            mood: rule.mood.clone(),
+            mood: phrase.mood.clone(),
             priority: rule.priority,
             count: None,
             level: if rule.priority <= 1 {
@@ -919,7 +912,7 @@ impl Store {
         category_id: Option<&str>,
         mood_override: Option<&str>,
     ) -> Result<ReminderPayload> {
-        let (cat_id, template_text) = if let Some(pid) = phrase_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let (cat_id, template_text, entry_mood) = if let Some(pid) = phrase_id.map(str::trim).filter(|s| !s.is_empty()) {
             let entry = self.get_phrase_by_id(pid)?;
             let text = match raw_text.map(str::trim).filter(|s| !s.is_empty()) {
                 Some(draft) => {
@@ -929,7 +922,7 @@ impl Store {
                 }
                 None => entry.text,
             };
-            (entry.category_id, text)
+            (entry.category_id, text, Some(entry.mood))
         } else {
             let cid = category_id
                 .map(str::trim)
@@ -942,13 +935,22 @@ impl Store {
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| VetroError::Validation("text or phrase_id is required".into()))?;
             let clean = validate_phrase_template(draft, cat)?;
-            (cid.to_string(), clean)
+            (cid.to_string(), clean, None)
         };
         let cat = find_category_meta(&cat_id)
             .ok_or_else(|| VetroError::NotFound(format!("phrase category '{cat_id}'")))?;
         let mood = match mood_override.map(str::trim).filter(|s| !s.is_empty()) {
             Some(m) => validate_mood(m)?,
-            None => cat.mood.clone(),
+            None => match entry_mood {
+                Some(em) => em,
+                None => {
+                    let persona = self
+                        .get_settings()
+                        .map(|s| s.active_pack_id)
+                        .unwrap_or_else(|_| crate::phrases::DEFAULT_PERSONA_ID.to_string());
+                    self.default_mood_for_persona_cat(&persona, &cat_id)
+                }
+            },
         };
         let vars = sample_vars_for_category(&cat_id);
         let rendered = render_phrase_template(&template_text, &vars);
@@ -1126,7 +1128,7 @@ impl Store {
                         has_detail: first.has_detail,
                         is_overdue: false,
                         rule_id: "before_due".to_string(),
-                        mood: rule.mood.clone(),
+                        mood: phrase.mood.clone(),
                         priority: rule.priority,
                         count: if count > 1 { Some(count) } else { None },
                         level: "info".to_string(),
@@ -1196,7 +1198,7 @@ impl Store {
                         has_detail: first.has_detail,
                         is_overdue: true,
                         rule_id: "due_or_overdue".to_string(),
-                        mood: rule.mood.clone(),
+                        mood: phrase.mood.clone(),
                         priority: rule.priority,
                         count: if count > 1 { Some(count) } else { None },
                         level: "warn".to_string(),
@@ -1252,7 +1254,7 @@ impl Store {
                                 has_detail: false,
                                 is_overdue: false,
                                 rule_id: "focus_too_long".to_string(),
-                                mood: rule.mood.clone(),
+                                mood: phrase.mood.clone(),
                                 priority: rule.priority,
                                 count: None,
                                 level: "info".to_string(),
@@ -1304,7 +1306,7 @@ impl Store {
                             has_detail: oldest.has_detail,
                             is_overdue: false,
                             rule_id: "untimed_backlog".to_string(),
-                            mood: rule.mood.clone(),
+                            mood: phrase.mood.clone(),
                             priority: rule.priority,
                             count: Some(cnt),
                             level: "info".to_string(),
@@ -1365,7 +1367,7 @@ impl Store {
                             has_detail: oldest.has_detail,
                             is_overdue: false,
                             rule_id: "long_task_stale".to_string(),
-                            mood: rule.mood.clone(),
+                            mood: phrase.mood.clone(),
                             priority: rule.priority,
                             count: if cnt > 1 { Some(cnt) } else { None },
                             level: "info".to_string(),
@@ -1442,7 +1444,7 @@ impl Store {
                                 has_detail: false,
                                 is_overdue: false,
                                 rule_id: "morning_briefing".to_string(),
-                                mood: rule.mood.clone(),
+                                mood: phrase.mood.clone(),
                                 priority: rule.priority,
                                 count: Some(todo_cnt + daily_cnt + overdue_cnt),
                                 level: "info".to_string(),
@@ -1494,7 +1496,7 @@ impl Store {
                             has_detail: first.has_detail,
                             is_overdue: false,
                             rule_id: "daily_evening_wrap".to_string(),
-                            mood: rule.mood.clone(),
+                            mood: phrase.mood.clone(),
                             priority: rule.priority,
                             count: Some(cnt),
                             level: "info".to_string(),
@@ -1549,7 +1551,7 @@ impl Store {
                             has_detail: false,
                             is_overdue: false,
                             rule_id: "bedtime_firm".to_string(),
-                            mood: rule.mood.clone(),
+                            mood: phrase.mood.clone(),
                             priority: rule.priority,
                             count: None,
                             level: "warn".to_string(),
@@ -1593,7 +1595,7 @@ impl Store {
                                 has_detail: false,
                                 is_overdue: false,
                                 rule_id: "bedtime_gentle".to_string(),
-                                mood: rule.mood.clone(),
+                                mood: phrase.mood.clone(),
                                 priority: rule.priority,
                                 count: Some(remaining_today_count),
                                 level: "info".to_string(),
@@ -1644,7 +1646,7 @@ impl Store {
                             has_detail: false,
                             is_overdue: false,
                             rule_id: "all_clear_celebrate".to_string(),
-                            mood: rule.mood.clone(),
+                            mood: phrase.mood.clone(),
                             priority: rule.priority,
                             count: Some(completed_today),
                             level: "info".to_string(),
@@ -1685,7 +1687,7 @@ impl Store {
                                 has_detail: false,
                                 is_overdue: false,
                                 rule_id: "idle_chatter".to_string(),
-                                mood: rule.mood.clone(),
+                                mood: phrase.mood.clone(),
                                 priority: rule.priority,
                                 count: None,
                                 level: "info".to_string(),
@@ -1762,7 +1764,7 @@ impl Store {
                 has_detail: false,
                 is_overdue: candidates.iter().any(|c| c.payload.is_overdue),
                 rule_id: "sleep_wake_digest".to_string(),
-                mood: "remind".to_string(),
+                mood: phrase.mood.clone(),
                 priority: min_prio,
                 count: Some(total),
                 level: if min_prio <= 1 {

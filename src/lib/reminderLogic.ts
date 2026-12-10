@@ -471,33 +471,116 @@ export function mergePhraseEntries(
   return result;
 }
 
+export const CORE_STATE_ORDER = ["idle", "focus", "remind", "pout", "sleep"] as const;
+
+export const CORE_STATE_LABELS: Record<string, string> = {
+  idle: "待机",
+  focus: "专注",
+  remind: "提醒",
+  pout: "傲娇",
+  sleep: "休息",
+};
+
+export interface PackStateOption {
+  value: string;
+  label: string;
+  isCustom: boolean;
+}
+
+/**
+ * Return ordered state options for a pack: core 5 slots first, followed by any custom states
+ * declared in `pack.states`. Works cleanly for both v1 and v2 packs.
+ */
+export function getPackStateOptions(pack?: PetPack | null): PackStateOption[] {
+  const coreSet = new Set<string>(CORE_STATE_ORDER);
+  const out: PackStateOption[] = CORE_STATE_ORDER.map((k) => ({
+    value: k,
+    label: pack?.states?.[k]?.label?.trim() || CORE_STATE_LABELS[k] || k,
+    isCustom: false,
+  }));
+  if (pack?.states) {
+    const customKeys = Object.keys(pack.states)
+      .map((k) => k.trim().toLowerCase())
+      .filter((k) => k && !coreSet.has(k))
+      .sort();
+    for (const k of customKeys) {
+      const spec = pack.states[k];
+      out.push({
+        value: k,
+        label: spec?.label?.trim() || k,
+        isCustom: true,
+      });
+    }
+  }
+  return out;
+}
+
+export function getMoodDisplayLabel(pack: PetPack | null | undefined, mood: string): string {
+  const key = (mood || "idle").trim().toLowerCase();
+  const fromPack = pack?.states?.[key]?.label?.trim();
+  if (fromPack) return fromPack;
+  return CORE_STATE_LABELS[key] || key || "待机";
+}
+
+/**
+ * Resolve media (`imageUrl`, `videoUrl`) for ANY requested core or custom state key.
+ * Follows `pack.states[cur].fallback` with cycle protection before falling back to legacy v1
+ * fields and finally `idle`.
+ */
 export function resolvePackMediaForMood(
   pack: PetPack,
   mood: PetMood,
-): { imageUrl?: string; videoUrl?: string } {
+): { imageUrl?: string; videoUrl?: string; resolvedState?: string } {
+  const req = (mood || "idle").trim().toLowerCase();
+  const idleFallbackImg = pack.states?.idle?.imageUrl ?? pack.chibiUrl;
+  const idleFallbackVid = pack.states?.idle?.videoUrl ?? pack.chibiVideoUrl;
+
+  if (pack.states && Object.keys(pack.states).length > 0) {
+    const visited = new Set<string>();
+    let cur = req;
+    for (let hop = 0; hop < 16; hop++) {
+      if (!cur || visited.has(cur)) break;
+      visited.add(cur);
+      const spec = pack.states[cur];
+      if (spec && (spec.imageUrl || spec.videoUrl)) {
+        return {
+          imageUrl: spec.imageUrl ?? idleFallbackImg,
+          videoUrl: spec.videoUrl ?? (spec.imageUrl ? undefined : idleFallbackVid),
+          resolvedState: cur,
+        };
+      }
+      if (spec?.fallback) {
+        cur = spec.fallback.trim().toLowerCase();
+        continue;
+      }
+      break;
+    }
+  }
+
+  // Legacy v1 flat chibi fields fallback
   const imageUrl =
-    mood === "focus"
-      ? pack.chibiFocusUrl ?? pack.chibiUrl
-      : mood === "remind"
-        ? pack.chibiRemindUrl ?? pack.chibiUrl
-        : mood === "sleep"
-          ? pack.chibiSleepUrl ?? pack.chibiUrl
-          : mood === "pout"
-            ? pack.chibiPoutUrl ?? pack.chibiUrl
-            : pack.chibiUrl;
+    req === "focus"
+      ? pack.chibiFocusUrl ?? idleFallbackImg
+      : req === "remind"
+        ? pack.chibiRemindUrl ?? idleFallbackImg
+        : req === "sleep"
+          ? pack.chibiSleepUrl ?? idleFallbackImg
+          : req === "pout"
+            ? pack.chibiPoutUrl ?? idleFallbackImg
+            : idleFallbackImg;
 
   const videoUrl =
-    mood === "focus"
-      ? pack.chibiFocusVideoUrl ?? (pack.chibiFocusUrl ? undefined : pack.chibiVideoUrl)
-      : mood === "remind"
-        ? pack.chibiRemindVideoUrl ?? (pack.chibiRemindUrl ? undefined : pack.chibiVideoUrl)
-        : mood === "sleep"
-          ? pack.chibiSleepVideoUrl ?? (pack.chibiSleepUrl ? undefined : pack.chibiVideoUrl)
-          : mood === "pout"
-            ? pack.chibiPoutVideoUrl ?? (pack.chibiPoutUrl ? undefined : pack.chibiVideoUrl)
-            : pack.chibiVideoUrl;
+    req === "focus"
+      ? pack.chibiFocusVideoUrl ?? (pack.chibiFocusUrl ? undefined : idleFallbackVid)
+      : req === "remind"
+        ? pack.chibiRemindVideoUrl ?? (pack.chibiRemindUrl ? undefined : idleFallbackVid)
+        : req === "sleep"
+          ? pack.chibiSleepVideoUrl ?? (pack.chibiSleepUrl ? undefined : idleFallbackVid)
+          : req === "pout"
+            ? pack.chibiPoutVideoUrl ?? (pack.chibiPoutUrl ? undefined : idleFallbackVid)
+            : idleFallbackVid;
 
-  return { imageUrl, videoUrl };
+  return { imageUrl, videoUrl, resolvedState: req };
 }
 
 export function buildLivePreviewBubble(

@@ -74,6 +74,9 @@ export interface PhraseEntry {
   category_id: string;
   text: string;
   default_text: string | null;
+  mood?: PetMood;
+  default_mood?: PetMood | null;
+  source?: "system" | "pack" | "user" | string;
   is_custom: boolean;
   is_modified: boolean;
   allow_add_delete: boolean;
@@ -99,7 +102,7 @@ async function tauriInvoke<T>(cmd: string, args?: Record<string, unknown>): Prom
 const REMINDER_PREVIEW_KEY = "vetrobox_reminder_preview_v1";
 const PHRASE_PREVIEW_KEY = "vetrobox_phrase_preview_v1";
 
-const DEFAULT_PERSONAS = ["default-prism", "dafeiyu", "hajimi", "daxiaojie", "xiaobailong"];
+const DEFAULT_PERSONAS = ["default-prism"];
 
 export const DEFAULT_REMINDER_GLOBAL: ReminderGlobalConfig = {
   intensity: "moderate",
@@ -726,12 +729,14 @@ export const reminderApi = {
     personaId: string,
     categoryId: string,
     text: string,
+    mood?: PetMood | null,
   ): Promise<PhraseEntry> {
     if (isTauri()) {
       return tauriInvoke<PhraseEntry>("add_pet_phrase", {
         personaId,
         categoryId,
         text,
+        mood: mood ?? null,
       });
     }
     const catalog = clone(loadPreviewPhrases(personaId));
@@ -742,12 +747,16 @@ export const reminderApi = {
     }
     const check = validatePhraseTemplate(text, cat.vars, cat.required_vars);
     if (!check.ok) throw new Error(check.errors[0] ?? "语句格式不合法");
+    const resolvedMood = mood?.trim().toLowerCase() || cat.mood;
     const entry: PhraseEntry = {
       id: `${personaId}:${categoryId}:custom-${Date.now().toString(36)}`,
       persona_id: personaId,
       category_id: categoryId,
       text: text.trim(),
       default_text: null,
+      mood: resolvedMood,
+      default_mood: cat.mood,
+      source: "user",
       is_custom: true,
       is_modified: false,
       allow_add_delete: true,
@@ -759,9 +768,17 @@ export const reminderApi = {
     return clone(entry);
   },
 
-  async updatePetPhrase(phraseId: string, text: string): Promise<PhraseEntry> {
+  async updatePetPhrase(
+    phraseId: string,
+    text: string,
+    mood?: PetMood | null,
+  ): Promise<PhraseEntry> {
     if (isTauri()) {
-      return tauriInvoke<PhraseEntry>("update_pet_phrase", { phraseId, text });
+      return tauriInvoke<PhraseEntry>("update_pet_phrase", {
+        phraseId,
+        text,
+        mood: mood ?? null,
+      });
     }
     const catalog = clone(loadPreviewPhrases());
     const idx = catalog.phrases.findIndex((p) => p.id === phraseId);
@@ -770,10 +787,14 @@ export const reminderApi = {
     const check = validatePhraseTemplate(text, cur.vars, cur.required_vars);
     if (!check.ok) throw new Error(check.errors[0] ?? "语句格式不合法");
     const trimmed = text.trim();
+    const nextMood = mood?.trim().toLowerCase() || cur.mood || "idle";
+    const defMood = cur.default_mood ?? cur.mood ?? "idle";
     const next: PhraseEntry = {
       ...cur,
       text: trimmed,
-      is_modified: !cur.is_custom && trimmed !== cur.default_text,
+      mood: nextMood,
+      source: "user",
+      is_modified: !cur.is_custom && (trimmed !== cur.default_text || nextMood !== defMood),
     };
     catalog.phrases[idx] = next;
     savePreviewPhrases(catalog);

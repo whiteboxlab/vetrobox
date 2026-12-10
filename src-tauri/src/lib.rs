@@ -47,66 +47,6 @@ struct AppState {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PackBackground {
-    pub id: String,
-    pub label: String,
-    pub file: String,
-    #[serde(default)]
-    pub video: Option<String>,
-    #[serde(default)]
-    pub object_position: Option<String>,
-    #[serde(default)]
-    pub data_url: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PetPackManifest {
-    pub id: String,
-    pub name: String,
-    #[serde(default)]
-    pub subtitle: String,
-    #[serde(default)]
-    pub accent: String,
-    #[serde(default)]
-    pub accent_secondary: Option<String>,
-    #[serde(default)]
-    pub renderer: String, // "image" | "sprite" | "video" | "prism" | "live2d"
-    #[serde(default)]
-    pub credit: String,
-    #[serde(default)]
-    pub license: String,
-    #[serde(default)]
-    pub chibi: Option<String>,
-    #[serde(default)]
-    pub avatar: Option<String>,
-    #[serde(default)]
-    pub chibi_focus: Option<String>,
-    #[serde(default)]
-    pub chibi_remind: Option<String>,
-    #[serde(default)]
-    pub chibi_sleep: Option<String>,
-    #[serde(default)]
-    pub chibi_pout: Option<String>,
-    #[serde(default)]
-    pub chibi_video: Option<String>,
-    #[serde(default)]
-    pub chibi_focus_video: Option<String>,
-    #[serde(default)]
-    pub chibi_remind_video: Option<String>,
-    #[serde(default)]
-    pub chibi_sleep_video: Option<String>,
-    #[serde(default)]
-    pub chibi_pout_video: Option<String>,
-    #[serde(default)]
-    pub portrait: Option<String>,
-    #[serde(default)]
-    pub backgrounds: Vec<PackBackground>,
-    /// Populated at runtime with resolved absolute path (not persisted).
-    #[serde(default)]
-    pub root_dir: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WallpaperInfo {
     pub path: Option<String>,
     pub data_url: Option<String>,
@@ -579,10 +519,11 @@ fn add_pet_phrase(
     persona_id: String,
     category_id: String,
     text: String,
+    mood: Option<String>,
 ) -> std::result::Result<PhraseEntry, String> {
     let mut s = state.store.lock().map_err(err_str)?;
     let entry = s
-        .add_pet_phrase(&persona_id, &category_id, &text)
+        .add_pet_phrase_with_mood(&persona_id, &category_id, &text, mood.as_deref())
         .map_err(err_str)?;
     let _ = app.emit("vetrobox://settings-changed", &entry);
     Ok(entry)
@@ -594,9 +535,12 @@ fn update_pet_phrase(
     state: State<'_, AppState>,
     phrase_id: String,
     text: String,
+    mood: Option<String>,
 ) -> std::result::Result<PhraseEntry, String> {
     let mut s = state.store.lock().map_err(err_str)?;
-    let entry = s.update_pet_phrase(&phrase_id, &text).map_err(err_str)?;
+    let entry = s
+        .update_pet_phrase_with_mood(&phrase_id, &text, mood.as_deref())
+        .map_err(err_str)?;
     let _ = app.emit("vetrobox://settings-changed", &entry);
     Ok(entry)
 }
@@ -666,8 +610,7 @@ fn pet_say(
         return Err("message cannot be empty".to_string());
     }
     let clean_mood = match mood.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(m) if matches!(m, "idle" | "focus" | "remind" | "pout" | "sleep") => Some(m.to_string()),
-        Some(other) => return Err(format!("invalid mood '{other}'")),
+        Some(m) => Some(validate_state_key(m).map_err(err_str)?),
         None => Some("idle".to_string()),
     };
     let clean_level = match level.as_deref().map(str::trim).unwrap_or("info") {
@@ -1192,28 +1135,7 @@ fn get_wallpaper() -> WallpaperInfo {
 fn list_local_packs(state: State<'_, AppState>) -> std::result::Result<Vec<PetPackManifest>, String> {
     let root = packs_dir(&state.data_dir);
     let _ = std::fs::create_dir_all(&root);
-    let mut out = Vec::new();
-    let Ok(entries) = std::fs::read_dir(&root) else {
-        return Ok(out);
-    };
-    for ent in entries.flatten() {
-        let dir = ent.path();
-        if !dir.is_dir() {
-            continue;
-        }
-        let manifest_path = dir.join("pack.json");
-        if !manifest_path.exists() {
-            continue;
-        }
-        if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
-            if let Ok(mut m) = serde_json::from_str::<PetPackManifest>(&raw) {
-                m.root_dir = Some(dir.display().to_string());
-                out.push(m);
-            }
-        }
-    }
-    out.sort_by(|a, b| a.id.cmp(&b.id));
-    Ok(out)
+    Ok(load_installed_packs(&root))
 }
 
 fn mime_for_pack_path(rel_path: &str) -> &'static str {
@@ -1710,6 +1632,12 @@ fn spawn_ipc_server(
                 .unwrap_or(true);
             if allow {
                 let _ = app_cb.emit("vetrobox://signal-arrived", sig.as_ref());
+            }
+        }
+        host_platform::HostNotify::PacksChanged { pack_id, message } => {
+            let _ = app_cb.emit("vetrobox://packs-changed", &pack_id);
+            if let Some(msg) = message {
+                emit_db_changed(&app_cb, "pack", Some(msg), pack_id);
             }
         }
     });

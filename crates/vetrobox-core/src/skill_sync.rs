@@ -16,7 +16,19 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub const EMBEDDED_SKILL_MD: &str = include_str!("../../../skills/vetrobox/SKILL.md");
-pub const CURRENT_CORE_VER: u32 = 3;
+pub const EMBEDDED_CLI_REF_MD: &str = include_str!("../../../skills/vetrobox/references/cli-reference.md");
+pub const EMBEDDED_PACK_AUTHORING_MD: &str =
+    include_str!("../../../skills/vetrobox/references/pack-authoring.md");
+pub const EMBEDDED_PACK_SCHEMA_JSON: &str =
+    include_str!("../../../skills/vetrobox/references/pack-schema.json");
+
+pub const EMBEDDED_SKILL_REFS: &[(&str, &str)] = &[
+    ("references/cli-reference.md", EMBEDDED_CLI_REF_MD),
+    ("references/pack-authoring.md", EMBEDDED_PACK_AUTHORING_MD),
+    ("references/pack-schema.json", EMBEDDED_PACK_SCHEMA_JSON),
+];
+
+pub const CURRENT_CORE_VER: u32 = 4;
 
 const CORE_START_PREFIX: &str = "<!-- vetrobox:core:start";
 const CORE_END: &str = "<!-- vetrobox:core:end -->";
@@ -428,6 +440,66 @@ pub fn is_skill_up_to_date(existing: &str, modules: &[ModuleRecord]) -> bool {
     existing.contains(&expected_core) && existing.contains(&expected_mods) && desc_quoted
 }
 
+/// Checks whether an installed `SKILL.md` AND all companion progressive `references/*` files
+/// match the current embedded version and enabled modules hash.
+pub fn is_skill_dir_up_to_date(skill_md_path: &Path, modules: &[ModuleRecord]) -> bool {
+    let Ok(existing) = std::fs::read_to_string(skill_md_path) else {
+        return false;
+    };
+    if !is_skill_up_to_date(&existing, modules) {
+        return false;
+    }
+    let Some(skill_dir) = skill_md_path.parent() else {
+        return false;
+    };
+    for (rel, expected_body) in EMBEDDED_SKILL_REFS {
+        let ref_path = skill_dir.join(rel);
+        let Ok(actual) = std::fs::read_to_string(&ref_path) else {
+            return false;
+        };
+        if actual.replace("\r\n", "\n") != expected_body.replace("\r\n", "\n") {
+            return false;
+        }
+    }
+    true
+}
+
+/// Atomically write `SKILL.md` (preserving user notes outside markers) AND every embedded
+/// progressive `references/*` file in the same skill directory.
+pub fn write_skill_directory(skill_md_path: &Path, modules: &[ModuleRecord]) -> std::io::Result<()> {
+    let existing = std::fs::read_to_string(skill_md_path).ok();
+    let (rendered, _) = render_skill_md(existing.as_deref(), modules);
+    atomic_write_file(skill_md_path, &rendered)?;
+    if let Some(skill_dir) = skill_md_path.parent() {
+        for (rel, body) in EMBEDDED_SKILL_REFS {
+            let ref_path = skill_dir.join(rel);
+            atomic_write_file(&ref_path, body)?;
+        }
+    }
+    Ok(())
+}
+
+/// Cleanly remove `SKILL.md`, all managed `references/*` files, and empty `references/` + `vetrobox/` folders.
+pub fn remove_skill_directory(skill_md_path: &Path) -> std::io::Result<()> {
+    if skill_md_path.exists() {
+        std::fs::remove_file(skill_md_path)?;
+    }
+    if let Some(skill_dir) = skill_md_path.parent() {
+        for (rel, _) in EMBEDDED_SKILL_REFS {
+            let ref_path = skill_dir.join(rel);
+            if ref_path.is_file() {
+                let _ = std::fs::remove_file(&ref_path);
+            }
+        }
+        let refs_dir = skill_dir.join("references");
+        if refs_dir.is_dir() {
+            let _ = std::fs::remove_dir(&refs_dir);
+        }
+        let _ = std::fs::remove_dir(skill_dir);
+    }
+    Ok(())
+}
+
 /// Windows watcher-safe atomic write (temp file in same folder + retry rename + copy fallback).
 pub fn atomic_write_file(path: &Path, content: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
@@ -498,19 +570,11 @@ pub fn sync_all_installed_clients_with_custom(
             skipped_clients.push(spec.slug.to_string());
             continue;
         }
-        let existing = match std::fs::read_to_string(&path) {
-            Ok(s) => s,
-            Err(e) => {
-                warnings.push(format!("读取 {} 技能失败：{e}", spec.name));
-                continue;
-            }
-        };
-        if is_skill_up_to_date(&existing, modules) {
+        if is_skill_dir_up_to_date(&path, modules) {
             synced_clients.push(spec.slug.to_string());
             continue;
         }
-        let (rendered, _) = render_skill_md(Some(&existing), modules);
-        match atomic_write_file(&path, &rendered) {
+        match write_skill_directory(&path, modules) {
             Ok(()) => synced_clients.push(spec.slug.to_string()),
             Err(e) => warnings.push(format!("更新 {} 技能失败：{e}", spec.name)),
         }
@@ -523,19 +587,11 @@ pub fn sync_all_installed_clients_with_custom(
         if !path.is_file() {
             continue;
         }
-        let existing = match std::fs::read_to_string(&path) {
-            Ok(s) => s,
-            Err(e) => {
-                warnings.push(format!("读取自定义目录 {} 失败：{e}", path.display()));
-                continue;
-            }
-        };
-        if is_skill_up_to_date(&existing, modules) {
+        if is_skill_dir_up_to_date(&path, modules) {
             synced_clients.push(format!("custom:{raw_dir}"));
             continue;
         }
-        let (rendered, _) = render_skill_md(Some(&existing), modules);
-        match atomic_write_file(&path, &rendered) {
+        match write_skill_directory(&path, modules) {
             Ok(()) => synced_clients.push(format!("custom:{raw_dir}")),
             Err(e) => warnings.push(format!("更新自定义目录 {} 失败：{e}", path.display())),
         }

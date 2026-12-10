@@ -3,6 +3,8 @@ import { api, isTauri } from "./lib/api";
 import { DEFAULT_PRISM_PACK } from "./lib/demoSeed";
 import { syncLiquidGlassFilters } from "./lib/liquidGlass";
 import { formatOverdueAgo, getCharacterVoice } from "./lib/petDialogue";
+import { reminderApi, type PhraseEntry } from "./lib/reminderApi";
+import { resolvePackMediaForMood } from "./lib/reminderLogic";
 import { isNightSleepHour, PetSignalRouter } from "./lib/signalRouter";
 import {
   PetNotificationArbiter,
@@ -65,6 +67,22 @@ export default function PetApp() {
   petVisibleRef.current = petVisible;
   const packRef = useRef<PetPack>(DEFAULT_PRISM_PACK);
   packRef.current = pack;
+  const packPhrasesRef = useRef<PhraseEntry[]>([]);
+
+  useEffect(() => {
+    let alive = true;
+    reminderApi
+      .listPetPhrases(pack.id, null)
+      .then((res) => {
+        if (alive) packPhrasesRef.current = res.phrases;
+      })
+      .catch(() => {
+        if (alive) packPhrasesRef.current = [];
+      });
+    return () => {
+      alive = false;
+    };
+  }, [pack.id]);
   const bootRef = useRef<BootstrapPayload | null>(null);
   const bubbleStateRef = useRef<PetBubbleState | null>(null);
   bubbleStateRef.current = bubble;
@@ -300,7 +318,7 @@ export default function PetApp() {
     });
     if (decision.action === "none") return;
 
-    const voice = getCharacterVoice(packRef.current.id);
+    const voice = getCharacterVoice(packRef.current.id, packPhrasesRef.current);
     triggerBounce();
 
     if (decision.action === "show_single") {
@@ -410,7 +428,7 @@ export default function PetApp() {
 
       if (decision.action === "show_alert") {
         const modLabel = sig.module_label || mod?.manifest.name || sig.module_id;
-        const voice = getCharacterVoice(packRef.current.id);
+        const voice = getCharacterVoice(packRef.current.id, packPhrasesRef.current);
         const primaryAct = sig.actions[0];
         submitArbiterBubble(
           1,
@@ -486,7 +504,7 @@ export default function PetApp() {
         if (!isTauri()) {
           const params = new URLSearchParams(window.location.search);
           const qMood = params.get("mood");
-          const voice = getCharacterVoice(active.id);
+          const voice = getCharacterVoice(active.id, packPhrasesRef.current);
           if (qMood === "remind") {
             presentBubble(
               {
@@ -632,7 +650,7 @@ export default function PetApp() {
           if (msg) {
             if (msg.includes("跳过")) {
               const titleMatch = msg.match(/「(.+?)」/);
-              const voice = getCharacterVoice(packRef.current.id);
+              const voice = getCharacterVoice(packRef.current.id, packPhrasesRef.current);
               submitArbiterBubble(
                 4,
                 {
@@ -677,7 +695,7 @@ export default function PetApp() {
             dirtyRef.current = true;
             return;
           }
-          const voice = getCharacterVoice(packRef.current.id);
+          const voice = getCharacterVoice(packRef.current.id, packPhrasesRef.current);
           const resolvedMood: PetMood =
             payload.mood ?? (payload.is_overdue ? "pout" : "remind");
 
@@ -793,28 +811,7 @@ export default function PetApp() {
   }, []);
 
   const mood: PetMood = overrideMood ?? baseMood;
-
-  const imgSrc =
-    mood === "focus"
-      ? pack.chibiFocusUrl ?? pack.chibiUrl
-      : mood === "remind"
-        ? pack.chibiRemindUrl ?? pack.chibiUrl
-        : mood === "sleep"
-          ? pack.chibiSleepUrl ?? pack.chibiUrl
-          : mood === "pout"
-            ? pack.chibiPoutUrl ?? pack.chibiUrl
-            : pack.chibiUrl;
-
-  const videoSrc =
-    mood === "focus"
-      ? pack.chibiFocusVideoUrl ?? (pack.chibiFocusUrl ? undefined : pack.chibiVideoUrl)
-      : mood === "remind"
-        ? pack.chibiRemindVideoUrl ?? (pack.chibiRemindUrl ? undefined : pack.chibiVideoUrl)
-        : mood === "sleep"
-          ? pack.chibiSleepVideoUrl ?? (pack.chibiSleepUrl ? undefined : pack.chibiVideoUrl)
-          : mood === "pout"
-            ? pack.chibiPoutVideoUrl ?? (pack.chibiPoutUrl ? undefined : pack.chibiVideoUrl)
-            : pack.chibiVideoUrl;
+  const { imageUrl: imgSrc, videoUrl: videoSrc } = resolvePackMediaForMood(pack, mood);
 
   // In Tauri, trust authoritative Rust window visibility
   const isActive = isTauri() ? petVisible : !docHidden;
@@ -1158,7 +1155,7 @@ export default function PetApp() {
     soothedUntilRef.current = Date.now() + SOOTHE_COOLDOWN_MS;
     setBaseMood(isNightSleepHour() ? "sleep" : "idle");
     triggerBounce();
-    const voice = getCharacterVoice(packRef.current.id);
+    const voice = getCharacterVoice(packRef.current.id, packPhrasesRef.current);
     presentBubble({ kind: "chat", message: voice.sootheReply, autoHideMs: 4600 }, "idle");
   }, [presentBubble, triggerBounce]);
 
@@ -1166,7 +1163,7 @@ export default function PetApp() {
     triggerBounce();
     const now = Date.now();
     pokeTimesRef.current = [...pokeTimesRef.current.filter((t) => now - t < 10_000), now];
-    const voice = getCharacterVoice(packRef.current.id);
+    const voice = getCharacterVoice(packRef.current.id, packPhrasesRef.current);
     if (pokeTimesRef.current.length >= 3) {
       pokeTimesRef.current = [];
       presentBubble(

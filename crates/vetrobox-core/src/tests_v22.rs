@@ -401,10 +401,12 @@ fn concurrent_6_threads_parallel_focus_and_settlement_zero_corruption() {
 // ============================================================================
 
 #[test]
-fn embedded_pet_phrases_json_valid_all_5_personas_19_categories_and_60_plus_each() {
+fn embedded_pet_phrases_json_is_pure_mit_default_prism_19_categories_and_60_plus_phrases() {
     let schema = default_phrase_schema();
     assert_eq!(schema.schema_version, 1);
-    assert_eq!(schema.personas.len(), 5);
+    // Open-source MIT main repo MUST embed ONLY the neutral `default-prism` fallback (zero third-party personas!)
+    assert_eq!(schema.personas, vec!["default-prism".to_string()]);
+    assert_eq!(schema.phrases.len(), 1);
     assert_eq!(schema.categories.len(), 19);
 
     let mut all_ids = HashSet::new();
@@ -454,34 +456,34 @@ fn phrase_library_enforces_conditional_vs_general_permissions_and_template_valid
 
     // Conditional rule `before_due`: add & delete MUST be rejected!
     assert!(s
-        .add_pet_phrase("dafeiyu", "before_due", "「{title}」快到了")
+        .add_pet_phrase("demo-cat", "before_due", "「{title}」快到了")
         .is_err());
-    assert!(s.delete_pet_phrase("dafeiyu:before_due:1").is_err());
+    assert!(s.delete_pet_phrase("demo-cat:before_due:1").is_err());
 
     // Template validation rejects missing required var, unknown var, unclosed brace, control chars
     assert!(s
-        .update_pet_phrase("dafeiyu:before_due:1", "还有 {minutes} 分钟")
+        .update_pet_phrase("demo-cat:before_due:1", "还有 {minutes} 分钟")
         .is_err());
     assert!(s
-        .update_pet_phrase("dafeiyu:before_due:1", "「{title}」{unknown_var}")
+        .update_pet_phrase("demo-cat:before_due:1", "「{title}」{unknown_var}")
         .is_err());
     assert!(s
-        .update_pet_phrase("dafeiyu:before_due:1", "「{title}」未闭合 {minutes")
+        .update_pet_phrase("demo-cat:before_due:1", "「{title}」未闭合 {minutes")
         .is_err());
     assert!(s
-        .update_pet_phrase("dafeiyu:before_due:1", "「{title}」\n换行禁止")
+        .update_pet_phrase("demo-cat:before_due:1", "「{title}」\n换行禁止")
         .is_err());
 
     // Valid edit on conditional rule persists across restart & resets cleanly
     let edited = s
-        .update_pet_phrase("dafeiyu:before_due:1", "自定义提醒：「{title}」剩 {minutes} 分！")
+        .update_pet_phrase("demo-cat:before_due:1", "自定义提醒：「{title}」剩 {minutes} 分！")
         .unwrap();
     assert!(edited.is_modified);
     assert!(!edited.is_custom);
 
     // General category `idle_chatter`: add, edit, delete custom, delete default tombstone, reset!
     let added = s
-        .add_pet_phrase("dafeiyu", "idle_chatter", "记得喝口温水呀")
+        .add_pet_phrase("demo-cat", "idle_chatter", "记得喝口温水呀")
         .unwrap();
     assert!(added.is_custom);
     let added_edit = s
@@ -490,37 +492,37 @@ fn phrase_library_enforces_conditional_vs_general_permissions_and_template_valid
     assert_eq!(added_edit.text, "记得喝口温水并眨眨眼");
 
     // Tombstone a default general phrase
-    assert!(s.delete_pet_phrase("dafeiyu:idle_chatter:1").unwrap());
+    assert!(s.delete_pet_phrase("demo-cat:idle_chatter:1").unwrap());
 
     drop(s);
     let mut s = Store::open_dir(&dir).unwrap();
     let cat_before = s
-        .list_pet_phrases(Some("dafeiyu"), Some("before_due"))
+        .list_pet_phrases(Some("demo-cat"), Some("before_due"))
         .unwrap();
     assert!(cat_before
         .phrases
         .iter()
-        .any(|p| p.id == "dafeiyu:before_due:1" && p.text.contains("自定义提醒") && p.is_modified));
+        .any(|p| p.id == "demo-cat:before_due:1" && p.text.contains("自定义提醒") && p.is_modified));
 
     let cat_idle = s
-        .list_pet_phrases(Some("dafeiyu"), Some("idle_chatter"))
+        .list_pet_phrases(Some("demo-cat"), Some("idle_chatter"))
         .unwrap();
-    assert!(!cat_idle.phrases.iter().any(|p| p.id == "dafeiyu:idle_chatter:1"));
+    assert!(!cat_idle.phrases.iter().any(|p| p.id == "demo-cat:idle_chatter:1"));
     assert!(cat_idle.phrases.iter().any(|p| p.id == added.id));
 
     // Delete custom phrase
     assert!(s.delete_pet_phrase(&added.id).unwrap());
 
     // Reset all overrides restores both modified conditional and tombstoned general default
-    let restored = s.reset_pet_phrases(Some("dafeiyu"), None, None).unwrap();
+    let restored = s.reset_pet_phrases(Some("demo-cat"), None, None).unwrap();
     assert!(restored >= 2);
     let cat_idle_after = s
-        .list_pet_phrases(Some("dafeiyu"), Some("idle_chatter"))
+        .list_pet_phrases(Some("demo-cat"), Some("idle_chatter"))
         .unwrap();
     assert!(cat_idle_after
         .phrases
         .iter()
-        .any(|p| p.id == "dafeiyu:idle_chatter:1"));
+        .any(|p| p.id == "demo-cat:idle_chatter:1"));
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1190,4 +1192,342 @@ fn multi_rule_burst_paces_strictly_one_per_tick_and_respects_90s_gap() {
         .unwrap();
     assert_eq!(tick4.len(), 1);
     assert_eq!(tick4[0].rule_id, "morning_briefing");
+}
+
+// ============================================================================
+// VetroPack v2 Decoupling, 3-Layer Phrase Overlay & Progressive Skill Tests
+// ============================================================================
+
+#[test]
+fn vetropack_v2_minimal_one_image_and_v1_legacy_compat() {
+    let tmp = temp_db_dir("pack-v2-min");
+    let src_min = tmp.join("minimal-cat");
+    std::fs::create_dir_all(&src_min).unwrap();
+    std::fs::write(src_min.join("chibi_idle.png"), b"\x89PNG\r\n\x1a\nfake").unwrap();
+    std::fs::write(
+        src_min.join("pack.json"),
+        serde_json::json!({
+            "schema_version": 2,
+            "id": "minimal-cat",
+            "name": "极简猫",
+            "states": {
+                "idle": { "label": "待机", "image": "chibi_idle.png" }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let rep = validate_pack_path(&src_min, true);
+    assert!(rep.ok, "1-image minimal pack must pass strict validation: {:?}", rep);
+    assert!(rep.errors.is_empty());
+    assert!(rep.warnings.is_empty());
+
+    let packs_root = tmp.join("packs");
+    let installed = install_pack_from_path(&src_min, &packs_root).unwrap();
+    assert_eq!(installed.id, "minimal-cat");
+    assert_eq!(installed.resolve_state_key("focus"), "idle");
+    assert_eq!(installed.resolve_state_key("nonexistent"), "idle");
+
+    // Legacy v1 flat pack.json auto-normalizes into states
+    let src_v1 = tmp.join("legacy-fox");
+    std::fs::create_dir_all(&src_v1).unwrap();
+    std::fs::write(src_v1.join("chibi.png"), b"\x89PNG\r\n\x1a\n1").unwrap();
+    std::fs::write(src_v1.join("chibi_pout.png"), b"\x89PNG\r\n\x1a\n2").unwrap();
+    std::fs::write(
+        src_v1.join("pack.json"),
+        serde_json::json!({
+            "id": "legacy-fox",
+            "name": "旧版小狐狸",
+            "chibi": "chibi.png",
+            "chibi_pout": "chibi_pout.png"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let rep_v1 = validate_pack_path(&src_v1, true);
+    assert!(rep_v1.ok, "v1 flat pack must still validate cleanly: {:?}", rep_v1);
+    let v1_inst = install_pack_from_path(&src_v1, &packs_root).unwrap();
+    assert_eq!(v1_inst.resolve_state_key("pout"), "pout");
+    assert_eq!(v1_inst.resolve_state_key("sleep"), "idle");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn vetropack_v2_custom_states_event_moods_three_layer_overlay_and_upgrade_preservation() {
+    let dir = temp_db_dir("pack-v2-overlay");
+    let mut s = Store::open_dir(&dir).unwrap();
+    let pack_src = dir.join("src-orange-cat");
+    std::fs::create_dir_all(&pack_src).unwrap();
+    for f in ["idle.png", "remind.png", "coffee.png", "celebrate.png"] {
+        std::fs::write(pack_src.join(f), b"\x89PNG\r\n\x1a\nimg").unwrap();
+    }
+    std::fs::write(
+        pack_src.join("pack.json"),
+        serde_json::json!({
+            "schema_version": 2,
+            "id": "orange-cat",
+            "name": "橘总",
+            "subtitle": "毒舌橘猫架构师",
+            "accent": "#F59E0B",
+            "states": {
+                "idle": { "label": "待机", "image": "idle.png" },
+                "remind": { "label": "提醒", "image": "remind.png", "fallback": "idle" },
+                "coffee": { "label": "端咖啡", "image": "coffee.png", "fallback": "idle" },
+                "celebrate": { "label": "撒花庆祝", "image": "celebrate.png", "fallback": "remind" }
+            },
+            "event_moods": {
+                "all_clear_celebrate": "celebrate",
+                "due_or_overdue": "coffee"
+            },
+            "phrases_file": "phrases.json"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        pack_src.join("phrases.json"),
+        serde_json::json!({
+            "schema_version": 2,
+            "categories": {
+                "before_due": [
+                    { "id": "1", "text": "喵，「{title}」还剩 {minutes} 分钟，别磨蹭。", "mood": "remind" }
+                ],
+                "idle_chatter": [
+                    { "id": "1", "text": "去倒杯美式再写代码吧。", "mood": "coffee" },
+                    "趴在键盘边替你盯进度呢。"
+                ]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let v_rep = validate_pack_path(&pack_src, true);
+    assert!(v_rep.ok, "valid custom-state v2 pack failed: {:?}", v_rep);
+    assert_eq!(v_rep.summary.custom_state_keys, vec!["celebrate", "coffee"]);
+
+    install_pack_from_path(&pack_src, &s.packs_dir()).unwrap();
+
+    // Dynamic persona discovery includes orange-cat alongside default-prism
+    let all_cat = s.list_pet_phrases(None, Some("before_due")).unwrap();
+    assert!(all_cat.personas.contains(&"default-prism".to_string()));
+    assert!(all_cat.personas.contains(&"orange-cat".to_string()));
+
+    // Layer 1 (pack phrases.json) overrides before_due & idle_chatter with custom mood
+    let bd = s
+        .list_pet_phrases(Some("orange-cat"), Some("before_due"))
+        .unwrap();
+    assert_eq!(bd.phrases.len(), 1);
+    assert_eq!(bd.phrases[0].source, "pack");
+    assert!(bd.phrases[0].text.contains("喵，"));
+
+    let ic = s
+        .list_pet_phrases(Some("orange-cat"), Some("idle_chatter"))
+        .unwrap();
+    assert_eq!(ic.phrases.len(), 2);
+    assert_eq!(ic.phrases[0].mood, "coffee");
+    assert_eq!(ic.phrases[1].mood, "idle");
+
+    // Unspecified category (all_clear_celebrate) inherits Layer 0 text + pack event_moods (`celebrate`)!
+    let acc = s
+        .list_pet_phrases(Some("orange-cat"), Some("all_clear_celebrate"))
+        .unwrap();
+    assert!(!acc.phrases.is_empty());
+    assert_eq!(acc.phrases[0].source, "system");
+    assert_eq!(acc.phrases[0].mood, "celebrate");
+
+    // Test reminder picks up custom pack mood (`celebrate` & `coffee`)
+    let test_acc = s
+        .build_test_reminder("all_clear_celebrate", Some("orange-cat"))
+        .unwrap();
+    assert_eq!(test_acc.mood, "celebrate");
+    let test_ov = s
+        .build_test_reminder("due_or_overdue", Some("orange-cat"))
+        .unwrap();
+    assert_eq!(test_ov.mood, "coffee");
+
+    // Layer 2 (user SQLite edit with custom mood) overrides Layer 1 and SURVIVES pack upgrade!
+    let edited = s
+        .update_pet_phrase_with_mood(
+            "orange-cat:before_due:1",
+            "主人手改：「{title}」还有 {minutes} 分钟！",
+            Some("celebrate"),
+        )
+        .unwrap();
+    assert_eq!(edited.source, "user");
+    assert_eq!(edited.mood, "celebrate");
+    assert!(edited.is_modified);
+
+    // Upgrade pack v2.1 phrases.json on disk -> user's edit MUST remain intact!
+    std::fs::write(
+        s.packs_dir().join("orange-cat").join("phrases.json"),
+        serde_json::json!({
+            "schema_version": 2,
+            "categories": {
+                "before_due": [
+                    { "id": "1", "text": "v2.1 官改：「{title}」剩 {minutes} 分。", "mood": "remind" }
+                ]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let after_upgrade = s
+        .list_pet_phrases(Some("orange-cat"), Some("before_due"))
+        .unwrap();
+    assert_eq!(after_upgrade.phrases[0].text, "主人手改：「{title}」还有 {minutes} 分钟！");
+    assert_eq!(after_upgrade.phrases[0].mood, "celebrate");
+
+    // Reset reverts to upgraded Layer 1 pack phrases.json (NOT default-prism!)
+    s.reset_pet_phrases(Some("orange-cat"), Some("before_due"), None)
+        .unwrap();
+    let after_reset = s
+        .list_pet_phrases(Some("orange-cat"), Some("before_due"))
+        .unwrap();
+    assert_eq!(after_reset.phrases[0].text, "v2.1 官改：「{title}」剩 {minutes} 分。");
+    assert_eq!(after_reset.phrases[0].mood, "remind");
+    assert_eq!(after_reset.phrases[0].source, "pack");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn vetropack_v2_adversarial_validator_rejects_cycles_zip_slip_missing_files_and_bad_vars() {
+    let tmp = temp_db_dir("pack-v2-adv");
+
+    // 1. Cycle in state fallback (`a -> b -> a`) + missing asset + bad phrase template var
+    let bad_dir = tmp.join("bad-pack");
+    std::fs::create_dir_all(&bad_dir).unwrap();
+    std::fs::write(bad_dir.join("idle.png"), b"png").unwrap();
+    std::fs::write(
+        bad_dir.join("pack.json"),
+        serde_json::json!({
+            "schema_version": 2,
+            "id": "bad-pack",
+            "name": "坏包",
+            "states": {
+                "idle": { "image": "idle.png" },
+                "a": { "fallback": "b" },
+                "b": { "fallback": "a" },
+                "ghost": { "image": "does_not_exist.png" }
+            },
+            "phrases_file": "phrases.json"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        bad_dir.join("phrases.json"),
+        serde_json::json!({
+            "schema_version": 2,
+            "categories": {
+                "before_due": ["漏掉了必填标题 {minutes}"],
+                "idle_chatter": ["非法变量 {nope}"]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let rep = validate_pack_path(&bad_dir, false);
+    assert!(!rep.ok);
+    let codes: HashSet<&str> = rep.errors.iter().map(|e| e.code.as_str()).collect();
+    assert!(codes.contains("FALLBACK_CYCLE"), "expected FALLBACK_CYCLE in {codes:?}");
+    assert!(codes.contains("MISSING_ASSET_FILE"), "expected MISSING_ASSET_FILE in {codes:?}");
+    assert!(codes.contains("INVALID_PHRASE_TEMPLATE"), "expected INVALID_PHRASE_TEMPLATE in {codes:?}");
+
+    // Runtime resolve_state_key MUST terminate cleanly at "idle" even on cyclic pack!
+    let mut m: PetPackManifest =
+        serde_json::from_str(&std::fs::read_to_string(bad_dir.join("pack.json")).unwrap()).unwrap();
+    m.normalize();
+    assert_eq!(m.resolve_state_key("a"), "idle");
+
+    // 2. Malicious Zip-Slip archive MUST be blocked by validator AND installer
+    let evil_zip = tmp.join("evil.zip");
+    {
+        let f = std::fs::File::create(&evil_zip).unwrap();
+        let mut zw = zip::ZipWriter::new(f);
+        let opts = zip::write::SimpleFileOptions::default();
+        zw.start_file("../escape.txt", opts).unwrap();
+        std::io::Write::write_all(&mut zw, b"pwn").unwrap();
+        zw.finish().unwrap();
+    }
+    let zip_rep = validate_pack_path(&evil_zip, false);
+    assert!(!zip_rep.ok);
+    assert!(zip_rep.errors.iter().any(|e| e.code == "ZIP_PATH_TRAVERSAL"));
+    assert!(install_pack_from_path(&evil_zip, &tmp.join("packs")).is_err());
+
+    // 3. Reserved pack ID `default-prism` rejected
+    assert!(validate_pack_id("default-prism").is_err());
+    assert!(validate_pack_id("../evil").is_err());
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn progressive_multi_file_skill_sync_writes_references_detects_drift_and_cleans_up() {
+    let tmp = temp_db_dir("skill-multi");
+    let skill_md = tmp.join(".agents").join("skills").join("vetrobox").join("SKILL.md");
+
+    crate::skill_sync::write_skill_directory(&skill_md, &[]).unwrap();
+    assert!(skill_md.is_file());
+    assert!(skill_md.parent().unwrap().join("references/cli-reference.md").is_file());
+    assert!(skill_md.parent().unwrap().join("references/pack-authoring.md").is_file());
+    assert!(skill_md.parent().unwrap().join("references/pack-schema.json").is_file());
+    assert!(crate::skill_sync::is_skill_dir_up_to_date(&skill_md, &[]));
+
+    // Deleting or tampering with a companion reference file MUST mark directory out-of-date
+    let pack_doc = skill_md.parent().unwrap().join("references/pack-authoring.md");
+    std::fs::remove_file(&pack_doc).unwrap();
+    assert!(!crate::skill_sync::is_skill_dir_up_to_date(&skill_md, &[]));
+
+    // Re-sync restores missing reference cleanly
+    crate::skill_sync::write_skill_directory(&skill_md, &[]).unwrap();
+    assert!(pack_doc.is_file());
+    assert!(crate::skill_sync::is_skill_dir_up_to_date(&skill_md, &[]));
+
+    // Uninstall removes SKILL.md, all managed references, and empty directories
+    crate::skill_sync::remove_skill_directory(&skill_md).unwrap();
+    assert!(!skill_md.exists());
+    assert!(!skill_md.parent().unwrap().exists());
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn sqlite_v4_to_v5_lossless_migration_adds_mood_column_preserving_overrides() {
+    let tmp = temp_db_dir("mig-v5");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let db_path = tmp.join("vetrobox.db");
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO meta(key, value) VALUES('schema_version', '4');
+             CREATE TABLE pet_phrase_overrides (
+                 id TEXT PRIMARY KEY,
+                 persona_id TEXT NOT NULL,
+                 category_id TEXT NOT NULL,
+                 text TEXT NOT NULL,
+                 is_custom INTEGER NOT NULL DEFAULT 0,
+                 deleted INTEGER NOT NULL DEFAULT 0,
+                 updated_at INTEGER NOT NULL
+             );
+             INSERT INTO pet_phrase_overrides(id, persona_id, category_id, text, is_custom, deleted, updated_at)
+             VALUES('default-prism:idle_chatter:custom-old', 'default-prism', 'idle_chatter', '保留旧自定义台词', 1, 0, 1000);",
+        )
+        .unwrap();
+    }
+
+    let s = Store::open_dir(&tmp).unwrap();
+    let list = s
+        .list_pet_phrases(Some("default-prism"), Some("idle_chatter"))
+        .unwrap();
+    assert!(list
+        .phrases
+        .iter()
+        .any(|p| p.id == "default-prism:idle_chatter:custom-old" && p.text == "保留旧自定义台词"));
+
+    let _ = std::fs::remove_dir_all(&tmp);
 }

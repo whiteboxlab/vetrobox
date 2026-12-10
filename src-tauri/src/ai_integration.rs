@@ -12,8 +12,8 @@ use vetrobox_core::agent_registry::{
 };
 use vetrobox_core::models::ModuleRecord;
 use vetrobox_core::skill_sync::{
-    atomic_write_file, find_skill_agent, is_skill_up_to_date, render_skill_md,
-    resolve_custom_skill_file, skill_capable_agents, user_home_dir,
+    find_skill_agent, is_skill_dir_up_to_date, remove_skill_directory, resolve_custom_skill_file,
+    skill_capable_agents, user_home_dir, write_skill_directory,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -274,9 +274,10 @@ pub fn inspect_status_with_custom_in(
     let shared_skill_path = home
         .map(|h| h.join(SHARED_AGENTS_SKILL_REL))
         .unwrap_or_else(|| PathBuf::from(SHARED_AGENTS_SKILL_REL));
-    let (shared_installed, shared_up_to_date) = match std::fs::read_to_string(&shared_skill_path) {
-        Ok(existing) => (true, is_skill_up_to_date(&existing, modules)),
-        Err(_) => (false, false),
+    let (shared_installed, shared_up_to_date) = if shared_skill_path.is_file() {
+        (true, is_skill_dir_up_to_date(&shared_skill_path, modules))
+    } else {
+        (false, false)
     };
     let legacy_duplicates: Vec<String> = home
         .map(|h| {
@@ -338,9 +339,10 @@ pub fn inspect_status_with_custom_in(
                 spec.rules_rel.map(str::to_string),
             )
         };
-        let (installed, up_to_date) = match std::fs::read_to_string(&skill_path) {
-            Ok(existing) => (true, is_skill_up_to_date(&existing, modules)),
-            Err(_) => (false, false),
+        let (installed, up_to_date) = if skill_path.is_file() {
+            (true, is_skill_dir_up_to_date(&skill_path, modules))
+        } else {
+            (false, false)
         };
         clients.push(AiClientStatus {
             id: spec.slug.to_string(),
@@ -363,9 +365,10 @@ pub fn inspect_status_with_custom_in(
         let Ok(skill_path) = resolve_custom_skill_file(raw_dir) else {
             continue;
         };
-        let (installed, up_to_date) = match std::fs::read_to_string(&skill_path) {
-            Ok(existing) => (true, is_skill_up_to_date(&existing, modules)),
-            Err(_) => (false, false),
+        let (installed, up_to_date) = if skill_path.is_file() {
+            (true, is_skill_dir_up_to_date(&skill_path, modules))
+        } else {
+            (false, false)
         };
         let folder_label = Path::new(raw_dir.trim())
             .file_name()
@@ -491,9 +494,7 @@ pub fn install_integration_with_custom_in(
         if let Some(raw_custom) = id.strip_prefix("custom:") {
             let dst = resolve_custom_skill_file(raw_custom)?;
             if written_paths.insert(dst.clone()) {
-                let existing = std::fs::read_to_string(&dst).ok();
-                let (rendered, _) = render_skill_md(existing.as_deref(), modules);
-                atomic_write_file(&dst, &rendered)
+                write_skill_directory(&dst, modules)
                     .map_err(|e| format!("写入自定义目录技能失败：{e}"))?;
                 installed_clients.push(id.clone());
             }
@@ -506,9 +507,7 @@ pub fn install_integration_with_custom_in(
             return Err(format!("{} 不支持全局 SKILL.md 目录", spec.name));
         };
         if written_paths.insert(dst.clone()) {
-            let existing = std::fs::read_to_string(&dst).ok();
-            let (rendered, _) = render_skill_md(existing.as_deref(), modules);
-            atomic_write_file(&dst, &rendered)
+            write_skill_directory(&dst, modules)
                 .map_err(|e| format!("写入 {} 技能失败：{e}", spec.name))?;
             installed_clients.push(spec.slug.to_string());
         }
@@ -563,12 +562,7 @@ pub fn uninstall_client_skill_with_custom_in(
         resolve_agent_skill_path(spec, home_dir)
             .ok_or_else(|| format!("{} 不支持全局 SKILL.md 目录", spec.name))?
     };
-    if dst.exists() {
-        std::fs::remove_file(&dst).map_err(|e| e.to_string())?;
-    }
-    if let Some(parent) = dst.parent() {
-        let _ = std::fs::remove_dir(parent);
-    }
+    remove_skill_directory(&dst).map_err(|e| e.to_string())?;
     Ok(inspect_status_with_custom_in(
         Some(home_dir),
         data_dir,

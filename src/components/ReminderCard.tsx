@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { Check, Clock, ExternalLink, X } from "lucide-react";
 import type { PetPack, ReminderPayload } from "../lib/types";
+import { resolvePackMediaForMood } from "../lib/reminderLogic";
 import { AgentBadge } from "./AgentBadge";
 import { PetMedia } from "./PetMedia";
 
@@ -32,12 +33,10 @@ export function ReminderCard({
 
   if (!reminder) return null;
   const isOverdue = Boolean(reminder.is_overdue);
-  const mediaVideo = isOverdue
-    ? pack.chibiPoutVideoUrl ?? pack.chibiRemindVideoUrl ?? pack.chibiVideoUrl
-    : pack.chibiRemindVideoUrl ?? pack.chibiVideoUrl;
-  const mediaImg = isOverdue
-    ? pack.chibiPoutUrl ?? pack.chibiRemindUrl ?? pack.chibiUrl
-    : pack.chibiRemindUrl ?? pack.chibiUrl;
+  const { imageUrl: mediaImg, videoUrl: mediaVideo } = resolvePackMediaForMood(
+    pack,
+    reminder.mood ?? (isOverdue ? "pout" : "remind"),
+  );
 
   const statusDotColor = isOverdue ? "var(--danger)" : "var(--warn)";
   const statusLabel = isOverdue ? "待办已逾期" : "临近截止";
