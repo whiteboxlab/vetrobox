@@ -1325,10 +1325,6 @@ export function getAgentRegistry(): readonly AgentSpec[] {
   return activeIndex.specs;
 }
 
-export function getAgentSpec(slug: string): AgentSpec | undefined {
-  return activeIndex.bySlug.get(slug.trim().toLowerCase());
-}
-
 /**
  * Merges authoritative backend registry entries (`list_agent_registry` result).
  * Backend entries take precedence; missing `icon_key` or empty `short_label` fall back to built-in.
@@ -1780,52 +1776,4 @@ export function aiClientIconKey(clientId: string | null | undefined): string | n
   const normalized = normalizeSeparators(trimmed);
   if (hasAgentIcon(normalized)) return normalized;
   return null;
-}
-
-/**
- * Async helper that queries `@core` `resolve_agent_source` in Tauri runtime, falling back to local `resolveAgent`.
- */
-export async function resolveAgentViaBackend(
-  raw: string | null | undefined,
-): Promise<ResolvedAgentInfo> {
-  const local = resolveAgent(raw);
-  if (!isTauri() || !raw) return local;
-  try {
-    const { invoke } = await import("@tauri-apps/api/core");
-    const res = await invoke<BackendResolvedAgent>("resolve_agent_source", { raw });
-    if (res.matched_by === "manual") return makeManualResult(res.raw || "");
-    if (res.known) {
-      const spec = activeIndex.bySlug.get(res.slug.toLowerCase());
-      const iconKey = spec
-        ? hasAgentIcon(spec.icon_key)
-          ? spec.icon_key
-          : hasAgentIcon(spec.slug)
-            ? spec.slug
-            : null
-        : hasAgentIcon(res.slug)
-          ? res.slug
-          : null;
-      return {
-        slug: res.slug,
-        label: res.name || local.label,
-        short: truncateCodepoints(res.short_label || local.short, 8),
-        iconKey,
-        known: true,
-        isManual: false,
-        raw: res.raw,
-        category: spec?.category,
-      };
-    }
-    return {
-      slug: res.slug || local.slug,
-      label: res.name || local.label,
-      short: truncateCodepoints(res.short_label || local.short, 8),
-      iconKey: null,
-      known: false,
-      isManual: false,
-      raw: res.raw,
-    };
-  } catch {
-    return local;
-  }
 }

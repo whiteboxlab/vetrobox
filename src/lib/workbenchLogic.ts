@@ -79,20 +79,6 @@ export function formatSignalActionLabel(action: Pick<SignalAction, "type" | "lab
   return clean || "处理";
 }
 
-export function isLiveScheduledItem(
-  it: Item,
-  nowMs: number,
-  activeFocusItemId?: string | null,
-): boolean {
-  if (it.status === "completed" || it.status === "archived" || it.status === "skipped") {
-    return false;
-  }
-  if (activeFocusItemId && activeFocusItemId === it.id) return true;
-  if (it.status === "in_progress") return true;
-  if (it.time_kind !== "todo" || it.start_at == null || it.due_at == null) return false;
-  return nowMs >= it.start_at && nowMs < it.due_at;
-}
-
 export function selectHomePulseTiles(
   modules: ModuleRecord[],
   pulseWidgets: PulseWidget[],

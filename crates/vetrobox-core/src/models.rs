@@ -382,6 +382,46 @@ fn default_glass_blur() -> f64 {
     9.0
 }
 
+fn default_rollover_hour() -> u8 {
+    3
+}
+
+fn default_theme() -> String {
+    "obsidian".to_string()
+}
+
+fn default_glass_intensity() -> String {
+    "subtle".to_string()
+}
+
+fn default_breath_mode() -> String {
+    "gentle".to_string()
+}
+
+fn default_bg_opacity() -> f64 {
+    0.72
+}
+
+fn default_active_pack_id() -> String {
+    "default-prism".to_string()
+}
+
+fn default_quick_hotkey() -> String {
+    "Alt+Space".to_string()
+}
+
+fn default_pet_coord() -> i32 {
+    -1
+}
+
+fn default_pet_scale() -> f64 {
+    1.0
+}
+
+fn default_evening_checkin_hhmm() -> String {
+    "22:00".to_string()
+}
+
 fn default_close_action() -> String {
     "ask".to_string()
 }
@@ -389,30 +429,56 @@ fn default_close_action() -> String {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     /// Hour of day when daily routines roll over (0..=12). Default: 3 (03:00).
+    #[serde(default = "default_rollover_hour")]
     pub rollover_hour: u8,
+    #[serde(default)]
     pub rollover_minute: u8,
+    #[serde(default = "default_theme")]
     pub theme: String,            // "obsidian" | "daylight" | "system"
+    #[serde(default = "default_glass_intensity")]
     pub glass_intensity: String,  // legacy preset key ("matte" | "subtle" | "liquid")
     #[serde(default = "default_glass_blur")]
     pub glass_blur: f64,          // continuous optical blur radius in px (0.0 ..= 24.0)
+    #[serde(default = "default_breath_mode")]
     pub breath_mode: String,      // "off" | "gentle" | "parallax"
+    #[serde(default = "default_bg_opacity")]
     pub bg_opacity: f64,          // 0.15 ..= 0.95
+    #[serde(default)]
     pub pure_mode: bool,
+    #[serde(default)]
     pub show_portrait: bool,
+    #[serde(default = "default_active_pack_id")]
     pub active_pack_id: String,   // "default-prism" or imported local pack id
+    #[serde(default)]
     pub active_bg_id: Option<String>,
+    #[serde(default)]
     pub autostart: bool,
+    #[serde(default)]
     pub start_minimized_to_pet: bool,
+    #[serde(default = "default_quick_hotkey")]
     pub quick_hotkey: String,
+    #[serde(default = "default_pet_coord")]
     pub pet_x: i32,
+    #[serde(default = "default_pet_coord")]
     pub pet_y: i32,
+    #[serde(default = "default_pet_scale")]
     pub pet_scale: f64,
+    #[serde(default = "default_evening_checkin_hhmm")]
     pub evening_checkin_hhmm: String,
     #[serde(default)]
     pub custom_skill_dirs: Vec<String>,
     /// Behavior when clicking main window `×`: "ask" | "pet" | "tray" | "quit"
     #[serde(default = "default_close_action")]
     pub close_action: String,
+}
+
+/// Lightweight desktop-pet sync snapshot avoiding full 365-day analytics / rollover queries.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PetSyncState {
+    pub settings: AppSettings,
+    pub has_overdue: bool,
+    pub has_active_focus: bool,
+    pub modules: Vec<ModuleRecord>,
 }
 
 impl Default for AppSettings {

@@ -511,6 +511,13 @@ export interface TransientNotice {
   created_at: number;
 }
 
+export interface PetSyncState {
+  settings: AppSettings;
+  has_overdue: boolean;
+  has_active_focus: boolean;
+  modules: ModuleRecord[];
+}
+
 export interface BootstrapPayload {
   settings: AppSettings;
   rollover: RolloverSummary;

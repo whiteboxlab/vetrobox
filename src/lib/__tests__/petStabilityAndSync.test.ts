@@ -1,0 +1,470 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_PRISM_PACK, DEFAULT_SETTINGS } from "../demoSeed";
+import {
+  acquireMediaBlobUrl,
+  clearMediaCacheForTests,
+  getMediaCacheSnapshot,
+  invalidateMediaBlobUrl,
+  releaseMediaBlobUrl,
+} from "../mediaCache";
+import {
+  COLLAPSE_QUIET_GRACE_MS,
+  DISMISS_BACKOFF_SCHEDULE_MS,
+  PetNotificationArbiter,
+} from "../petArbiter";
+import {
+  createCoalescedSyncRunner,
+  createLatestWinsGate,
+  isAppSettingsPayload,
+  resolveActivePackSafely,
+  resolveReminderMood,
+} from "../petPackSync";
+import {
+  buildLivePreviewBubble,
+  getMoodDisplayLabel,
+  resolvePackMediaForMood,
+} from "../reminderLogic";
+import { PetSignalRouter } from "../signalRouter";
+import type { PetPack, ReminderPayload, SignalRecord } from "../types";
+
+const PACK_XBL: PetPack = {
+  schema_version: 2,
+  id: "xiaobailong",
+  name: "小白龙",
+  subtitle: "测试角色",
+  accent: "#C4B5FD",
+  accentSecondary: "#93C5FD",
+  renderer: "video",
+  credit: "test",
+  license: "test",
+  chibiUrl: "http://vetropack.localhost/xiaobailong/chibi.png",
+  chibiVideoUrl: "http://vetropack.localhost/xiaobailong/chibi_idle.webm",
+  states: {
+    idle: {
+      key: "idle",
+      label: "待机",
+      imageUrl: "http://vetropack.localhost/xiaobailong/chibi.png",
+      videoUrl: "http://vetropack.localhost/xiaobailong/chibi_idle.webm",
+    },
+    pout: {
+      key: "pout",
+      label: "傲娇",
+      imageUrl: "http://vetropack.localhost/xiaobailong/chibi_pout.png",
+      videoUrl: "http://vetropack.localhost/xiaobailong/chibi_pout.webm",
+      fallback: "idle",
+    },
+    remind: {
+      key: "remind",
+      label: "提醒",
+      imageUrl: "http://vetropack.localhost/xiaobailong/chibi_remind.png",
+      videoUrl: "http://vetropack.localhost/xiaobailong/chibi_remind.webm",
+      fallback: "idle",
+    },
+    celebrate: {
+      key: "celebrate",
+      label: "撒花",
+      fallback: "remind",
+    },
+    cycle_a: {
+      key: "cycle_a",
+      label: "环A",
+      fallback: "cycle_b",
+    },
+    cycle_b: {
+      key: "cycle_b",
+      label: "环B",
+      fallback: "cycle_a",
+    },
+  },
+  backgrounds: [],
+};
+
+const PACK_DFY: PetPack = {
+  schema_version: 2,
+  id: "dafeiyu",
+  name: "大肥鱼",
+  subtitle: "测试角色2",
+  accent: "#56CCF2",
+  accentSecondary: "#60A5FA",
+  renderer: "video",
+  credit: "test",
+  license: "test",
+  chibiUrl: "http://vetropack.localhost/dafeiyu/chibi.png",
+  chibiVideoUrl: "http://vetropack.localhost/dafeiyu/chibi_idle.webm",
+  backgrounds: [],
+};
+
+describe("Anti-Phantom-Prism Pack Resolution & Concurrent Sync Hardening", () => {
+  it("preserves current valid non-prism pack when a transient pack list omits it", () => {
+    const resolved = resolveActivePackSafely(
+      [DEFAULT_PRISM_PACK],
+      "xiaobailong",
+      PACK_XBL,
+    );
+    expect(resolved.id).toBe("xiaobailong");
+    expect(resolved.chibiVideoUrl).toBe(PACK_XBL.chibiVideoUrl);
+  });
+
+  it("explicitly honors user selecting default-prism even when previous pack was non-prism", () => {
+    const resolved = resolveActivePackSafely(
+      [DEFAULT_PRISM_PACK, PACK_XBL, PACK_DFY],
+      "default-prism",
+      PACK_XBL,
+    );
+    expect(resolved.id).toBe("default-prism");
+  });
+
+  it("switches immediately when user changes pack or uninstalls previous pack", () => {
+    const switched = resolveActivePackSafely(
+      [DEFAULT_PRISM_PACK, PACK_XBL, PACK_DFY],
+      "dafeiyu",
+      PACK_XBL,
+    );
+    expect(switched.id).toBe("dafeiyu");
+
+    // Genuinely missing pack that differs from previousPack falls back cleanly
+    const uninstalled = resolveActivePackSafely(
+      [DEFAULT_PRISM_PACK, PACK_DFY],
+      "deleted-pack",
+      PACK_XBL,
+    );
+    expect(uninstalled.id).toBe("default-prism");
+  });
+
+  it("LatestWinsGate rejects out-of-order stale sync responses that would revert pack to prism", async () => {
+    const gate = createLatestWinsGate();
+    let applied: PetPack = DEFAULT_PRISM_PACK;
+
+    // Slow initial request resolves AFTER fast pack-switch request
+    const seq1 = gate.begin();
+    const seq2 = gate.begin();
+
+    if (gate.isLatest(seq2)) {
+      applied = PACK_XBL;
+    }
+    expect(applied.id).toBe("xiaobailong");
+
+    // Stale seq1 arrives late with DEFAULT_PRISM_PACK — MUST be ignored
+    if (gate.isLatest(seq1)) {
+      applied = DEFAULT_PRISM_PACK;
+    }
+    expect(applied.id).toBe("xiaobailong");
+  });
+
+  it("createCoalescedSyncRunner collapses 10 overlapping burst triggers into active + 1 trailing run and observes final state", async () => {
+    let remoteActivePack = "hajimi";
+    let observedPack = "default-prism";
+    let executions = 0;
+
+    let releaseFirst!: () => void;
+    const firstBarrier = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+
+    const runner = createCoalescedSyncRunner(async () => {
+      executions += 1;
+      if (executions === 1) {
+        await firstBarrier;
+      }
+      observedPack = remoteActivePack;
+    });
+
+    const p1 = runner.trigger();
+    expect(runner.isRunning()).toBe(true);
+
+    // Fire 9 overlapping events (complete_item + db-changed + settings-changed + pack-changed)
+    for (let i = 0; i < 9; i++) {
+      remoteActivePack = i === 8 ? "xiaobailong" : `transient-${i}`;
+      void runner.trigger();
+    }
+
+    releaseFirst();
+    await p1;
+
+    expect(executions).toBe(2);
+    expect(observedPack).toBe("xiaobailong");
+    expect(runner.isRunning()).toBe(false);
+  });
+
+  it("isAppSettingsPayload strictly separates AppSettings from ReminderGlobalConfig / PhraseEntry / primitives", () => {
+    expect(isAppSettingsPayload(DEFAULT_SETTINGS)).toBe(true);
+    expect(isAppSettingsPayload(null)).toBe(false);
+    expect(isAppSettingsPayload(42)).toBe(false);
+    expect(isAppSettingsPayload({ intensity: "moderate", paused_all: false })).toBe(false);
+    expect(
+      isAppSettingsPayload({
+        id: "xiaobailong:poke:1",
+        persona_id: "xiaobailong",
+        text: "hi",
+      }),
+    ).toBe(false);
+    expect(isAppSettingsPayload({ active_pack_id: "xiaobailong" })).toBe(false);
+  });
+});
+
+describe("Empty-String Mood Guard, Prototype Safety & Cycle-Safe Media Resolution", () => {
+  it("defeats JS empty-string nullish trap (`'' ?? 'pout'` === '') across all reminder paths", () => {
+    expect(resolveReminderMood("", true, "remind")).toBe("pout");
+    expect(resolveReminderMood("   ", false, "remind")).toBe("remind");
+    expect(resolveReminderMood(undefined, true, "idle")).toBe("pout");
+    expect(resolveReminderMood("CELEBRATE", false, "remind")).toBe("celebrate");
+
+    const emptyMoodPayload: ReminderPayload = {
+      item_id: "item-1",
+      title: "截止任务",
+      subtitle: "已逾期",
+      tier: "bubble",
+      agent: "vetrobox",
+      has_detail: false,
+      is_overdue: true,
+      mood: "",
+    };
+    const preview = buildLivePreviewBubble(emptyMoodPayload, PACK_XBL, "remind", "p1");
+    expect(preview.mood).toBe("pout");
+    expect(preview.bubble.kind).toBe("pout");
+  });
+
+  it("never produces empty media (which renders Prism orb) on prototype keys, custom states, or cyclic fallbacks", () => {
+    const adversarialMoods = [
+      "",
+      "   ",
+      "idle",
+      "pout",
+      "remind",
+      "celebrate",
+      "cycle_a",
+      "cycle_b",
+      "toString",
+      "constructor",
+      "__proto__",
+      "valueOf",
+      "hasOwnProperty",
+      "nonexistent_custom_state",
+    ];
+    for (const m of adversarialMoods) {
+      const res = resolvePackMediaForMood(PACK_XBL, m);
+      expect(
+        Boolean(res.imageUrl || res.videoUrl),
+        `mood "${m}" must never degrade a valid pack to empty/prism media`,
+      ).toBe(true);
+    }
+
+    // Custom state label resolves from pack metadata cleanly
+    expect(getMoodDisplayLabel(PACK_XBL, "celebrate")).toBe("撒花");
+    expect(getMoodDisplayLabel(PACK_XBL, "pout")).toBe("傲娇");
+  });
+});
+
+describe("Chained Multi-Source Pet Arbiter + Signal Router Lifecycle", () => {
+  it("enforces hover lock -> P3 suppression -> P1 unhover promotion -> P0 click takeover -> 3x dismiss backoff -> clearBackoff", () => {
+    const arbiter = new PetNotificationArbiter<string>();
+    const t0 = 1_700_000_000_000;
+
+    // 1. P2 overdue reminder arrives and displays
+    const d1 = arbiter.submit(
+      { id: "rem-1", dedupKey: "item:1", priority: 2, payload: "p2-overdue" },
+      { shielded: false },
+      t0,
+    );
+    expect(d1.action).toBe("show");
+
+    // 2. User hovers the bubble -> hover lock engaged
+    arbiter.setHovered(true);
+
+    // 3. P3 signal burst arrives while hovered -> MUST NOT preempt or displace hovered P2
+    const dP3 = arbiter.submit(
+      { id: "sig-1", dedupKey: "mod:a:1", priority: 3, payload: "p3-signal" },
+      { shielded: false },
+      t0 + 500,
+    );
+    expect(dP3.action).toBe("drop");
+    expect(arbiter.getActive()?.payload).toBe("p2-overdue");
+
+    // 4. P1 critical alert arrives while hovered -> queues safely without yanking UI under cursor
+    const dP1 = arbiter.submit(
+      { id: "crit-1", dedupKey: "mod:mon:502", priority: 1, payload: "p1-alert" },
+      { shielded: false },
+      t0 + 1000,
+    );
+    expect(dP1.action).toBe("queue");
+    expect(arbiter.getActive()?.payload).toBe("p2-overdue");
+
+    // 5. User unhovers -> P1 smoothly promotes
+    const promoted = arbiter.flushHigherAfterUnhover({ shielded: false }, t0 + 1500);
+    expect(promoted?.payload).toBe("p1-alert");
+    expect(arbiter.getActive()?.payload).toBe("p1-alert");
+
+    // 6. User clicks inline Complete/Mute -> P0 confirmation immediately takes active slot (no stale P1 left behind)
+    const dP0 = arbiter.submit(
+      { id: "ack-1", priority: 0, payload: "p0-ack" },
+      { shielded: false },
+      t0 + 2000,
+    );
+    expect(dP0.action).toBe("show");
+    expect(arbiter.getActive()?.payload).toBe("p0-ack");
+
+    // 7. Three manual × dismissals escalate backoff 15m -> 45m -> 12h
+    expect(arbiter.recordManualDismiss("item:99", t0)).toBe(DISMISS_BACKOFF_SCHEDULE_MS[0]);
+    expect(arbiter.isBackedOff("item:99", t0 + DISMISS_BACKOFF_SCHEDULE_MS[0] - 1)).toBe(true);
+    expect(arbiter.recordManualDismiss("item:99", t0 + DISMISS_BACKOFF_SCHEDULE_MS[0])).toBe(
+      DISMISS_BACKOFF_SCHEDULE_MS[1],
+    );
+    expect(
+      arbiter.recordManualDismiss(
+        "item:99",
+        t0 + DISMISS_BACKOFF_SCHEDULE_MS[0] + DISMISS_BACKOFF_SCHEDULE_MS[1],
+      ),
+    ).toBe(DISMISS_BACKOFF_SCHEDULE_MS[2]);
+
+    // 8. Acting on item clears backoff immediately
+    arbiter.clearBackoff("item:99");
+    expect(arbiter.isBackedOff("item:99", t0 + 1000)).toBe(false);
+  });
+
+  it("queues concurrent P2 reminders during focus shield and drains FIFO once unshielded, while suppressing passive collapse pouts", () => {
+    const arbiter = new PetNotificationArbiter<string>();
+    const t0 = 1_700_000_000_000;
+
+    arbiter.markCollapsedToPet(t0);
+    const passive = arbiter.submit(
+      { id: "p-1", dedupKey: "ov:1", priority: 4, passiveCollapse: true, payload: "nag" },
+      { shielded: false },
+      t0 + COLLAPSE_QUIET_GRACE_MS - 1000,
+    );
+    expect(passive).toEqual({ action: "drop", reason: "collapse_grace" });
+
+    // Under focus shield, 2 concurrent P2 deadline reminders queue instead of dropping
+    expect(
+      arbiter.submit(
+        { id: "due-1", dedupKey: "item:a", priority: 2, payload: "first-due" },
+        { shielded: true },
+        t0 + 5000,
+      ).action,
+    ).toBe("queue");
+    expect(
+      arbiter.submit(
+        { id: "due-2", dedupKey: "item:b", priority: 2, payload: "second-due" },
+        { shielded: true },
+        t0 + 5100,
+      ).action,
+    ).toBe("queue");
+    expect(arbiter.getQueueLength()).toBe(2);
+
+    // Focus ends -> FIFO drain delivers both in order
+    const first = arbiter.completeActive({ shielded: false }, t0 + 60_000);
+    expect(first?.payload).toBe("first-due");
+    const second = arbiter.completeActive({ shielded: false }, t0 + 61_000);
+    expect(second?.payload).toBe("second-due");
+    expect(arbiter.completeActive({ shielded: false }, t0 + 62_000)).toBeNull();
+  });
+
+  it("coalesces burst non-critical signals while respecting mute windows and hidden pet drops", () => {
+    const router = new PetSignalRouter();
+    const baseTime = 1_700_010_000_000; // daytime
+    const mkSig = (id: string, title: string): SignalRecord => ({
+      id,
+      module_id: "monitor",
+      module_label: "监控",
+      kind: "incident",
+      severity: "warn",
+      title,
+      summary: "细节",
+      dedup_key: id,
+      hit_count: 1,
+      route_hint: "pet",
+      status: "unread",
+      actions: [],
+      created_at: baseTime,
+      updated_at: baseTime,
+    });
+
+    // Hidden pet drops cleanly
+    expect(
+      router.evaluateIncoming(
+        mkSig("s0", "隐藏态"),
+        { petVisible: false, focusActive: false, showcaseActive: false, isNight: false },
+        baseTime,
+      ),
+    ).toEqual({ action: "drop", reason: "hidden" });
+
+    // Visible daytime -> 2 rapid warn signals coalesce into digest
+    const e1 = router.evaluateIncoming(
+      mkSig("s1", "警报1"),
+      { petVisible: true, focusActive: false, showcaseActive: false, isNight: false },
+      baseTime,
+    );
+    const e2 = router.evaluateIncoming(
+      mkSig("s2", "警报2"),
+      { petVisible: true, focusActive: false, showcaseActive: false, isNight: false },
+      baseTime + 200,
+    );
+    expect(e1.action).toBe("enqueue_burst");
+    expect(e2.action).toBe("enqueue_burst");
+
+    const flushed = router.flushBurst(
+      { petVisible: true, focusActive: false, showcaseActive: false, isNight: false },
+      baseTime + 1500,
+    );
+    expect(flushed.action).toBe("show_digest");
+    if (flushed.action === "show_digest") {
+      expect(flushed.signals.map((s) => s.id)).toEqual(["s1", "s2"]);
+    }
+  });
+});
+
+describe("Media Blob Cache Refcount Leak & Decode-Error Self-Healing", () => {
+  let blobSeq = 0;
+  let revokedUrls: string[] = [];
+
+  beforeEach(() => {
+    clearMediaCacheForTests();
+    blobSeq = 0;
+    revokedUrls = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => ({
+        ok: true,
+        status: 200,
+        blob: async () => new Blob([`video-bytes:${url}:${blobSeq}`]),
+      })),
+    );
+    vi.spyOn(URL, "createObjectURL").mockImplementation(() => `blob:test-${++blobSeq}`);
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation((u: string) => {
+      revokedUrls.push(u);
+    });
+  });
+
+  afterEach(() => {
+    clearMediaCacheForTests();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("maintains exact zero-leak refcounts across 24 rapid acquire/release cycles and enforces LRU cap 16", async () => {
+    for (let i = 0; i < 24; i++) {
+      const src = `http://vetropack.localhost/pack/clip_${i}.webm`;
+      const blob = await acquireMediaBlobUrl(src);
+      expect(blob.startsWith("blob:test-")).toBe(true);
+      releaseMediaBlobUrl(src);
+    }
+
+    const snap = getMediaCacheSnapshot();
+    expect(snap.length).toBeLessThanOrEqual(16);
+    expect(snap.every((e) => e.refs === 0)).toBe(true);
+    expect(revokedUrls.length).toBe(8);
+  });
+
+  it("invalidateMediaBlobUrl revokes broken entry immediately and self-heals on next acquire", async () => {
+    const src = "http://vetropack.localhost/xiaobailong/chibi_pout.webm";
+    const first = await acquireMediaBlobUrl(src);
+    releaseMediaBlobUrl(src);
+
+    invalidateMediaBlobUrl(src);
+    expect(revokedUrls).toContain(first);
+    expect(getMediaCacheSnapshot().some((e) => e.url === src)).toBe(false);
+
+    const healed = await acquireMediaBlobUrl(src);
+    expect(healed).not.toBe(first);
+    releaseMediaBlobUrl(src);
+  });
+});

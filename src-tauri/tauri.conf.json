@@ -25,6 +25,7 @@
         "center": true,
         "decorations": false,
         "transparent": false,
+        "backgroundColor": "#0b0c0e",
         "shadow": true,
         "visible": false,
         "resizable": true

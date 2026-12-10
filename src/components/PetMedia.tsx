@@ -1,5 +1,9 @@
 import { memo, useEffect, useRef } from "react";
-import { acquireMediaBlobUrl, releaseMediaBlobUrl } from "../lib/mediaCache";
+import {
+  acquireMediaBlobUrl,
+  invalidateMediaBlobUrl,
+  releaseMediaBlobUrl,
+} from "../lib/mediaCache";
 import { PrismCompanionOrb } from "./PrismOrb";
 
 interface PetMediaProps {
@@ -129,7 +133,7 @@ export const PetMedia = memo(function PetMedia({
     };
   }, [videoUrl, imageUrl, width, height, canvasRefOut]);
 
-  // Offscreen RAM-Blob VP9-alpha video loader
+  // Offscreen RAM-Blob VP9-alpha video loader with refcount safety & decode-error self-healing
   useEffect(() => {
     if (!videoUrl) {
       if (videoRef.current) {
@@ -143,6 +147,8 @@ export const PetMedia = memo(function PetMedia({
       return;
     }
     let alive = true;
+    let acquired = false;
+    let retriedDirect = false;
     const acquiredSrc = videoUrl;
     const vid = document.createElement("video");
     vid.muted = true;
@@ -161,17 +167,41 @@ export const PetMedia = memo(function PetMedia({
       dirtyRef.current = true;
       paintNowRef.current();
     };
+    const handleVideoError = () => {
+      if (!alive || videoRef.current !== vid) return;
+      if (!retriedDirect) {
+        retriedDirect = true;
+        if (acquired) {
+          acquired = false;
+          releaseMediaBlobUrl(acquiredSrc);
+        }
+        invalidateMediaBlobUrl(acquiredSrc);
+        vid.src = acquiredSrc;
+        vid.load();
+        return;
+      }
+      // If video fails even after direct retry, fall back cleanly to static chibi poster on canvas
+      hasVideoFrameRef.current = false;
+      dirtyRef.current = true;
+      paintNowRef.current();
+    };
     vid.addEventListener("loadeddata", markReady);
     vid.addEventListener("canplay", markReady);
+    vid.addEventListener("error", handleVideoError);
 
     acquireMediaBlobUrl(acquiredSrc)
       .then((blobUrl) => {
-        if (!alive || videoRef.current !== vid) return;
+        if (!alive || videoRef.current !== vid) {
+          releaseMediaBlobUrl(acquiredSrc);
+          return;
+        }
+        acquired = true;
         vid.src = blobUrl;
         vid.load();
       })
       .catch(() => {
         if (!alive || videoRef.current !== vid) return;
+        retriedDirect = true;
         vid.src = acquiredSrc;
         vid.load();
       });
@@ -180,13 +210,17 @@ export const PetMedia = memo(function PetMedia({
       alive = false;
       vid.removeEventListener("loadeddata", markReady);
       vid.removeEventListener("canplay", markReady);
+      vid.removeEventListener("error", handleVideoError);
       vid.pause();
       vid.removeAttribute("src");
       vid.load();
       if (videoRef.current === vid) videoRef.current = null;
       hasVideoFrameRef.current = false;
       lastVideoTimeRef.current = -1;
-      releaseMediaBlobUrl(acquiredSrc);
+      if (acquired) {
+        acquired = false;
+        releaseMediaBlobUrl(acquiredSrc);
+      }
     };
   }, [videoUrl, width, height, canvasRefOut]);
 
@@ -199,6 +233,10 @@ export const PetMedia = memo(function PetMedia({
       }
       return;
     }
+
+    // Repaint immediately upon becoming visible so the very first frame reflects current mood/pack
+    dirtyRef.current = true;
+    paintNowRef.current();
 
     let alive = true;
     let loopRaf: number | null = null;

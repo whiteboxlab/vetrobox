@@ -47,13 +47,21 @@ export async function acquireMediaBlobUrl(sourceUrl: string): Promise<string> {
 
   let promise = inflight.get(sourceUrl);
   if (!promise) {
-    promise = (async () => {
+    const reqPromise = (async () => {
       const resp = await fetch(sourceUrl, { cache: "no-store" });
       if (!resp.ok) {
         throw new Error(`Failed to fetch local media (${resp.status}): ${sourceUrl}`);
       }
       const blob = await resp.blob();
       const blobUrl = URL.createObjectURL(blob);
+      const prev = cache.get(sourceUrl);
+      if (prev && prev.blobUrl !== blobUrl) {
+        try {
+          URL.revokeObjectURL(prev.blobUrl);
+        } catch {
+          // ignore revoke errors
+        }
+      }
       cache.set(sourceUrl, {
         blobUrl,
         refs: 0,
@@ -62,28 +70,48 @@ export async function acquireMediaBlobUrl(sourceUrl: string): Promise<string> {
       evictOverflow(sourceUrl);
       return blobUrl;
     })();
-    inflight.set(sourceUrl, promise);
+    promise = reqPromise;
+    inflight.set(sourceUrl, reqPromise);
+    reqPromise.finally(() => {
+      if (inflight.get(sourceUrl) === reqPromise) {
+        inflight.delete(sourceUrl);
+      }
+    });
   }
 
-  try {
-    const blobUrl = await promise;
-    const entry = cache.get(sourceUrl);
-    if (entry) {
-      entry.refs += 1;
-      entry.lastUsed = performance.now();
-    }
-    return blobUrl;
-  } finally {
-    inflight.delete(sourceUrl);
+  const blobUrl = await promise;
+  const entry = cache.get(sourceUrl);
+  if (entry && entry.blobUrl === blobUrl) {
+    entry.refs += 1;
+    entry.lastUsed = performance.now();
   }
+  return blobUrl;
 }
 
 export function releaseMediaBlobUrl(sourceUrl: string): void {
+  if (!sourceUrl || sourceUrl.startsWith("blob:") || sourceUrl.startsWith("data:")) return;
   const entry = cache.get(sourceUrl);
   if (!entry) return;
   entry.refs = Math.max(0, entry.refs - 1);
   entry.lastUsed = performance.now();
   evictOverflow();
+}
+
+/**
+ * Evict and revoke a cached Blob URL immediately (e.g. if WebView2 reports a decode/network error
+ * on a cached media slot), allowing the next acquire to self-heal with a fresh fetch.
+ */
+export function invalidateMediaBlobUrl(sourceUrl: string): void {
+  if (!sourceUrl || sourceUrl.startsWith("blob:") || sourceUrl.startsWith("data:")) return;
+  inflight.delete(sourceUrl);
+  const entry = cache.get(sourceUrl);
+  if (!entry) return;
+  cache.delete(sourceUrl);
+  try {
+    URL.revokeObjectURL(entry.blobUrl);
+  } catch {
+    // ignore revoke errors
+  }
 }
 
 /**
@@ -99,4 +127,24 @@ export async function prefetchMediaBlobUrl(sourceUrl: string): Promise<void> {
   } catch {
     // non-fatal background warm-up
   }
+}
+
+export function getMediaCacheSnapshot(): Array<{ url: string; refs: number; blobUrl: string }> {
+  return Array.from(cache.entries()).map(([url, e]) => ({
+    url,
+    refs: e.refs,
+    blobUrl: e.blobUrl,
+  }));
+}
+
+export function clearMediaCacheForTests(): void {
+  for (const entry of cache.values()) {
+    try {
+      URL.revokeObjectURL(entry.blobUrl);
+    } catch {
+      // ignore
+    }
+  }
+  cache.clear();
+  inflight.clear();
 }

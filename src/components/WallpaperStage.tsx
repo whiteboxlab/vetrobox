@@ -359,21 +359,29 @@ export const WallpaperStage = memo(function WallpaperStage({
     });
   };
 
+  const measureNowRef = useRef<() => void>(() => {});
+
   // Same-frame `[data-glass-region]` measurement -> zero 1-frame mask lag when switching sidebar tabs!
   useEffect(() => {
     let measureRaf: number | null = null;
+    const radiusCache = new WeakMap<HTMLElement, number>();
 
-    const measureRegions = () => {
+    const measureRegions = (forcePaint = false) => {
       measureRaf = null;
+      if (document.hidden) return;
       const nodes = document.querySelectorAll<HTMLElement>("[data-glass-region]");
       const next: GlassRect[] = [];
       for (let i = 0; i < nodes.length; i++) {
         const el = nodes[i];
         const rect = el.getBoundingClientRect();
         if (rect.width < 2 || rect.height < 2) continue;
-        const style = window.getComputedStyle(el);
-        if (style.visibility === "hidden") continue;
-        const rawR = Number.parseFloat(style.borderTopLeftRadius) || 0;
+        let rawR = radiusCache.get(el);
+        if (rawR === undefined) {
+          const style = window.getComputedStyle(el);
+          if (style.visibility === "hidden") continue;
+          rawR = Number.parseFloat(style.borderTopLeftRadius) || 0;
+          radiusCache.set(el, rawR);
+        }
         const r = Math.min(rawR, rect.width / 2, rect.height / 2);
         next.push({
           x: Math.round(rect.left),
@@ -399,7 +407,7 @@ export const WallpaperStage = memo(function WallpaperStage({
           }
         }
       }
-      if (!changed) return;
+      if (!changed && !forcePaint) return;
       regionsRef.current = next;
       if (renderNowRef.current()) {
         dirtyRef.current = false;
@@ -408,15 +416,39 @@ export const WallpaperStage = memo(function WallpaperStage({
       }
     };
 
+    measureNowRef.current = () => measureRegions(true);
+
     const queueMeasure = () => {
-      if (measureRaf !== null) return;
-      measureRaf = window.requestAnimationFrame(measureRegions);
+      if (document.hidden || measureRaf !== null) return;
+      measureRaf = window.requestAnimationFrame(() => measureRegions(false));
     };
 
     const ro = new ResizeObserver(queueMeasure);
     ro.observe(document.body);
     const rootEl = document.getElementById("root") ?? document.body;
-    const mo = new MutationObserver(queueMeasure);
+    const mo = new MutationObserver((records) => {
+      if (document.hidden) return;
+      // Ignore high-frequency leaf style/class updates (e.g. timer ticks, hover states) that
+      // cannot change any glass region geometry.
+      for (let i = 0; i < records.length; i++) {
+        const rec = records[i];
+        if (rec.type === "childList") {
+          queueMeasure();
+          return;
+        }
+        if (rec.type === "attributes" && rec.target instanceof HTMLElement) {
+          if (
+            rec.attributeName === "data-glass-region" ||
+            rec.target.hasAttribute("data-glass-region") ||
+            rec.target.classList.contains("tab-pane") ||
+            rec.target.querySelector("[data-glass-region]") !== null
+          ) {
+            queueMeasure();
+            return;
+          }
+        }
+      }
+    });
     mo.observe(rootEl, {
       childList: true,
       subtree: true,
@@ -424,14 +456,22 @@ export const WallpaperStage = memo(function WallpaperStage({
       attributeFilter: ["class", "data-glass-region", "style"],
     });
 
+    const onVisRestore = () => {
+      if (!document.hidden) {
+        measureRegions(true);
+      }
+    };
+
     window.addEventListener("resize", queueMeasure);
-    measureRegions();
+    document.addEventListener("visibilitychange", onVisRestore);
+    measureRegions(false);
 
     return () => {
       if (measureRaf !== null) window.cancelAnimationFrame(measureRaf);
       ro.disconnect();
       mo.disconnect();
       window.removeEventListener("resize", queueMeasure);
+      document.removeEventListener("visibilitychange", onVisRestore);
     };
   }, []);
 
@@ -486,6 +526,7 @@ export const WallpaperStage = memo(function WallpaperStage({
 
     let alive = true;
     let promoted = false;
+    let acquired = false;
     const acquiredSrc = videoUrl;
     const standbyVid = document.createElement("video");
     standbyVid.muted = true;
@@ -524,6 +565,7 @@ export const WallpaperStage = memo(function WallpaperStage({
           releaseMediaBlobUrl(acquiredSrc);
           return;
         }
+        acquired = true;
         standbyVid.src = blobUrl;
         standbyVid.load();
         if (propsRef.current.playVideo && !document.hidden) {
@@ -553,7 +595,10 @@ export const WallpaperStage = memo(function WallpaperStage({
         } catch {
           // ignore
         }
-        releaseMediaBlobUrl(acquiredSrc);
+        if (acquired) {
+          acquired = false;
+          releaseMediaBlobUrl(acquiredSrc);
+        }
       }
     };
   }, [videoUrl, pureMode]);
@@ -568,6 +613,9 @@ export const WallpaperStage = memo(function WallpaperStage({
       requestPaint();
       return;
     }
+
+    // Immediate synchronous re-measure & repaint when main window resumes visibility from pet
+    measureNowRef.current();
 
     let alive = true;
     let loopRaf: number | null = null;

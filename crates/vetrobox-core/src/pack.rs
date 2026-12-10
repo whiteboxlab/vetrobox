@@ -730,7 +730,7 @@ fn read_pack_source(path: &Path) -> std::result::Result<VirtualPackSource, Vec<P
             let parts: Vec<&str> = trimmed.split('/').filter(|p| !p.is_empty()).collect();
             if parts.len() == 1 && parts[0].eq_ignore_ascii_case("pack.json") {
                 prefix = Some(String::new());
-            } else if parts.len() == 2 && parts[1].eq_ignore_ascii_case("pack.json") {
+            } else if prefix.is_none() && parts.len() == 2 && parts[1].eq_ignore_ascii_case("pack.json") {
                 prefix = Some(format!("{}/", parts[0]));
             }
             raw_entries.push((trimmed.to_string(), i as u64));
@@ -1328,6 +1328,20 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
 
 /// Validate and atomically install a VetroPack from either a local folder or a `.zip` file.
 pub fn install_pack_from_path(src: &Path, packs_dir: &Path) -> Result<PetPackManifest> {
+    install_pack_from_path_with_expected_id(src, packs_dir, None)
+}
+
+/// Validate and atomically install a VetroPack directory or `.zip` into `packs_dir/<pack_id>`,
+/// optionally enforcing `expected_pack_id` (used by remote registry installs) and streaming
+/// zip-bomb limits (`MAX_PACK_ARCHIVE_FILES` & `MAX_PACK_ARCHIVE_BYTES`) during extraction.
+pub fn install_pack_from_path_with_expected_id(
+    src: &Path,
+    packs_dir: &Path,
+    expected_pack_id: Option<&str>,
+) -> Result<PetPackManifest> {
+    if let Some(exp) = expected_pack_id {
+        validate_pack_id(exp)?;
+    }
     let report = validate_pack_path(src, false);
     if !report.ok {
         let msgs: Vec<String> = report
@@ -1346,6 +1360,14 @@ pub fn install_pack_from_path(src: &Path, packs_dir: &Path) -> Result<PetPackMan
         .pack_id
         .ok_or_else(|| VetroError::Validation("无法解析角色包 ID".into()))?;
     validate_pack_id(&pack_id)?;
+    if let Some(exp) = expected_pack_id {
+        let clean_exp = exp.trim();
+        if pack_id != clean_exp {
+            return Err(VetroError::Validation(format!(
+                "压缩包内的 pack.json id ({pack_id}) 与目标 ({clean_exp}) 不一致"
+            )));
+        }
+    }
 
     std::fs::create_dir_all(packs_dir)?;
     let stage_dir = packs_dir.join(format!(".stage-{pack_id}-{}", uuid::Uuid::now_v7()));
@@ -1360,19 +1382,44 @@ pub fn install_pack_from_path(src: &Path, packs_dir: &Path) -> Result<PetPackMan
             let file = std::fs::File::open(src)?;
             let mut archive = ZipArchive::new(file)
                 .map_err(|e| VetroError::Validation(format!("打开 ZIP 失败：{e}")))?;
-            let mut prefix = String::new();
+            if archive.len() > MAX_PACK_ARCHIVE_FILES {
+                return Err(VetroError::Validation(format!(
+                    "压缩包文件数超过上限 ({MAX_PACK_ARCHIVE_FILES})"
+                )));
+            }
+            // Prefer root `pack.json` over nested `<folder>/pack.json`, matching `validate_pack_path`
+            let mut has_root_manifest = false;
+            let mut nested_prefix: Option<String> = None;
             for i in 0..archive.len() {
                 let entry = archive
                     .by_index(i)
                     .map_err(|e| VetroError::Validation(format!("读取 ZIP 失败：{e}")))?;
+                if entry.is_dir() {
+                    continue;
+                }
                 let name = entry.name().replace('\\', "/");
                 let trimmed = name.trim_start_matches("./");
                 let parts: Vec<&str> = trimmed.split('/').filter(|p| !p.is_empty()).collect();
-                if parts.len() == 2 && parts[1].eq_ignore_ascii_case("pack.json") {
-                    prefix = format!("{}/", parts[0]);
+                if parts.len() == 1 && parts[0].eq_ignore_ascii_case("pack.json") {
+                    has_root_manifest = true;
                     break;
                 }
+                if nested_prefix.is_none()
+                    && parts.len() == 2
+                    && parts[1].eq_ignore_ascii_case("pack.json")
+                {
+                    nested_prefix = Some(format!("{}/", parts[0]));
+                }
             }
+            let prefix = if has_root_manifest {
+                String::new()
+            } else {
+                nested_prefix.unwrap_or_default()
+            };
+
+            let mut total_bytes: u64 = 0;
+            let mut extracted_files: usize = 0;
+            let mut buf = [0u8; 64 * 1024];
             for i in 0..archive.len() {
                 let mut entry = archive
                     .by_index(i)
@@ -1389,15 +1436,40 @@ pub fn install_pack_from_path(src: &Path, packs_dir: &Path) -> Result<PetPackMan
                 } else {
                     continue;
                 };
+                if rel.is_empty() {
+                    continue;
+                }
                 if !is_safe_rel_path(&rel) {
                     return Err(VetroError::Validation(format!("拒绝提取不安全路径：{rel}")));
+                }
+                extracted_files += 1;
+                if extracted_files > MAX_PACK_ARCHIVE_FILES {
+                    return Err(VetroError::Validation(format!(
+                        "压缩包文件数超过上限 ({MAX_PACK_ARCHIVE_FILES})"
+                    )));
                 }
                 let out_path = stage_dir.join(&rel);
                 if let Some(parent) = out_path.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
                 let mut out_file = std::fs::File::create(&out_path)?;
-                std::io::copy(&mut entry, &mut out_file)?;
+                loop {
+                    let n = entry.read(&mut buf)?;
+                    if n == 0 {
+                        break;
+                    }
+                    total_bytes = total_bytes.saturating_add(n as u64);
+                    if total_bytes > MAX_PACK_ARCHIVE_BYTES {
+                        return Err(VetroError::Validation(format!(
+                            "压缩包解压体积超过 {} MB 安全上限，已终止",
+                            MAX_PACK_ARCHIVE_BYTES / (1024 * 1024)
+                        )));
+                    }
+                    out_file.write_all(&buf[..n])?;
+                }
+            }
+            if !stage_dir.join("pack.json").is_file() {
+                return Err(VetroError::Validation("解压后缺少 pack.json".into()));
             }
         }
         Ok(())

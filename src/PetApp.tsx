@@ -3,6 +3,12 @@ import { api, isTauri } from "./lib/api";
 import { DEFAULT_PRISM_PACK } from "./lib/demoSeed";
 import { syncLiquidGlassFilters } from "./lib/liquidGlass";
 import { formatOverdueAgo, getCharacterVoice } from "./lib/petDialogue";
+import {
+  createCoalescedSyncRunner,
+  createLatestWinsGate,
+  resolveActivePackSafely,
+  resolveReminderMood,
+} from "./lib/petPackSync";
 import { reminderApi, type PhraseEntry } from "./lib/reminderApi";
 import { resolvePackMediaForMood } from "./lib/reminderLogic";
 import { isNightSleepHour, PetSignalRouter } from "./lib/signalRouter";
@@ -11,9 +17,9 @@ import {
   type ArbiterPriority,
 } from "./lib/petArbiter";
 import type {
-  BootstrapPayload,
   PetMood,
   PetPack,
+  PetSyncState,
   ReminderPayload,
   SignalRecord,
   TransientNotice,
@@ -38,6 +44,16 @@ function nextBubbleId(): string {
   return `b-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
+function resolveEffectivePetTheme(rawTheme: string | null | undefined): "obsidian" | "daylight" {
+  const override = new URLSearchParams(window.location.search).get("theme");
+  if (override === "daylight" || override === "obsidian") return override;
+  if (rawTheme === "daylight") return "daylight";
+  if (rawTheme === "system") {
+    return window.matchMedia?.("(prefers-color-scheme: light)").matches ? "daylight" : "obsidian";
+  }
+  return "obsidian";
+}
+
 export default function PetApp() {
   const [pack, setPack] = useState<PetPack>(DEFAULT_PRISM_PACK);
   const [bubble, setBubble] = useState<PetBubbleState | null>(null);
@@ -58,6 +74,7 @@ export default function PetApp() {
   );
 
   const bubbleTimer = useRef<number | null>(null);
+  const promoteTimerRef = useRef<number | null>(null);
   const bubbleHoveredRef = useRef(false);
   const pendingHideMsRef = useRef<number | null>(null);
   const bounceTimer = useRef<number | null>(null);
@@ -68,22 +85,25 @@ export default function PetApp() {
   const packRef = useRef<PetPack>(DEFAULT_PRISM_PACK);
   packRef.current = pack;
   const packPhrasesRef = useRef<PhraseEntry[]>([]);
+  const phraseGateRef = useRef(createLatestWinsGate());
+  const syncGateRef = useRef(createLatestWinsGate());
+  const petStateRef = useRef<PetSyncState | null>(null);
+  const previewSignalsRef = useRef<SignalRecord[]>([]);
 
   useEffect(() => {
-    let alive = true;
+    const seq = phraseGateRef.current.begin();
     reminderApi
       .listPetPhrases(pack.id, null)
       .then((res) => {
-        if (alive) packPhrasesRef.current = res.phrases;
+        if (phraseGateRef.current.isLatest(seq)) {
+          packPhrasesRef.current = res.phrases;
+        }
       })
       .catch(() => {
-        if (alive) packPhrasesRef.current = [];
+        // Keep last valid phrase list on transient IPC error instead of wiping voice
       });
-    return () => {
-      alive = false;
-    };
   }, [pack.id]);
-  const bootRef = useRef<BootstrapPayload | null>(null);
+
   const bubbleStateRef = useRef<PetBubbleState | null>(null);
   bubbleStateRef.current = bubble;
   const dirtyRef = useRef(false);
@@ -93,6 +113,7 @@ export default function PetApp() {
   const pokeTimesRef = useRef<number[]>([]);
   const pokeIndexRef = useRef(0);
   const dragCleanupRef = useRef<(() => void) | null>(null);
+  const videoSrcRef = useRef<string | undefined>(undefined);
 
   // Unified 5-tier notification arbiter + 4-gate signal router + burst timer
   const arbiterRef = useRef(
@@ -109,7 +130,7 @@ export default function PetApp() {
 
   const isShieldedNow = useCallback(
     () =>
-      Boolean(bootRef.current?.active_focus) ||
+      Boolean(petStateRef.current?.has_active_focus) ||
       isNightSleepHour() ||
       showcaseActiveRef.current,
     [],
@@ -149,10 +170,18 @@ export default function PetApp() {
   const petCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const hitCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  const clearBubbleTimer = useCallback(() => {
+  const clearBubbleTimers = useCallback(() => {
     if (bubbleTimer.current !== null) {
       window.clearTimeout(bubbleTimer.current);
       bubbleTimer.current = null;
+    }
+    if (promoteTimerRef.current !== null) {
+      window.clearTimeout(promoteTimerRef.current);
+      promoteTimerRef.current = null;
+    }
+    if (unhoverFlushTimerRef.current !== null) {
+      window.clearTimeout(unhoverFlushTimerRef.current);
+      unhoverFlushTimerRef.current = null;
     }
   }, []);
 
@@ -165,8 +194,8 @@ export default function PetApp() {
   >(() => {});
 
   const dismissBubble = useCallback(
-    (manual = false) => {
-      clearBubbleTimer();
+    (manual = false, allowPromote = true) => {
+      clearBubbleTimers();
       pendingHideMsRef.current = null;
       const cur = bubbleStateRef.current;
       if (manual && cur) {
@@ -177,46 +206,66 @@ export default function PetApp() {
       setOverrideMood(null);
       lastSampleRef.current = null;
 
-      // Promote next queued high-priority item (e.g. concurrent P2 scheduled reminder) after brief breath
+      // Promote next queued high-priority item ONLY while pet window is actually visible
       const next = arbiterRef.current.completeActive({ shielded: isShieldedNow() });
-      if (next) {
-        window.setTimeout(() => {
-          if (!bubbleStateRef.current) {
+      if (allowPromote && petVisibleRef.current && next) {
+        promoteTimerRef.current = window.setTimeout(() => {
+          promoteTimerRef.current = null;
+          if (petVisibleRef.current && !bubbleStateRef.current) {
             applyArbiterPayloadRef.current(next.payload);
           }
         }, 260);
       }
     },
-    [clearBubbleTimer, isShieldedNow],
+    [clearBubbleTimers, isShieldedNow],
   );
 
   const armAutoDismiss = useCallback(
     (ms?: number) => {
-      clearBubbleTimer();
+      if (bubbleTimer.current !== null) {
+        window.clearTimeout(bubbleTimer.current);
+        bubbleTimer.current = null;
+      }
       pendingHideMsRef.current = ms ?? null;
       if (!ms || ms <= 0) return;
       if (bubbleHoveredRef.current) return;
       bubbleTimer.current = window.setTimeout(() => {
         bubbleTimer.current = null;
         pendingHideMsRef.current = null;
-        dismissBubble(false);
+        dismissBubble(false, true);
       }, ms);
     },
-    [clearBubbleTimer, dismissBubble],
+    [dismissBubble],
   );
 
   const presentBubble = useCallback(
     (next: Omit<PetBubbleState, "id">, moodOverride?: PetMood | null) => {
+      if (promoteTimerRef.current !== null) {
+        window.clearTimeout(promoteTimerRef.current);
+        promoteTimerRef.current = null;
+      }
+      if (unhoverFlushTimerRef.current !== null) {
+        window.clearTimeout(unhoverFlushTimerRef.current);
+        unhoverFlushTimerRef.current = null;
+      }
       const state: PetBubbleState = { id: nextBubbleId(), ...next };
       setBubble(state);
-      if (moodOverride !== undefined) {
-        setOverrideMood(moodOverride);
-      }
+      // Always update moodOverride explicitly so a previous `pout` mood never leaks onto a neutral bubble
+      setOverrideMood(moodOverride ?? null);
       lastSampleRef.current = null;
       armAutoDismiss(state.autoHideMs);
     },
     [armAutoDismiss],
   );
+
+  const triggerBounce = useCallback(() => {
+    setBouncing(true);
+    if (bounceTimer.current) window.clearTimeout(bounceTimer.current);
+    bounceTimer.current = window.setTimeout(() => {
+      bounceTimer.current = null;
+      setBouncing(false);
+    }, 430);
+  }, []);
 
   const submitArbiterBubble = useCallback(
     (
@@ -242,27 +291,17 @@ export default function PetApp() {
       );
       if (decision.action !== "show") return false;
       if (opts?.bounce) {
-        setBouncing(true);
-        if (bounceTimer.current) window.clearTimeout(bounceTimer.current);
-        bounceTimer.current = window.setTimeout(() => {
-          bounceTimer.current = null;
-          setBouncing(false);
-        }, 430);
+        triggerBounce();
       }
       presentBubble(decision.candidate.payload.bubble, decision.candidate.payload.moodOverride);
       return true;
     },
-    [isShieldedNow, presentBubble],
+    [isShieldedNow, presentBubble, triggerBounce],
   );
 
   applyArbiterPayloadRef.current = (payload) => {
     if (payload.bounce) {
-      setBouncing(true);
-      if (bounceTimer.current) window.clearTimeout(bounceTimer.current);
-      bounceTimer.current = window.setTimeout(() => {
-        bounceTimer.current = null;
-        setBouncing(false);
-      }, 430);
+      triggerBounce();
     }
     presentBubble(payload.bubble, payload.moodOverride);
   };
@@ -276,12 +315,15 @@ export default function PetApp() {
         unhoverFlushTimerRef.current = null;
       }
       if (hovered) {
-        clearBubbleTimer();
+        if (bubbleTimer.current !== null) {
+          window.clearTimeout(bubbleTimer.current);
+          bubbleTimer.current = null;
+        }
       } else {
         // If a higher-priority P1/P2 queued while hovering, promote smoothly after 300ms
         unhoverFlushTimerRef.current = window.setTimeout(() => {
           unhoverFlushTimerRef.current = null;
-          if (bubbleHoveredRef.current) return;
+          if (bubbleHoveredRef.current || !petVisibleRef.current) return;
           const promoted = arbiterRef.current.flushHigherAfterUnhover({
             shielded: isShieldedNow(),
           });
@@ -295,31 +337,21 @@ export default function PetApp() {
         }, 300);
       }
     },
-    [clearBubbleTimer, armAutoDismiss, isShieldedNow],
+    [armAutoDismiss, isShieldedNow],
   );
-
-  const triggerBounce = useCallback(() => {
-    setBouncing(true);
-    if (bounceTimer.current) window.clearTimeout(bounceTimer.current);
-    bounceTimer.current = window.setTimeout(() => {
-      bounceTimer.current = null;
-      setBouncing(false);
-    }, 430);
-  }, []);
 
   const flushBurstSignals = useCallback(() => {
     burstTimerRef.current = null;
     const cur = bubbleStateRef.current;
     const decision = signalRouterRef.current.flushBurst({
       petVisible: petVisibleRef.current,
-      focusActive: Boolean(bootRef.current?.active_focus),
+      focusActive: Boolean(petStateRef.current?.has_active_focus),
       showcaseActive: showcaseActiveRef.current,
       activeBubbleKind: cur?.kind ?? null,
     });
     if (decision.action === "none") return;
 
     const voice = getCharacterVoice(packRef.current.id, packPhrasesRef.current);
-    triggerBounce();
 
     if (decision.action === "show_single") {
       const sig = decision.signal;
@@ -327,7 +359,8 @@ export default function PetApp() {
       const primaryAct = sig.actions[0];
       const secondaryAct = sig.actions[1];
       if (sig.kind === "milestone" || sig.severity === "info") {
-        presentBubble(
+        submitArbiterBubble(
+          3,
           {
             kind: "chat",
             message: voice.celebrateLead(modLabel),
@@ -341,10 +374,11 @@ export default function PetApp() {
             metricDelta: sig.metric?.delta ?? undefined,
             autoHideMs: 5800,
           },
-          "idle",
+          { moodOverride: "idle", dedupKey: decision.dedupKey, bounce: true },
         );
       } else {
-        presentBubble(
+        submitArbiterBubble(
+          3,
           {
             kind: "remind",
             title: sig.title,
@@ -362,7 +396,7 @@ export default function PetApp() {
             secondaryActionType: secondaryAct?.type,
             autoHideMs: 14000,
           },
-          "remind",
+          { moodOverride: "remind", dedupKey: decision.dedupKey, bounce: true },
         );
       }
       return;
@@ -374,16 +408,17 @@ export default function PetApp() {
       title: s.title,
       severity: s.severity,
     }));
-    presentBubble(
+    submitArbiterBubble(
+      3,
       {
         kind: "digest",
         message: voice.digestLead(digestItems.length),
         digestItems,
         autoHideMs: 10500,
       },
-      "remind",
+      { moodOverride: "remind", bounce: true },
     );
-  }, [presentBubble, triggerBounce]);
+  }, [submitArbiterBubble]);
 
   /**
    * 4-Gate Signal Router for Desktop Pet (delegated to pure testable PetSignalRouter).
@@ -397,11 +432,11 @@ export default function PetApp() {
         return;
       }
 
-      const mod = bootRef.current?.modules?.find((m) => m.id === sig.module_id);
+      const mod = petStateRef.current?.modules?.find((m) => m.id === sig.module_id);
       const cur = bubbleStateRef.current;
       const decision = signalRouterRef.current.evaluateIncoming(sig, {
         petVisible: petVisibleRef.current,
-        focusActive: Boolean(bootRef.current?.active_focus),
+        focusActive: Boolean(petStateRef.current?.has_active_focus),
         showcaseActive: showcaseActiveRef.current,
         moduleNotifyLevel: mod?.notify_level ?? "pet",
         activeBubbleKind: cur?.kind ?? null,
@@ -460,124 +495,142 @@ export default function PetApp() {
         burstTimerRef.current = window.setTimeout(flushBurstSignals, decision.waitMs);
       }
     },
-    [flushBurstSignals, presentBubble, triggerBounce],
+    [flushBurstSignals, submitArbiterBubble],
   );
 
-  const syncPack = useCallback(
-    async (_announceOverdue = false) => {
-      dirtyRef.current = false;
-      try {
-        const [boot, packs] = await Promise.all([api.getBootstrap(), api.listPacks()]);
-        bootRef.current = boot;
-        const active =
-          packs.find((p) => p.id === boot.settings.active_pack_id) ??
-          packs[0] ??
-          DEFAULT_PRISM_PACK;
-        setPack(active);
+  const performSyncPackRef = useRef<() => Promise<void>>(async () => {});
+  const syncRunnerRef = useRef(
+    createCoalescedSyncRunner(() => performSyncPackRef.current()),
+  );
+
+  performSyncPackRef.current = async () => {
+    const seq = syncGateRef.current.begin();
+    dirtyRef.current = false;
+    try {
+      const [petState, packs] = await Promise.all([api.getPetSyncState(), api.listPacks()]);
+      if (!syncGateRef.current.isLatest(seq)) return;
+
+      petStateRef.current = petState;
+      const active = resolveActivePackSafely(
+        packs,
+        petState.settings.active_pack_id,
+        packRef.current,
+      );
+      if (active.id !== packRef.current.id || active.chibiVideoUrl !== packRef.current.chibiVideoUrl) {
         packRef.current = active;
-        const themeOverride = new URLSearchParams(window.location.search).get("theme");
-        document.documentElement.dataset.theme =
-          themeOverride === "daylight" || themeOverride === "obsidian"
-            ? themeOverride
-            : boot.settings.theme || "obsidian";
-        syncLiquidGlassFilters(boot.settings.glass_intensity);
-
-        const hasOverdue = boot.items.some((i) => i.status === "overdue");
-        const calmingDown = Date.now() < soothedUntilRef.current;
-        const hasActiveFocus =
-          (Array.isArray(boot.active_focus_sessions) &&
-            boot.active_focus_sessions.some((s) => s.ended_at == null && s.paused_at == null)) ||
-          Boolean(boot.active_focus && boot.active_focus.paused_at == null);
-        if (hasActiveFocus) {
-          setBaseMood("focus");
-        } else if (hasOverdue && !calmingDown) {
-          // Keep visual pout expression when overdue items exist, while letting Rust's
-          // authoritative `reminder.rs` scheduler be the single source of overdue alerts.
-          setBaseMood("pout");
-        } else if (isNightSleepHour()) {
-          setBaseMood("sleep");
-        } else {
-          setBaseMood("idle");
-        }
-
-        // Browser preview query hooks (`?mood=remind|pout|chat|alert|digest`) for instant visual inspection
-        if (!isTauri()) {
-          const params = new URLSearchParams(window.location.search);
-          const qMood = params.get("mood");
-          const voice = getCharacterVoice(active.id, packPhrasesRef.current);
-          if (qMood === "remind") {
-            presentBubble(
-              {
-                kind: "remind",
-                title: "复核 Webhook 异步队列",
-                subtitle: "15 分钟后开始 · 包含 3 个检查步骤",
-                message: voice.remindLead,
-                itemId: boot.items[0]?.id ?? "demo-1",
-                agent: "claude",
-              },
-              "remind",
-            );
-          } else if (qMood === "pout") {
-            const ov = boot.items.find((i) => i.status === "overdue") ?? boot.items[0];
-            presentBubble(
-              {
-                kind: "pout",
-                title: ov?.title ?? "检查测试环境 TLS 证书自动续期",
-                message: voice.overdue("5小时"),
-                itemId: ov?.id ?? "demo-overdue",
-                agent: ov?.source.agent ?? "deepseek",
-                overdueLabel: "5小时",
-              },
-              "pout",
-            );
-          } else if (qMood === "alert") {
-            presentBubble(
-              {
-                kind: "alert",
-                title: "Webhook 回调失败率飙升",
-                subtitle: "最近 5 分钟 47 次请求返回 502",
-                message: voice.alertLead("应用监控"),
-                signalId: "preview-alert-1",
-                moduleId: "service-monitor",
-                moduleLabel: "应用监控",
-                tone: "critical",
-                metricValue: "18.4%",
-                hitCount: 47,
-                primaryLabel: "立即排查",
-                secondaryLabel: "静音 30m",
-              },
-              "remind",
-            );
-          } else if (qMood === "digest") {
-            presentBubble(
-              {
-                kind: "digest",
-                message: voice.digestLead(3),
-                digestItems: [
-                  { id: "d1", moduleLabel: "内容运营", title: "20:00 终稿待确认", severity: "warn" },
-                  { id: "d2", moduleLabel: "应用监控", title: "服务状态已恢复正常", severity: "info" },
-                  { id: "d3", moduleLabel: "Claude", title: "续费个人域名核对清单", severity: "warn" },
-                ],
-              },
-              "remind",
-            );
-          } else if (qMood === "chat") {
-            presentBubble({ kind: "chat", message: voice.pokes[0] }, "idle");
-          }
-        }
-      } catch {
-        // keep previous pack on transient IPC error
+        setPack(active);
+      } else {
+        packRef.current = active;
       }
-    },
-    [presentBubble],
-  );
+
+      document.documentElement.dataset.theme = resolveEffectivePetTheme(petState.settings.theme);
+      syncLiquidGlassFilters(petState.settings.glass_intensity);
+
+      const calmingDown = Date.now() < soothedUntilRef.current;
+      if (petState.has_active_focus) {
+        setBaseMood("focus");
+      } else if (petState.has_overdue && !calmingDown) {
+        // Keep visual pout expression when overdue items exist, while letting Rust's
+        // authoritative `reminder.rs` scheduler be the single source of overdue alerts.
+        setBaseMood("pout");
+      } else if (isNightSleepHour()) {
+        setBaseMood("sleep");
+      } else {
+        setBaseMood("idle");
+      }
+
+      // Browser preview query hooks (`?mood=remind|pout|chat|alert|digest`) for instant visual inspection
+      if (!isTauri()) {
+        const boot = await api.getBootstrap();
+        if (!syncGateRef.current.isLatest(seq)) return;
+        previewSignalsRef.current = boot.signals ?? [];
+        const params = new URLSearchParams(window.location.search);
+        const qMood = params.get("mood");
+        const voice = getCharacterVoice(active.id, packPhrasesRef.current);
+        if (qMood === "remind") {
+          submitArbiterBubble(
+            0,
+            {
+              kind: "remind",
+              title: "复核 Webhook 异步队列",
+              subtitle: "15 分钟后开始 · 包含 3 个检查步骤",
+              message: voice.remindLead,
+              itemId: boot.items[0]?.id ?? "demo-1",
+              agent: "claude",
+            },
+            { moodOverride: "remind" },
+          );
+        } else if (qMood === "pout") {
+          const ov = boot.items.find((i) => i.status === "overdue") ?? boot.items[0];
+          submitArbiterBubble(
+            0,
+            {
+              kind: "pout",
+              title: ov?.title ?? "检查测试环境 TLS 证书自动续期",
+              message: voice.overdue("5小时"),
+              itemId: ov?.id ?? "demo-overdue",
+              agent: ov?.source.agent ?? "deepseek",
+              overdueLabel: "5小时",
+            },
+            { moodOverride: "pout" },
+          );
+        } else if (qMood === "alert") {
+          submitArbiterBubble(
+            0,
+            {
+              kind: "alert",
+              title: "Webhook 回调失败率飙升",
+              subtitle: "最近 5 分钟 47 次请求返回 502",
+              message: voice.alertLead("应用监控"),
+              signalId: "preview-alert-1",
+              moduleId: "service-monitor",
+              moduleLabel: "应用监控",
+              tone: "critical",
+              metricValue: "18.4%",
+              hitCount: 47,
+              primaryLabel: "立即排查",
+              secondaryLabel: "静音 30m",
+            },
+            { moodOverride: "remind" },
+          );
+        } else if (qMood === "digest") {
+          submitArbiterBubble(
+            0,
+            {
+              kind: "digest",
+              message: voice.digestLead(3),
+              digestItems: [
+                { id: "d1", moduleLabel: "内容运营", title: "20:00 终稿待确认", severity: "warn" },
+                { id: "d2", moduleLabel: "应用监控", title: "服务状态已恢复正常", severity: "info" },
+                { id: "d3", moduleLabel: "Claude", title: "续费个人域名核对清单", severity: "warn" },
+              ],
+            },
+            { moodOverride: "remind" },
+          );
+        } else if (qMood === "chat") {
+          submitArbiterBubble(0, { kind: "chat", message: voice.pokes[0] }, { moodOverride: "idle" });
+        }
+      }
+    } catch {
+      // Keep previous valid pack on transient IPC error and mark dirty for automatic retry
+      dirtyRef.current = true;
+    }
+  };
+
+  const syncPack = useCallback(() => syncRunnerRef.current.trigger(), []);
 
   useEffect(() => {
     document.documentElement.dataset.theme = "obsidian";
     syncLiquidGlassFilters("subtle");
-    void syncPack(false);
+    void syncPack();
 
-    const onVis = () => setDocHidden(document.hidden);
+    const onVis = () => {
+      const hidden = document.hidden;
+      setDocHidden(hidden);
+      if (!hidden && dirtyRef.current) {
+        void syncPack();
+      }
+    };
     document.addEventListener("visibilitychange", onVis);
 
     const onPreviewSignal = (ev: Event) => {
@@ -603,7 +656,9 @@ export default function PetApp() {
         if (alive) {
           petVisibleRef.current = vis;
           setPetVisible(vis);
-          if (vis && dirtyRef.current) void syncPack(true);
+          if (vis && (dirtyRef.current || packRef.current.id === DEFAULT_PRISM_PACK.id)) {
+            void syncPack();
+          }
         }
       } catch {
         // stay false until vetrobox://pet-visible arrives
@@ -618,13 +673,17 @@ export default function PetApp() {
           unsubs.push(unsub);
         }
       };
+      // Always sync pack & theme metadata on settings/packs changes even while hidden:
+      // PetMedia keeps video paused when `active={false}` (zero GPU work), while ensuring
+      // the pet is already switched to the new character before `collapse_to_pet` maps the window.
       register(
         await listen("vetrobox://settings-changed", () => {
-          if (!petVisibleRef.current) {
-            dirtyRef.current = true;
-            return;
-          }
-          void syncPack(false);
+          void syncPack();
+        }),
+      );
+      register(
+        await listen("vetrobox://packs-changed", () => {
+          void syncPack();
         }),
       );
       register(
@@ -645,7 +704,7 @@ export default function PetApp() {
             dirtyRef.current = true;
             return;
           }
-          void syncPack(false);
+          void syncPack();
           const msg = ev.payload?.message?.trim();
           if (msg) {
             if (msg.includes("跳过")) {
@@ -674,35 +733,40 @@ export default function PetApp() {
           const tone =
             n.level === "critical" ? "critical" : n.level === "warn" ? "warn" : "ok";
           const prio: ArbiterPriority = n.level === "critical" ? 1 : 2;
+          const resolvedMood = resolveReminderMood(n.mood, false, "remind");
           submitArbiterBubble(
             prio,
             {
-              kind: n.mood === "pout" ? "pout" : "chat",
+              kind: resolvedMood === "pout" ? "pout" : "chat",
               moduleLabel: n.agent && n.agent !== "manual" ? ag.label : undefined,
               title: n.title || undefined,
               message: n.message,
               tone,
               autoHideMs: n.level === "critical" ? 12000 : 7500,
             },
-            { moodOverride: n.mood ?? "remind", bounce: true },
+            { moodOverride: resolvedMood, bounce: true },
           );
         }),
       );
       register(
         await listen<ReminderPayload>("vetrobox://reminder", (ev) => {
           const payload = ev.payload;
+          if (!payload) return;
           if (!petVisibleRef.current && !payload.is_test) {
             dirtyRef.current = true;
             return;
           }
           const voice = getCharacterVoice(packRef.current.id, packPhrasesRef.current);
-          const resolvedMood: PetMood =
-            payload.mood ?? (payload.is_overdue ? "pout" : "remind");
+          const resolvedMood: PetMood = resolveReminderMood(
+            payload.mood,
+            payload.is_overdue,
+            "remind",
+          );
 
-          // Test pops from Phrase Studio / Reminder Center always render immediately with rendered custom text
+          // Test pops from Phrase Studio / Reminder Center render immediately through P0
           if (payload.is_test) {
-            triggerBounce();
-            presentBubble(
+            submitArbiterBubble(
+              0,
               {
                 kind:
                   resolvedMood === "pout"
@@ -717,7 +781,7 @@ export default function PetApp() {
                 agent: payload.agent || undefined,
                 autoHideMs: 8500,
               },
-              resolvedMood,
+              { moodOverride: resolvedMood, bounce: true },
             );
             return;
           }
@@ -768,7 +832,8 @@ export default function PetApp() {
           petVisibleRef.current = visible;
           setPetVisible(visible);
           if (!visible) {
-            dismissBubble(false);
+            // Never schedule queued bubble promotion while pet is hidden
+            dismissBubble(false, false);
             return;
           }
           setDocHidden(false);
@@ -776,8 +841,7 @@ export default function PetApp() {
           arbiterRef.current.markCollapsedToPet();
           void refreshBubblePlacement();
           triggerBounce();
-          // Quietly sync mood & pack without nagging the user right after they collapsed the main window
-          void syncPack(false);
+          void syncPack();
         }),
       );
     });
@@ -786,19 +850,17 @@ export default function PetApp() {
       alive = false;
       document.removeEventListener("visibilitychange", onVis);
       window.removeEventListener("vetrobox:preview-signal", onPreviewSignal);
-      clearBubbleTimer();
+      clearBubbleTimers();
       if (bounceTimer.current) window.clearTimeout(bounceTimer.current);
       if (burstTimerRef.current !== null) window.clearTimeout(burstTimerRef.current);
-      if (unhoverFlushTimerRef.current !== null) window.clearTimeout(unhoverFlushTimerRef.current);
       dragCleanupRef.current?.();
       unsubs.forEach((f) => f());
     };
   }, [
     syncPack,
-    presentBubble,
     dismissBubble,
     triggerBounce,
-    clearBubbleTimer,
+    clearBubbleTimers,
     routeIncomingSignal,
     submitArbiterBubble,
     refreshBubblePlacement,
@@ -812,6 +874,7 @@ export default function PetApp() {
 
   const mood: PetMood = overrideMood ?? baseMood;
   const { imageUrl: imgSrc, videoUrl: videoSrc } = resolvePackMediaForMood(pack, mood);
+  videoSrcRef.current = videoSrc;
 
   // In Tauri, trust authoritative Rust window visibility
   const isActive = isTauri() ? petVisible : !docHidden;
@@ -889,7 +952,7 @@ export default function PetApp() {
     }
   }, []);
 
-  // Adaptive OS cursor polling — runs ONLY while pet window is visible
+  // Adaptive OS cursor polling — runs ONLY while pet window is visible (never thrashes on mood switches)
   useEffect(() => {
     if (!isTauri() || !isActive) return;
     let alive = true;
@@ -919,12 +982,13 @@ export default function PetApp() {
           const rx = Math.round(pos.x);
           const ry = Math.round(pos.y);
           const now = performance.now();
+          const curSrc = videoSrcRef.current;
           const prev = lastSampleRef.current;
           if (
             prev &&
             prev.x === rx &&
             prev.y === ry &&
-            prev.src === videoSrc &&
+            prev.src === curSrc &&
             now - prev.ts < RESAMPLE_STILL_MS
           ) {
             setPass(!prev.hit);
@@ -932,7 +996,7 @@ export default function PetApp() {
             return;
           }
           const hit = pointHitsOpaque(pos.x, pos.y);
-          lastSampleRef.current = { x: rx, y: ry, ts: now, hit, src: videoSrc };
+          lastSampleRef.current = { x: rx, y: ry, ts: now, hit, src: curSrc };
           setPass(!hit);
           schedule(POLL_INSIDE_MS);
         })
@@ -948,7 +1012,7 @@ export default function PetApp() {
       lastSampleRef.current = null;
       setPass(false);
     };
-  }, [isActive, videoSrc, pointHitsOpaque, setPass]);
+  }, [isActive, pointHitsOpaque, setPass]);
 
   const handleExpand = useCallback(
     async (itemId?: string, moduleNav?: { moduleId: string; route?: string | null; signalId?: string }) => {
@@ -987,7 +1051,7 @@ export default function PetApp() {
       }
       const sig =
         recentSignalsRef.current.get(b.signalId) ??
-        bootRef.current?.signals?.find((s) => s.id === b.signalId);
+        previewSignalsRef.current.find((s) => s.id === b.signalId);
       const act = sig?.actions?.[0];
       let targetItemId = b.itemId;
       let moduleNav: { moduleId: string; route?: string | null; signalId?: string } | undefined =
@@ -1012,7 +1076,6 @@ export default function PetApp() {
             act.type === "webhook"
           ) {
             arbiterRef.current.clearBackoff(b.dedupKey || b.signalId);
-            triggerBounce();
             submitArbiterBubble(
               0,
               {
@@ -1023,26 +1086,26 @@ export default function PetApp() {
                     : `已确认「${act.label || "放行"}」，后台将继续执行~`,
                 autoHideMs: 2800,
               },
-              { moodOverride: "idle" },
+              { moodOverride: "idle", bounce: true },
             );
-            void syncPack(false);
+            void syncPack();
             return;
           }
         }
       } catch {
         // fallback to opening main window
       }
-      dismissBubble(false);
+      dismissBubble(false, false);
       await handleExpand(targetItemId, moduleNav);
     },
-    [dismissBubble, handleExpand, submitArbiterBubble, syncPack, triggerBounce],
+    [dismissBubble, handleExpand, submitArbiterBubble, syncPack],
   );
 
   const handleSignalMute = useCallback(
     async (b: PetBubbleState, minutes: number) => {
       const sig = b.signalId
         ? recentSignalsRef.current.get(b.signalId) ??
-          bootRef.current?.signals?.find((s) => s.id === b.signalId)
+          previewSignalsRef.current.find((s) => s.id === b.signalId)
         : undefined;
       const act2 = sig?.actions?.[1];
 
@@ -1054,7 +1117,6 @@ export default function PetApp() {
           // still provide local confirmation
         }
         arbiterRef.current.clearBackoff(b.dedupKey || b.signalId);
-        triggerBounce();
         submitArbiterBubble(
           0,
           {
@@ -1062,9 +1124,9 @@ export default function PetApp() {
             message: `已反馈「${act2.label || "已处理"}」`,
             autoHideMs: 2600,
           },
-          { moodOverride: "idle" },
+          { moodOverride: "idle", bounce: true },
         );
-        void syncPack(false);
+        void syncPack();
         return;
       }
 
@@ -1079,7 +1141,6 @@ export default function PetApp() {
           // still mute locally even if preview/store lacks signal id
         }
       }
-      triggerBounce();
       submitArbiterBubble(
         0,
         {
@@ -1087,32 +1148,37 @@ export default function PetApp() {
           message: `已静音 ${effMin} 分钟，期间不会再打扰你。`,
           autoHideMs: 3200,
         },
-        { moodOverride: "idle" },
+        { moodOverride: "idle", bounce: true },
       );
     },
-    [submitArbiterBubble, syncPack, triggerBounce],
+    [submitArbiterBubble, syncPack],
   );
 
   const handleBubbleComplete = useCallback(
     async (itemId: string) => {
       try {
         await api.completeItem(itemId);
+        arbiterRef.current.clearBackoff(`item:${itemId}`);
         soothedUntilRef.current = Date.now() + 60_000;
-        triggerBounce();
-        presentBubble(
+        submitArbiterBubble(
+          0,
           { kind: "chat", message: "已标记完成，继续保持节奏~", autoHideMs: 3600 },
-          "idle",
+          { moodOverride: "idle", bounce: true },
         );
-        void syncPack(false);
+        void syncPack();
       } catch {
-        presentBubble({
-          kind: "chat",
-          message: "标记完成失败，请点我进主界面处理",
-          autoHideMs: 4200,
-        });
+        submitArbiterBubble(
+          0,
+          {
+            kind: "chat",
+            message: "标记完成失败，请点我进主界面处理",
+            autoHideMs: 4200,
+          },
+          { moodOverride: "idle" },
+        );
       }
     },
-    [presentBubble, syncPack, triggerBounce],
+    [submitArbiterBubble, syncPack],
   );
 
   const handleBubbleSnooze = useCallback(
@@ -1124,62 +1190,73 @@ export default function PetApp() {
         await api.deferItem(itemId, null, targetMs);
         arbiterRef.current.clearBackoff(`item:${itemId}`);
         soothedUntilRef.current = Date.now() + minutes * 60_000;
-        triggerBounce();
         const spanText =
           minutes >= 24 * 60
             ? "明天"
             : minutes >= 60
               ? `${Math.round(minutes / 60)} 小时`
               : `${minutes} 分钟`;
-        presentBubble(
+        submitArbiterBubble(
+          0,
           {
             kind: "chat",
             message: `好吧，帮你往后延 ${spanText}，到时候再叫你~`,
             autoHideMs: 4000,
           },
-          "idle",
+          { moodOverride: "idle", bounce: true },
         );
-        void syncPack(false);
+        void syncPack();
       } catch {
-        presentBubble({
-          kind: "chat",
-          message: "顺延失败，点我打开主界面调整",
-          autoHideMs: 4200,
-        });
+        submitArbiterBubble(
+          0,
+          {
+            kind: "chat",
+            message: "顺延失败，点我打开主界面调整",
+            autoHideMs: 4200,
+          },
+          { moodOverride: "idle" },
+        );
       }
     },
-    [presentBubble, syncPack, triggerBounce],
+    [submitArbiterBubble, syncPack],
   );
 
   const handleSoothe = useCallback(() => {
     soothedUntilRef.current = Date.now() + SOOTHE_COOLDOWN_MS;
     setBaseMood(isNightSleepHour() ? "sleep" : "idle");
-    triggerBounce();
     const voice = getCharacterVoice(packRef.current.id, packPhrasesRef.current);
-    presentBubble({ kind: "chat", message: voice.sootheReply, autoHideMs: 4600 }, "idle");
-  }, [presentBubble, triggerBounce]);
+    submitArbiterBubble(
+      0,
+      { kind: "chat", message: voice.sootheReply, autoHideMs: 4600 },
+      { moodOverride: "idle", bounce: true },
+    );
+  }, [submitArbiterBubble]);
 
   const handlePoke = useCallback(() => {
-    triggerBounce();
     const now = Date.now();
     pokeTimesRef.current = [...pokeTimesRef.current.filter((t) => now - t < 10_000), now];
     const voice = getCharacterVoice(packRef.current.id, packPhrasesRef.current);
     if (pokeTimesRef.current.length >= 3) {
       pokeTimesRef.current = [];
-      presentBubble(
+      submitArbiterBubble(
+        0,
         {
           kind: "pout",
           message: voice.pokedTooMuch,
           autoHideMs: 7000,
         },
-        "pout",
+        { moodOverride: "pout", bounce: true },
       );
       return;
     }
     const line = voice.pokes[pokeIndexRef.current % voice.pokes.length];
     pokeIndexRef.current += 1;
-    presentBubble({ kind: "chat", message: line, autoHideMs: 4600 });
-  }, [presentBubble, triggerBounce]);
+    submitArbiterBubble(
+      0,
+      { kind: "chat", message: line, autoHideMs: 4600 },
+      { moodOverride: null, bounce: true },
+    );
+  }, [submitArbiterBubble]);
 
   // Differentiate clean left-click (expand) from drag (>= 5px threshold)
   const handlePointerDown = (e: React.MouseEvent) => {

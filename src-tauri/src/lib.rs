@@ -8,11 +8,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State};
+use tauri::window::Color;
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State, Theme};
 use vetrobox_core::ipc::remove_ipc_endpoint;
 use vetrobox_core::skill_sync;
 use vetrobox_core::time_util::{logical_date_for_ms, now_ms};
@@ -44,6 +46,25 @@ struct AppState {
     /// Pure in-memory ring buffer of ephemeral `vb notify` reminders received while minimized to tray.
     /// Never written to SQLite; cleared on read or app exit. Zero native Windows notifications.
     missed_notices: Arc<Mutex<VecDeque<TransientNotice>>>,
+    /// Gates frontend cold-start reveal (`reveal_main_if_allowed`) so `--minimized` /
+    /// `start_minimized_to_pet` startups NEVER flash open the main window on cached first-frame paint.
+    allow_initial_reveal: AtomicBool,
+}
+
+/// Map resolved UI theme (`"obsidian"` | `"daylight"`) to the exact Win32 HWND + WebView2
+/// `DefaultBackgroundColor` and Windows DWM dark/light frame mode so hiding/showing the main
+/// window NEVER flashes white (in dark mode) or black (in light mode).
+fn theme_to_window_style(theme: &str) -> (Color, Theme) {
+    match theme.trim().to_ascii_lowercase().as_str() {
+        "daylight" | "light" => (Color(244, 244, 246, 255), Theme::Light), // #f4f4f6
+        _ => (Color(11, 12, 14, 255), Theme::Dark),                         // #0b0c0e
+    }
+}
+
+fn apply_main_window_theme(win: &tauri::WebviewWindow, theme: &str) {
+    let (bg, dwm_theme) = theme_to_window_style(theme);
+    let _ = win.set_background_color(Some(bg));
+    let _ = win.set_theme(Some(dwm_theme));
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -215,6 +236,36 @@ fn get_bootstrap(state: State<'_, AppState>) -> std::result::Result<serde_json::
         "ideas": ideas,
         "missed_notices": missed_notices,
     }))
+}
+
+#[tauri::command]
+fn get_pet_sync_state(state: State<'_, AppState>) -> std::result::Result<PetSyncState, String> {
+    let s = state.store.lock().map_err(err_str)?;
+    s.get_pet_sync_state().map_err(err_str)
+}
+
+#[tauri::command]
+fn sync_window_theme(app: AppHandle, theme: String) -> std::result::Result<(), String> {
+    if let Some(mw) = app.get_webview_window("main") {
+        apply_main_window_theme(&mw, &theme);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn reveal_main_if_allowed(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> std::result::Result<bool, String> {
+    if !state.allow_initial_reveal.swap(false, Ordering::AcqRel) {
+        return Ok(false);
+    }
+    if let Some(mw) = app.get_webview_window("main") {
+        let _ = mw.emit("vetrobox://main-visible", true);
+        let _ = mw.show();
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 #[tauri::command]
@@ -653,11 +704,6 @@ fn list_agent_registry() -> Vec<AgentSpecDto> {
 }
 
 #[tauri::command]
-fn resolve_agent_source(raw: String) -> ResolvedAgent {
-    resolve_agent(&raw)
-}
-
-#[tauri::command]
 fn get_analytics(state: State<'_, AppState>, range_days: i64) -> std::result::Result<AnalyticsReport, String> {
     let s = state.store.lock().map_err(err_str)?;
     s.analytics(range_days, None).map_err(err_str)
@@ -675,15 +721,22 @@ fn undo_action(app: AppHandle, state: State<'_, AppState>, tx_id: Option<String>
 fn update_settings(app: AppHandle, state: State<'_, AppState>, mut settings: AppSettings) -> std::result::Result<AppSettings, String> {
     let mut s = state.store.lock().map_err(err_str)?;
     let prev = s.get_settings().map_err(err_str)?;
-    // Always preserve authoritative pet window coordinates written by drag/move so main-window settings never clobber them
+    // Preserve authoritative fields written by dedicated handlers so main-window settings never clobber them
     settings.pet_x = prev.pet_x;
     settings.pet_y = prev.pet_y;
+    settings.custom_skill_dirs = prev.custom_skill_dirs;
     if prev.autostart != settings.autostart
         || prev.start_minimized_to_pet != settings.start_minimized_to_pet
     {
         apply_windows_autostart(settings.autostart, settings.start_minimized_to_pet)?;
     }
     let saved = s.update_settings(settings).map_err(err_str)?;
+    drop(s);
+    if saved.theme == "obsidian" || saved.theme == "daylight" {
+        if let Some(mw) = app.get_webview_window("main") {
+            apply_main_window_theme(&mw, &saved.theme);
+        }
+    }
     let _ = app.emit("vetrobox://settings-changed", &saved);
     Ok(saved)
 }
@@ -693,18 +746,6 @@ fn export_ics_text(state: State<'_, AppState>) -> std::result::Result<String, St
     let s = state.store.lock().map_err(err_str)?;
     let items = s.list_items(false).map_err(err_str)?;
     Ok(vetrobox_core::ics::export_ics(&items))
-}
-
-#[tauri::command]
-fn import_ics_text(app: AppHandle, state: State<'_, AppState>, content: String) -> std::result::Result<usize, String> {
-    let parsed = vetrobox_core::ics::parse_ics(&content).map_err(err_str)?;
-    let mut s = state.store.lock().map_err(err_str)?;
-    let actor = ActorContext { actor: "ics-import".into(), session_id: None };
-    for inp in &parsed {
-        s.create_item(inp.clone(), &actor).map_err(err_str)?;
-    }
-    emit_db_changed(&app, "ics-import", Some(format!("导入 {} 条日程", parsed.len())), None);
-    Ok(parsed.len())
 }
 
 #[tauri::command]
@@ -789,25 +830,32 @@ fn cleanup_legacy_skill_duplicates(
 
 #[tauri::command]
 fn add_custom_ai_skill_dir(
+    app: AppHandle,
     state: State<'_, AppState>,
     dir_path: String,
 ) -> std::result::Result<ai_integration::AiIntegrationStatus, String> {
     let cleaned = dir_path.trim().to_string();
     let skill_file = skill_sync::resolve_custom_skill_file(&cleaned)?;
-    let (modules, custom_dirs) = {
+    let (modules, custom_dirs, saved_cfg) = {
         let mut s = state.store.lock().map_err(err_str)?;
         let mut cfg = s.get_settings().map_err(err_str)?;
+        let mut changed = false;
         if !cfg
             .custom_skill_dirs
             .iter()
             .any(|d| d.eq_ignore_ascii_case(&cleaned))
         {
             cfg.custom_skill_dirs.push(cleaned.clone());
-            s.update_settings(cfg.clone()).map_err(err_str)?;
+            cfg = s.update_settings(cfg).map_err(err_str)?;
+            changed = true;
         }
         let mods = s.list_modules(true).map_err(err_str)?;
-        (mods, cfg.custom_skill_dirs)
+        let dirs = cfg.custom_skill_dirs.clone();
+        (mods, dirs, changed.then_some(cfg))
     };
+    if let Some(cfg) = saved_cfg {
+        let _ = app.emit("vetrobox://settings-changed", &cfg);
+    }
     let existing = std::fs::read_to_string(&skill_file).ok();
     let (rendered, _) = skill_sync::render_skill_md(existing.as_deref(), &modules);
     skill_sync::atomic_write_file(&skill_file, &rendered)
@@ -821,6 +869,7 @@ fn add_custom_ai_skill_dir(
 
 #[tauri::command]
 fn remove_custom_ai_skill_dir(
+    app: AppHandle,
     state: State<'_, AppState>,
     dir_path: String,
 ) -> std::result::Result<ai_integration::AiIntegrationStatus, String> {
@@ -833,15 +882,17 @@ fn remove_custom_ai_skill_dir(
             let _ = std::fs::remove_dir(parent);
         }
     }
-    let (modules, custom_dirs) = {
+    let (modules, custom_dirs, saved_cfg) = {
         let mut s = state.store.lock().map_err(err_str)?;
         let mut cfg = s.get_settings().map_err(err_str)?;
         cfg.custom_skill_dirs
             .retain(|d| !d.eq_ignore_ascii_case(cleaned));
-        s.update_settings(cfg.clone()).map_err(err_str)?;
+        let saved = s.update_settings(cfg).map_err(err_str)?;
         let mods = s.list_modules(true).map_err(err_str)?;
-        (mods, cfg.custom_skill_dirs)
+        let dirs = saved.custom_skill_dirs.clone();
+        (mods, dirs, saved)
     };
+    let _ = app.emit("vetrobox://settings-changed", &saved_cfg);
     Ok(ai_integration::get_status(
         &state.data_dir,
         &modules,
@@ -1327,14 +1378,6 @@ fn serve_vetropack_request(
         .unwrap_or_default()
 }
 
-#[tauri::command]
-fn read_pack_asset_data_url(state: State<'_, AppState>, pack_id: String, rel_path: String) -> std::result::Result<String, String> {
-    let canon_target = resolve_safe_pack_file(&state.data_dir, &pack_id, &rel_path)?;
-    let bytes = std::fs::read(&canon_target).map_err(err_str)?;
-    let mime = mime_for_pack_path(&rel_path);
-    Ok(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
-}
-
 /// Safe open for http/https links or existing local files/directories (for Human Action Anchors).
 #[tauri::command]
 fn open_external_safe(target: String) -> std::result::Result<(), String> {
@@ -1422,8 +1465,9 @@ fn position_pet_window(pet_win: &tauri::WebviewWindow, store: &Arc<Mutex<Store>>
     }
 }
 
-/// Instantly switch from desktop pet window back to main workbench (zero transition delay).
-/// Persists the pet window's exact position before hiding so the next collapse restores it.
+/// Instantly switch from desktop pet window back to main workbench (zero white flash).
+/// Persists the pet window's exact position before hiding and notifies main to resume rendering
+/// before mapping the HWND onto DWM.
 #[tauri::command]
 fn expand_from_pet(
     app: AppHandle,
@@ -1431,6 +1475,12 @@ fn expand_from_pet(
     item_id: Option<String>,
     module_id: Option<String>,
 ) -> std::result::Result<(), String> {
+    state.allow_initial_reveal.store(false, Ordering::Release);
+    let main_win = app
+        .get_webview_window("main")
+        .ok_or_else(|| "main window missing".to_string())?;
+    // Wake main WebGL2 / glass compositor BEFORE mapping the window to eliminate flash frames
+    let _ = main_win.emit("vetrobox://main-visible", true);
     if let Some(pet_win) = app.get_webview_window("pet") {
         if pet_win.is_visible().unwrap_or(false) {
             persist_pet_outer_position(&pet_win, &state.store);
@@ -1438,13 +1488,9 @@ fn expand_from_pet(
         let _ = pet_win.hide();
         let _ = pet_win.emit("vetrobox://pet-visible", false);
     }
-    let main_win = app
-        .get_webview_window("main")
-        .ok_or_else(|| "main window missing".to_string())?;
     let _ = main_win.unminimize();
     let _ = main_win.show();
     let _ = main_win.set_focus();
-    let _ = main_win.emit("vetrobox://main-visible", true);
     if let Some(mid) = module_id.filter(|s| !s.trim().is_empty()) {
         let _ = main_win.emit(
             "vetrobox://focus-module",
@@ -1466,17 +1512,19 @@ fn expand_from_pet(
 /// Instantly switch from main workbench to desktop pet window (zero transition delay).
 #[tauri::command]
 fn collapse_to_pet(app: AppHandle, state: State<'_, AppState>) -> std::result::Result<(), String> {
+    state.allow_initial_reveal.store(false, Ordering::Release);
     let pet_win = app
         .get_webview_window("pet")
         .ok_or_else(|| "pet window missing".to_string())?;
+    let _ = pet_win.set_background_color(Some(Color(0, 0, 0, 0)));
     let _ = pet_win.set_shadow(false);
     position_pet_window(&pet_win, &state.store);
     if let Some(main_win) = app.get_webview_window("main") {
         let _ = main_win.emit("vetrobox://main-visible", false);
         let _ = main_win.hide();
     }
-    let _ = pet_win.show();
     let _ = pet_win.emit("vetrobox://pet-visible", true);
+    let _ = pet_win.show();
     Ok(())
 }
 
@@ -1691,10 +1739,10 @@ pub fn run() {
     let data_dir = default_data_dir();
     let store = Store::open_dir(&data_dir).expect("failed to open VetroBox SQLite WAL database");
     let start_min_flag = std::env::args().any(|a| a == "--minimized");
-    let start_min_cfg = store
-        .get_settings()
-        .map(|c| c.start_minimized_to_pet)
-        .unwrap_or(false);
+    let init_settings = store.get_settings().unwrap_or_default();
+    let start_min_cfg = init_settings.start_minimized_to_pet;
+    let initial_theme = init_settings.theme.clone();
+    let allow_initial_reveal = !(start_min_flag || start_min_cfg);
     let shared_store = Arc::new(Mutex::new(store));
     let missed_notices: Arc<Mutex<VecDeque<TransientNotice>>> =
         Arc::new(Mutex::new(VecDeque::with_capacity(MAX_MISSED_NOTICES)));
@@ -1723,6 +1771,7 @@ pub fn run() {
             store: shared_store.clone(),
             data_dir: data_dir.clone(),
             missed_notices,
+            allow_initial_reveal: AtomicBool::new(allow_initial_reveal),
         })
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -1782,8 +1831,10 @@ pub fn run() {
 
             if let Some(mw) = app.get_webview_window("main") {
                 let _ = mw.set_icon(tauri::include_image!("icons/128x128@2x.png"));
+                apply_main_window_theme(&mw, &initial_theme);
             }
             if let Some(pw) = app.get_webview_window("pet") {
+                let _ = pw.set_background_color(Some(Color(0, 0, 0, 0)));
                 let _ = pw.set_shadow(false);
             }
 
@@ -1794,8 +1845,8 @@ pub fn run() {
                 }
                 if let Some(pw) = app.get_webview_window("pet") {
                     position_pet_window(&pw, &shared_store);
-                    let _ = pw.show();
                     let _ = pw.emit("vetrobox://pet-visible", true);
+                    let _ = pw.show();
                 }
             } else {
                 if let Some(pw) = app.get_webview_window("pet") {
@@ -1806,9 +1857,14 @@ pub fn run() {
                 let app_fallback = handle.clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_millis(900));
-                    if let Some(mw) = app_fallback.get_webview_window("main") {
-                        if !mw.is_visible().unwrap_or(true) {
-                            let _ = mw.show();
+                    if let Some(st) = app_fallback.try_state::<AppState>() {
+                        if st.allow_initial_reveal.swap(false, Ordering::AcqRel) {
+                            if let Some(mw) = app_fallback.get_webview_window("main") {
+                                if !mw.is_visible().unwrap_or(true) {
+                                    let _ = mw.emit("vetrobox://main-visible", true);
+                                    let _ = mw.show();
+                                }
+                            }
                         }
                     }
                 });
@@ -1840,6 +1896,9 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_bootstrap,
+            get_pet_sync_state,
+            sync_window_theme,
+            reveal_main_if_allowed,
             create_idea,
             update_idea,
             delete_idea,
@@ -1870,12 +1929,10 @@ pub fn run() {
             test_pet_phrase,
             pet_say,
             list_agent_registry,
-            resolve_agent_source,
             get_analytics,
             undo_action,
             update_settings,
             export_ics_text,
-            import_ics_text,
             get_skill_md,
             get_ai_integration_status,
             install_ai_integration,
@@ -1903,7 +1960,6 @@ pub fn run() {
             clear_demo_data,
             get_wallpaper,
             list_local_packs,
-            read_pack_asset_data_url,
             open_external_safe,
             expand_from_pet,
             collapse_to_pet,
@@ -1986,5 +2042,39 @@ mod tests {
         );
         assert_eq!(len0, 0);
         assert!(q.is_empty());
+    }
+
+    #[test]
+    fn window_theme_style_eliminates_white_flash_defaults() {
+        let (dark_bg, dark_theme) = theme_to_window_style("obsidian");
+        assert_eq!(dark_bg, Color(11, 12, 14, 255));
+        assert_eq!(dark_theme, Theme::Dark);
+
+        let (light_bg, light_theme) = theme_to_window_style("daylight");
+        assert_eq!(light_bg, Color(244, 244, 246, 255));
+        assert_eq!(light_theme, Theme::Light);
+
+        let (light_alias_bg, light_alias_theme) = theme_to_window_style(" LIGHT ");
+        assert_eq!(light_alias_bg, Color(244, 244, 246, 255));
+        assert_eq!(light_alias_theme, Theme::Light);
+
+        // Unknown / system before frontend matchMedia sync safely defaults to dark obsidian (never white!)
+        let (sys_bg, sys_theme) = theme_to_window_style("system");
+        assert_eq!(sys_bg, Color(11, 12, 14, 255));
+        assert_eq!(sys_theme, Theme::Dark);
+
+        let (empty_bg, empty_theme) = theme_to_window_style("");
+        assert_eq!(empty_bg, Color(11, 12, 14, 255));
+        assert_eq!(empty_theme, Theme::Dark);
+    }
+
+    #[test]
+    fn initial_reveal_gate_is_one_shot_and_blocks_minimized_start() {
+        let minimized_gate = AtomicBool::new(false);
+        assert!(!minimized_gate.swap(false, Ordering::AcqRel));
+
+        let normal_gate = AtomicBool::new(true);
+        assert!(normal_gate.swap(false, Ordering::AcqRel));
+        assert!(!normal_gate.swap(false, Ordering::AcqRel));
     }
 }

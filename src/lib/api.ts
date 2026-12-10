@@ -19,6 +19,7 @@ import type {
   ModuleNotifyLevel,
   ModuleRecord,
   PetPack,
+  PetSyncState,
   PulseWidget,
   PushSignalInput,
   RegistryManifest,
@@ -862,109 +863,107 @@ export const api = {
   async listPacks(): Promise<PetPack[]> {
     const list: PetPack[] = [DEFAULT_PRISM_PACK];
     if (isTauri()) {
-      try {
-        const manifests = await tauriInvoke<
-          Array<{
-            schema_version?: number;
-            id: string;
-            name: string;
-            subtitle: string;
-            accent: string;
-            accent_secondary?: string | null;
-            renderer: PetPack["renderer"];
-            credit: string;
-            license: string;
-            states?: Record<
-              string,
-              {
-                label?: string | null;
-                image?: string | null;
-                video?: string | null;
-                fallback?: string | null;
-              }
-            >;
-            event_moods?: Record<string, string>;
-            has_phrases?: boolean;
-            phrase_count?: number;
-            chibi?: string | null;
-            avatar?: string | null;
-            chibi_focus?: string | null;
-            chibi_remind?: string | null;
-            chibi_sleep?: string | null;
-            chibi_pout?: string | null;
-            chibi_video?: string | null;
-            chibi_focus_video?: string | null;
-            chibi_remind_video?: string | null;
-            chibi_sleep_video?: string | null;
-            chibi_pout_video?: string | null;
-            portrait?: string | null;
-            backgrounds: Array<{
-              id: string;
-              label: string;
-              file: string;
+      // Never swallow IPC errors into `[DEFAULT_PRISM_PACK]`: callers must keep their
+      // last known valid packs on transient failures instead of silently reverting to prism.
+      const manifests = await tauriInvoke<
+        Array<{
+          schema_version?: number;
+          id: string;
+          name: string;
+          subtitle: string;
+          accent: string;
+          accent_secondary?: string | null;
+          renderer: PetPack["renderer"];
+          credit: string;
+          license: string;
+          states?: Record<
+            string,
+            {
+              label?: string | null;
+              image?: string | null;
               video?: string | null;
-              object_position?: string | null;
-            }>;
-            root_dir?: string | null;
-          }>
-        >("list_local_packs");
-        for (const m of manifests) {
-          const urlOf = (rel?: string | null) => buildPackStreamUrl(m.id, rel);
-          const bgs = (m.backgrounds ?? []).map((b) => ({
-            id: b.id,
-            label: b.label,
-            file: b.file,
-            video: b.video ?? null,
-            objectPosition: b.object_position ?? undefined,
-            url: urlOf(b.file),
-            videoUrl: urlOf(b.video),
-          }));
-          const states: PetPack["states"] = {};
-          if (m.states) {
-            for (const [key, spec] of Object.entries(m.states)) {
-              const normKey = key.trim().toLowerCase();
-              if (!normKey) continue;
-              states[normKey] = {
-                key: normKey,
-                label: spec.label?.trim() || normKey,
-                imageUrl: urlOf(spec.image),
-                videoUrl: urlOf(spec.video),
-                fallback: spec.fallback?.trim().toLowerCase() || undefined,
-              };
+              fallback?: string | null;
             }
+          >;
+          event_moods?: Record<string, string>;
+          has_phrases?: boolean;
+          phrase_count?: number;
+          chibi?: string | null;
+          avatar?: string | null;
+          chibi_focus?: string | null;
+          chibi_remind?: string | null;
+          chibi_sleep?: string | null;
+          chibi_pout?: string | null;
+          chibi_video?: string | null;
+          chibi_focus_video?: string | null;
+          chibi_remind_video?: string | null;
+          chibi_sleep_video?: string | null;
+          chibi_pout_video?: string | null;
+          portrait?: string | null;
+          backgrounds: Array<{
+            id: string;
+            label: string;
+            file: string;
+            video?: string | null;
+            object_position?: string | null;
+          }>;
+          root_dir?: string | null;
+        }>
+      >("list_local_packs");
+      for (const m of manifests) {
+        const urlOf = (rel?: string | null) => buildPackStreamUrl(m.id, rel);
+        const bgs = (m.backgrounds ?? []).map((b) => ({
+          id: b.id,
+          label: b.label,
+          file: b.file,
+          video: b.video ?? null,
+          objectPosition: b.object_position ?? undefined,
+          url: urlOf(b.file),
+          videoUrl: urlOf(b.video),
+        }));
+        const states: PetPack["states"] = {};
+        if (m.states) {
+          for (const [key, spec] of Object.entries(m.states)) {
+            const normKey = key.trim().toLowerCase();
+            if (!normKey) continue;
+            states[normKey] = {
+              key: normKey,
+              label: spec.label?.trim() || normKey,
+              imageUrl: urlOf(spec.image),
+              videoUrl: urlOf(spec.video),
+              fallback: spec.fallback?.trim().toLowerCase() || undefined,
+            };
           }
-          list.push({
-            schema_version: m.schema_version ?? 1,
-            id: m.id,
-            name: m.name,
-            subtitle: m.subtitle || "本地自定义形象包",
-            accent: m.accent || "#9AA1AE",
-            accentSecondary: m.accent_secondary || "#6B7280",
-            renderer: m.renderer || "image",
-            credit: m.credit || "Local Pack",
-            license: m.license || "Custom",
-            states: Object.keys(states).length > 0 ? states : undefined,
-            event_moods: m.event_moods,
-            has_phrases: Boolean(m.has_phrases),
-            phrase_count: m.phrase_count ?? 0,
-            chibiUrl: states.idle?.imageUrl ?? urlOf(m.chibi),
-            avatarUrl: urlOf(m.avatar),
-            chibiFocusUrl: states.focus?.imageUrl ?? urlOf(m.chibi_focus),
-            chibiRemindUrl: states.remind?.imageUrl ?? urlOf(m.chibi_remind),
-            chibiSleepUrl: states.sleep?.imageUrl ?? urlOf(m.chibi_sleep),
-            chibiPoutUrl: states.pout?.imageUrl ?? urlOf(m.chibi_pout),
-            chibiVideoUrl: states.idle?.videoUrl ?? urlOf(m.chibi_video),
-            chibiFocusVideoUrl: states.focus?.videoUrl ?? urlOf(m.chibi_focus_video),
-            chibiRemindVideoUrl: states.remind?.videoUrl ?? urlOf(m.chibi_remind_video),
-            chibiSleepVideoUrl: states.sleep?.videoUrl ?? urlOf(m.chibi_sleep_video),
-            chibiPoutVideoUrl: states.pout?.videoUrl ?? urlOf(m.chibi_pout_video),
-            portraitUrl: urlOf(m.portrait),
-            backgrounds: bgs,
-            root_dir: m.root_dir,
-          });
         }
-      } catch {
-        // graceful fallback to built-in prism pack
+        list.push({
+          schema_version: m.schema_version ?? 1,
+          id: m.id,
+          name: m.name,
+          subtitle: m.subtitle || "本地自定义形象包",
+          accent: m.accent || "#9AA1AE",
+          accentSecondary: m.accent_secondary || "#6B7280",
+          renderer: m.renderer || "image",
+          credit: m.credit || "Local Pack",
+          license: m.license || "Custom",
+          states: Object.keys(states).length > 0 ? states : undefined,
+          event_moods: m.event_moods,
+          has_phrases: Boolean(m.has_phrases),
+          phrase_count: m.phrase_count ?? 0,
+          chibiUrl: states.idle?.imageUrl ?? urlOf(m.chibi),
+          avatarUrl: urlOf(m.avatar),
+          chibiFocusUrl: states.focus?.imageUrl ?? urlOf(m.chibi_focus),
+          chibiRemindUrl: states.remind?.imageUrl ?? urlOf(m.chibi_remind),
+          chibiSleepUrl: states.sleep?.imageUrl ?? urlOf(m.chibi_sleep),
+          chibiPoutUrl: states.pout?.imageUrl ?? urlOf(m.chibi_pout),
+          chibiVideoUrl: states.idle?.videoUrl ?? urlOf(m.chibi_video),
+          chibiFocusVideoUrl: states.focus?.videoUrl ?? urlOf(m.chibi_focus_video),
+          chibiRemindVideoUrl: states.remind?.videoUrl ?? urlOf(m.chibi_remind_video),
+          chibiSleepVideoUrl: states.sleep?.videoUrl ?? urlOf(m.chibi_sleep_video),
+          chibiPoutVideoUrl: states.pout?.videoUrl ?? urlOf(m.chibi_pout_video),
+          portraitUrl: urlOf(m.portrait),
+          backgrounds: bgs,
+          root_dir: m.root_dir,
+        });
       }
       return list;
     }
@@ -1335,6 +1334,31 @@ export const api = {
       preserved_real_items: before.real_items,
       preserved_real_ideas: before.real_ideas,
     };
+  },
+
+  async getPetSyncState(): Promise<PetSyncState> {
+    if (isTauri()) return tauriInvoke<PetSyncState>("get_pet_sync_state");
+    const boot = await this.getBootstrap();
+    const hasOverdue = boot.items.some((i) => !i.is_daily && i.status === "overdue");
+    const hasActiveFocus =
+      (Array.isArray(boot.active_focus_sessions) &&
+        boot.active_focus_sessions.some((s) => s.ended_at == null && s.paused_at == null)) ||
+      Boolean(boot.active_focus && boot.active_focus.paused_at == null);
+    return {
+      settings: boot.settings,
+      has_overdue: hasOverdue,
+      has_active_focus: hasActiveFocus,
+      modules: boot.modules,
+    };
+  },
+
+  async syncWindowTheme(theme: "obsidian" | "daylight"): Promise<void> {
+    if (isTauri()) await tauriInvoke("sync_window_theme", { theme });
+  },
+
+  async revealMainIfAllowed(): Promise<boolean> {
+    if (isTauri()) return tauriInvoke<boolean>("reveal_main_if_allowed");
+    return true;
   },
 
   async collapseToPet(): Promise<void> {

@@ -6,6 +6,7 @@ import type {
 } from "./reminderApi";
 import type { PetMood, PetPack, ReminderPayload } from "./types";
 import type { PetBubbleState } from "../components/PetSpeechBubble";
+import { resolveReminderMood } from "./petPackSync";
 
 export const RULE_LIMITS = {
   cooldown_min: { min: 0, max: 1440 },
@@ -541,7 +542,9 @@ export function resolvePackMediaForMood(
     for (let hop = 0; hop < 16; hop++) {
       if (!cur || visited.has(cur)) break;
       visited.add(cur);
-      const spec = pack.states[cur];
+      const spec = Object.prototype.hasOwnProperty.call(pack.states, cur)
+        ? pack.states[cur]
+        : undefined;
       if (spec && (spec.imageUrl || spec.videoUrl)) {
         return {
           imageUrl: spec.imageUrl ?? idleFallbackImg,
@@ -589,7 +592,7 @@ export function buildLivePreviewBubble(
   fallbackMood: PetMood,
   previewId: string,
 ): { mood: PetMood; bubble: PetBubbleState } {
-  const mood: PetMood = payload.mood ?? (payload.is_overdue ? "pout" : fallbackMood);
+  const mood: PetMood = resolveReminderMood(payload.mood, payload.is_overdue, fallbackMood);
   const text = (payload.subtitle || payload.title || "").trim() || "桌宠试弹预览";
 
   if (mood === "pout" || payload.is_overdue) {

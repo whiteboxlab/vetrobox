@@ -198,28 +198,6 @@ export function getEventPaletteSlot(id: string): 0 | 1 | 2 | 3 | 4 {
   return ((h >>> 0) % 5) as 0 | 1 | 2 | 3 | 4;
 }
 
-/**
- * Muted mineral rail tones for schedule cards (used ONLY on thin 2.5px rails / subtle indicators).
- */
-export function getColorHex(tag: string): string {
-  switch (tag) {
-    case "sapphire":
-      return "#6CA8E8";
-    case "violet":
-      return "#A792E6";
-    case "amber":
-      return "#E5A95E";
-    case "amethyst":
-      return "#94A3B8";
-    case "emerald":
-      return "#5EEAD4";
-    case "rose":
-      return "#FF6B57";
-    default:
-      return "#94A3B8";
-  }
-}
-
 export function kindLabel(k: TimeKind, effort?: TaskEffort, isDaily?: boolean): string {
   if (isDaily) return "每日任务";
   if (k === "todo") return "待办任务";

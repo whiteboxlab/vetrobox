@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { Check, Clock, ExternalLink, X } from "lucide-react";
 import type { PetPack, ReminderPayload } from "../lib/types";
 import { resolvePackMediaForMood } from "../lib/reminderLogic";
+import { resolveReminderMood } from "../lib/petPackSync";
 import { AgentBadge } from "./AgentBadge";
 import { PetMedia } from "./PetMedia";
 
@@ -35,7 +36,7 @@ export function ReminderCard({
   const isOverdue = Boolean(reminder.is_overdue);
   const { imageUrl: mediaImg, videoUrl: mediaVideo } = resolvePackMediaForMood(
     pack,
-    reminder.mood ?? (isOverdue ? "pout" : "remind"),
+    resolveReminderMood(reminder.mood, isOverdue, "remind"),
   );
 
   const statusDotColor = isOverdue ? "var(--danger)" : "var(--warn)";

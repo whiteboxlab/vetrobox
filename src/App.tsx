@@ -3,6 +3,7 @@ import { api, isTauri } from "./lib/api";
 import { DEFAULT_PRISM_PACK, DEFAULT_SETTINGS } from "./lib/demoSeed";
 import { syncLiquidGlassFilters } from "./lib/liquidGlass";
 import { prefetchMediaBlobUrl } from "./lib/mediaCache";
+import { isAppSettingsPayload, resolveActivePackSafely } from "./lib/petPackSync";
 import type {
   ActionPlaybook,
   ActiveTab,
@@ -171,18 +172,15 @@ export default function App() {
   const revealMainWindow = useCallback(() => {
     if (mainShownRef.current || !isTauri()) return;
     mainShownRef.current = true;
-    import("@tauri-apps/api/window")
-      .then(({ getCurrentWindow }) => getCurrentWindow().show())
-      .catch(() => {});
+    void api.revealMainIfAllowed().catch(() => {});
   }, []);
 
-  // Fast 380ms safety reveal so window never stays hidden on cold start even if a wallpaper asset is missing
+  // Fast 380ms safety reveal so window never stays hidden on cold start even if a wallpaper asset is missing;
+  // Rust's `allow_initial_reveal` flag guarantees `--minimized` / `start_minimized_to_pet` startups never pop open.
   useEffect(() => {
     if (!isTauri()) return;
     const t = window.setTimeout(() => {
-      if (!settingsRef.current.start_minimized_to_pet) {
-        revealMainWindow();
-      }
+      revealMainWindow();
     }, 380);
     return () => window.clearTimeout(t);
   }, [revealMainWindow]);
@@ -238,7 +236,9 @@ export default function App() {
   const refreshDebounceRef = useRef<number | null>(null);
   const settingsSaveTimerRef = useRef<number | null>(null);
   const lastLocalMutationAtRef = useRef(0);
+  const bootLoadedRef = useRef(false);
   const settingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
+  const activePackRef = useRef<PetPack>(DEFAULT_PRISM_PACK);
   const bootItemsRef = useRef<BootstrapPayload["items"]>([]);
   const bootModulesRef = useRef<BootstrapPayload["modules"]>([]);
 
@@ -275,6 +275,8 @@ export default function App() {
     refreshInflightRef.current = true;
     try {
       const data = await api.getBootstrap();
+      bootLoadedRef.current = true;
+      settingsRef.current = data.settings;
       setBoot(data);
       if (Array.isArray(data.missed_notices) && data.missed_notices.length > 0) {
         setMissedNotices(data.missed_notices);
@@ -315,74 +317,84 @@ export default function App() {
     refresh();
     void refreshAiStatus();
     void syncAgentRegistryFromBackend();
-    api.listPacks().then((list) => {
-      setPacks(list);
-      setPacksLoaded(true);
-      const params = new URLSearchParams(window.location.search);
-      const qPack = params.get("pack");
-      const qTheme = params.get("theme");
-      const qTab = params.get("tab");
-      const qGlass = params.get("glass") as AppSettings["glass_intensity"] | null;
-      const qBlur = params.get("blur");
-      const qPure = params.get("pure");
-      const qOpen = params.get("open");
-      if (qTab === "daily") {
-        setPlanSubTab("habits");
-        selectTab("plan");
-      } else if (qTab === "ideas") {
-        selectTab("ideas");
-      } else if (
-        qTab === "timetable" ||
-        qTab === "plan" ||
-        qTab === "analytics" ||
-        qTab === "extensions" ||
-        qTab === "studio"
-      ) {
-        const qSub = params.get("sub");
-        if (qTab === "extensions" && qSub === "ai") {
-          setSettingsSubPage("ai");
-          selectTab("studio");
-        } else {
-          if (qTab === "plan" && (qSub === "backlog" || qSub === "week")) {
-            setPlanSubTab(qSub);
+    api
+      .listPacks()
+      .then((list) => {
+        setPacks(list);
+        setPacksLoaded(true);
+        const params = new URLSearchParams(window.location.search);
+        const qPack = params.get("pack");
+        const qTheme = params.get("theme");
+        const qTab = params.get("tab");
+        const qGlass = params.get("glass") as AppSettings["glass_intensity"] | null;
+        const qBlur = params.get("blur");
+        const qPure = params.get("pure");
+        const qOpen = params.get("open");
+        if (qTab === "daily") {
+          setPlanSubTab("habits");
+          selectTab("plan");
+        } else if (qTab === "ideas") {
+          selectTab("ideas");
+        } else if (
+          qTab === "timetable" ||
+          qTab === "plan" ||
+          qTab === "analytics" ||
+          qTab === "extensions" ||
+          qTab === "studio"
+        ) {
+          const qSub = params.get("sub");
+          if (qTab === "extensions" && qSub === "ai") {
+            setSettingsSubPage("ai");
+            selectTab("studio");
+          } else {
+            if (qTab === "plan" && (qSub === "backlog" || qSub === "week")) {
+              setPlanSubTab(qSub);
+            }
+            if (
+              qTab === "studio" &&
+              (qSub === "appearance" || qSub === "ai" || qSub === "reminders")
+            ) {
+              setSettingsSubPage(qSub);
+            }
+            selectTab(qTab);
           }
-          if (qTab === "studio" && (qSub === "appearance" || qSub === "ai" || qSub === "reminders")) {
-            setSettingsSubPage(qSub);
-          }
-          selectTab(qTab);
         }
-      }
-      if (qOpen) setSelectedId(qOpen);
-      if (qPack || qTheme || qGlass || qBlur !== null || qPure) {
-        api.getBootstrap().then((b) => {
-          const next = { ...b.settings };
-          if (qPack && list.some((x) => x.id === qPack)) {
-            const pk = list.find((x) => x.id === qPack)!;
-            next.active_pack_id = pk.id;
-            next.active_bg_id = pk.backgrounds[0]?.id ?? null;
-          }
-          if (qTheme === "daylight" || qTheme === "obsidian") next.theme = qTheme;
-          if (qGlass === "matte" || qGlass === "subtle" || qGlass === "liquid") {
-            next.glass_intensity = qGlass;
-            if (qBlur === null) {
-              next.glass_blur = qGlass === "matte" ? 20 : qGlass === "liquid" ? 2 : 9;
+        if (qOpen) setSelectedId(qOpen);
+        if (qPack || qTheme || qGlass || qBlur !== null || qPure) {
+          api.getBootstrap().then((b) => {
+            const next = { ...b.settings };
+            if (qPack && list.some((x) => x.id === qPack)) {
+              const pk = list.find((x) => x.id === qPack)!;
+              next.active_pack_id = pk.id;
+              next.active_bg_id = pk.backgrounds[0]?.id ?? null;
             }
-          }
-          if (qBlur !== null) {
-            const parsedBlur = Number.parseFloat(qBlur);
-            if (Number.isFinite(parsedBlur)) {
-              next.glass_blur = Math.max(0, Math.min(24, parsedBlur));
+            if (qTheme === "daylight" || qTheme === "obsidian") next.theme = qTheme;
+            if (qGlass === "matte" || qGlass === "subtle" || qGlass === "liquid") {
+              next.glass_intensity = qGlass;
+              if (qBlur === null) {
+                next.glass_blur = qGlass === "matte" ? 20 : qGlass === "liquid" ? 2 : 9;
+              }
             }
-          }
-          if (qPure === "1") next.pure_mode = true;
-          if (qPure === "0") next.pure_mode = false;
-          api.updateSettings(next).then((saved) => {
-            pendingUrlThemeRef.current = null;
-            setBoot((prev) => (prev ? { ...prev, settings: saved } : prev));
+            if (qBlur !== null) {
+              const parsedBlur = Number.parseFloat(qBlur);
+              if (Number.isFinite(parsedBlur)) {
+                next.glass_blur = Math.max(0, Math.min(24, parsedBlur));
+              }
+            }
+            if (qPure === "1") next.pure_mode = true;
+            if (qPure === "0") next.pure_mode = false;
+            api.updateSettings(next).then((saved) => {
+              pendingUrlThemeRef.current = null;
+              bootLoadedRef.current = true;
+              settingsRef.current = saved;
+              setBoot((prev) => (prev ? { ...prev, settings: saved } : prev));
+            });
           });
-        });
-      }
-    });
+        }
+      })
+      .catch(() => {
+        setPacksLoaded(true);
+      });
     if (isTauri()) {
       api.getWallpaper().then((wp) => {
         if (wp.data_url) setSysWallpaper(wp.data_url);
@@ -399,8 +411,12 @@ export default function App() {
   }, [showcaseMode]);
 
   const reloadPacks = useCallback(async () => {
-    const list = await api.listPacks();
-    setPacks(list);
+    try {
+      const list = await api.listPacks();
+      setPacks(list);
+    } catch {
+      // keep existing packs on transient IPC error instead of wiping installed packs
+    }
     await refresh();
   }, [refresh]);
 
@@ -431,6 +447,16 @@ export default function App() {
       register(
         await listen("vetrobox://packs-changed", () => {
           void reloadPacks();
+        }),
+      );
+      register(
+        await listen("vetrobox://settings-changed", (ev) => {
+          if (isAppSettingsPayload(ev.payload)) {
+            const incoming = ev.payload;
+            bootLoadedRef.current = true;
+            settingsRef.current = incoming;
+            setBoot((prev) => (prev ? { ...prev, settings: incoming } : prev));
+          }
         }),
       );
       register(
@@ -658,20 +684,47 @@ export default function App() {
     });
   }, [activeFocusSessions]);
 
+  const [systemPrefersLight, setSystemPrefersLight] = useState<boolean>(() =>
+    typeof window !== "undefined"
+      ? Boolean(window.matchMedia?.("(prefers-color-scheme: light)").matches)
+      : false,
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(prefers-color-scheme: light)");
+    const onChange = (ev: MediaQueryListEvent) => setSystemPrefersLight(ev.matches);
+    setSystemPrefersLight(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
   const effectiveTheme: "obsidian" | "daylight" = (() => {
     if (pendingUrlThemeRef.current) return pendingUrlThemeRef.current;
     if (!boot && cachedBootWp) return cachedBootWp.theme;
     return settings.theme === "system"
-      ? window.matchMedia?.("(prefers-color-scheme: light)").matches
+      ? systemPrefersLight
         ? "daylight"
         : "obsidian"
       : settings.theme;
   })();
 
-  const activePack = useMemo(
-    () => packs.find((p) => p.id === settings.active_pack_id) ?? packs[0] ?? DEFAULT_PRISM_PACK,
-    [packs, settings.active_pack_id],
-  );
+  const activePack = useMemo(() => {
+    const resolved = resolveActivePackSafely(
+      packs,
+      settings.active_pack_id,
+      activePackRef.current,
+    );
+    activePackRef.current = resolved;
+    return resolved;
+  }, [packs, settings.active_pack_id]);
+
+  // Sync resolved theme ("obsidian" | "daylight") to Win32 HWND + WebView2 DefaultBackgroundColor
+  // and DWM dark mode so hide/show and pet->main expansion NEVER flash white or black.
+  useEffect(() => {
+    if (!isTauri()) return;
+    void api.syncWindowTheme(effectiveTheme).catch(() => {});
+  }, [effectiveTheme]);
 
   const effectiveGlassBlur = Math.max(
     0,
@@ -704,6 +757,24 @@ export default function App() {
 
   const patchSettings = useCallback(
     (patch: Partial<AppSettings>, immediate = false) => {
+      // Never write DEFAULT_SETTINGS ("default-prism") to SQLite before initial bootstrap arrives
+      if (!bootLoadedRef.current) {
+        void api
+          .getBootstrap()
+          .then((b) => {
+            bootLoadedRef.current = true;
+            const merged: AppSettings = { ...b.settings, ...patch };
+            settingsRef.current = merged;
+            setBoot({ ...b, settings: merged });
+            return api.updateSettings(merged);
+          })
+          .catch((err) => {
+            pushToast("error", `保存设置失败：${String(err)}`);
+            void refresh();
+          });
+        return;
+      }
+
       const next: AppSettings = { ...settingsRef.current, ...patch };
       settingsRef.current = next;
       setBoot((prev) => (prev ? { ...prev, settings: next } : prev));
@@ -1668,9 +1739,7 @@ export default function App() {
           glassBlurPx={effectiveGlassBlur}
           expectingMedia={Boolean(activeBgUrl || activeBgVideoUrl)}
           onFirstFrameReady={() => {
-            if (!settingsRef.current.start_minimized_to_pet) {
-              revealMainWindow();
-            }
+            revealMainWindow();
           }}
         />
       </div>

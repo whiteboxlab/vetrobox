@@ -1212,7 +1212,30 @@ impl Store {
         Ok(after)
     }
 
+    pub fn get_pet_sync_state(&self) -> Result<PetSyncState> {
+        let settings = self.get_settings()?;
+        let has_overdue: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM items WHERE deleted_at IS NULL AND is_daily = 0 AND status = 'overdue')",
+            [],
+            |r| r.get::<_, i64>(0),
+        )? != 0;
+        let has_active_focus: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM focus_sessions WHERE ended_at IS NULL AND paused_at IS NULL)",
+            [],
+            |r| r.get::<_, i64>(0),
+        )? != 0;
+        let modules = self.list_modules(true)?;
+        Ok(PetSyncState {
+            settings,
+            has_overdue,
+            has_active_focus,
+            modules,
+        })
+    }
+
     /// Complete an item (idempotent: repeating on an already-completed item updates only note if given without inflating version).
+    /// For recurring daily tasks (`is_daily = true`, e.g. from `daily_evening_wrap` pet reminder),
+    /// settles today's logical-date occurrence to `Completed` without corrupting the template item's status.
     pub fn complete_item(
         &mut self,
         id_or_prefix: &str,
@@ -1223,6 +1246,23 @@ impl Store {
         let cur = self
             .get_item_exact(&id, false)?
             .ok_or_else(|| VetroError::NotFound(id.clone()))?;
+        if cur.is_daily {
+            let now = now_ms();
+            let settings = self.get_settings()?;
+            let today = logical_date_for_ms(now, settings.rollover_hour, settings.rollover_minute);
+            let clean_note = note.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+            let _ = self.settle_daily_occurrence(
+                &id,
+                &today,
+                ItemStatus::Completed,
+                clean_note,
+                None,
+                actor,
+            )?;
+            return self
+                .get_item_exact(&id, false)?
+                .ok_or_else(|| VetroError::NotFound(id));
+        }
         if cur.status == ItemStatus::Completed && note.as_deref().unwrap_or("").trim().is_empty() {
             let now = now_ms();
             let tx = self.conn.transaction()?;

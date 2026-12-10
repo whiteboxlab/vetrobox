@@ -83,7 +83,7 @@ export const COPY_BUTTON_META = {
  * 规范 `--agent` 枚举表文本（与 VetroBox 内置 Agent 注册表保持一致）。
  * 提醒 AI：填的是当前运行的客户端/工具（harness）规范 slug，绝不是模型名。
  */
-export const AGENT_SLUG_TABLE_MD = [
+const AGENT_SLUG_TABLE_MD = [
   "- 优先以本机 `vb agents --json` 返回的规范 `slug` 为准；只能填你当前所在的客户端/工具（harness 或 ADE）名，**绝不要填模型名**（不要传 `claude-3.7`、`gpt-5`、`gemini-2.5-pro`、`deepseek-r1`、`qwen-max` 这类模型名）。",
   "- 海外主流编码 Agent（24 个）：",
   "  - 共享 `~/.agents/skills/`（19 个）：`antigravity`（Antigravity / `agy` CLI）、`codex`（Codex 桌面/CLI/IDE）、`grok-build`（Grok Build，原 Cursor）、`devin`（Devin 桌面/CLI，原 Windsurf）、`github-copilot`（GitHub Copilot）、`gemini-cli`（Gemini CLI 企业版）、`opencode`（OpenCode）、`openclaw`（OpenClaw）、`pi`（Pi）、`zed`（Zed）、`cline`（Cline）、`kilo-code`（Kilo Code）、`goose`（Goose）、`crush`（Crush）、`droid`（Factory Droid）、`amp`（Amp）、`warp`（Warp）、`augment`（Augment Code）、`junie`（JetBrains Junie）",
@@ -278,12 +278,6 @@ export function buildModuleStartHint(moduleId: string, startHint?: string | null
   const safeId = moduleId.trim() || "my-app";
   return `vb mod ${safeId} help --json`;
 }
-
-/**
- * README / docs/ai-install.md 同步使用的 AI 自动代装指令。
- */
-export const AI_AUTO_INSTALL_PROMPT =
-  "请阅读 GitHub 仓库 whiteboxlab/vetrobox 里的 docs/ai-install.md，帮我自动安装 VetroBox 桌面端、`vb` CLI 和当前 AI 工具的 SKILL.md；装完后明确询问我两件事：1）是否把 VetroBox 协作规则无损写入我的全局 AGENTS.md / CLAUDE.md / GEMINI.md（强烈推荐）；2）是否按需下载社区桌宠与 2K 动态壁纸扩展包（CC BY-NC-SA 4.0，仅限个人自用禁止商用）。";
 
 function formatTimestampCompact(ms?: number | null): string | null {
   if (!ms) return null;

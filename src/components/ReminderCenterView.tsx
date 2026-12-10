@@ -79,14 +79,6 @@ const INTENSITY_OPTIONS: Array<{
   { value: "lively", label: "活跃", desc: "更勤快地陪聊和催办" },
 ];
 
-const MOOD_LABELS: Record<PetMood, string> = {
-  idle: "待机",
-  focus: "专注",
-  remind: "提醒",
-  pout: "催促",
-  sleep: "夜间",
-};
-
 const PRIORITY_OPTIONS = [
   { value: "1", label: "高优" },
   { value: "2", label: "重要" },
@@ -231,6 +223,8 @@ export function ReminderCenterView({
   const ruleSeqRef = useRef<Record<string, number>>({});
   const previewSeqRef = useRef(0);
   const prevActivePackIdRef = useRef(activePack.id);
+  const activePackIdRef = useRef(activePack.id);
+  activePackIdRef.current = activePack.id;
 
   // When user switches active pack via the left quick-appearance popover without leaving Reminder Center,
   // immediately follow the new active pack and clear any stale floating preview.
@@ -531,7 +525,7 @@ export function ReminderCenterView({
         mood,
         bubble,
         replayOnDesktop: async () => {
-          await reminderApi.testReminderRule(rule.rule_id, activePack.id);
+          await reminderApi.testReminderRule(rule.rule_id, activePackIdRef.current);
         },
       });
     } catch (err) {
@@ -773,7 +767,7 @@ export function ReminderCenterView({
         bubble,
         replayOnDesktop: async () => {
           await reminderApi.testPetPhrase({
-            phraseId: overrideText ? null : entry.id,
+            phraseId: overrideText || overrideMood ? null : entry.id,
             text: raw,
             categoryId: entry.category_id,
             mood: targetMood,
@@ -1237,7 +1231,7 @@ export function ReminderCenterView({
                                 {rule.label}
                               </span>
                               <span className="px-1.5 py-0.5 rounded-md text-[11px] bg-[var(--glass-surface-soft)] border border-[var(--hairline)] text-[var(--text-muted)]">
-                                {MOOD_LABELS[rule.mood]}
+                                {getMoodDisplayLabel(activePack, rule.mood)}
                               </span>
                               <span className="px-1.5 py-0.5 rounded-md text-[11px] bg-[var(--glass-surface-soft)] text-[var(--text-muted)]">
                                 {rule.kind === "conditional" ? "条件触发" : "日常闲聊"}
@@ -1648,7 +1642,7 @@ export function ReminderCenterView({
                               {activeCategory.label}
                             </h3>
                             <span className="px-1.5 py-0.5 rounded-md text-[11px] bg-[var(--glass-surface-soft)] border border-[var(--hairline)] text-[var(--text-muted)]">
-                              {MOOD_LABELS[activeCategory.mood]}
+                              {getMoodDisplayLabel(selectedPack, activeCategory.mood)}
                             </span>
                             <span className="text-[11px] text-[var(--text-muted)]">
                               {activeCategory.allow_add_delete
@@ -2064,7 +2058,7 @@ export function ReminderCenterView({
               <div className="mt-1 lg-popover rounded-full pl-3 pr-1.5 py-1 flex items-center gap-2 text-[11.5px] text-[var(--text-secondary)]">
                 <span className="w-1.5 h-1.5 rounded-full bg-[var(--ok)] shrink-0" />
                 <span className="font-medium text-[var(--text-primary)] whitespace-nowrap">
-                  {livePreview.pack.name} · {MOOD_LABELS[livePreview.mood]}
+                  {livePreview.pack.name} · {getMoodDisplayLabel(livePreview.pack, livePreview.mood)}
                 </span>
                 {onCollapseToPet && (
                   <Tooltip label="收起主界面，并在真实桌面桌宠上立即实弹一次" side="top">

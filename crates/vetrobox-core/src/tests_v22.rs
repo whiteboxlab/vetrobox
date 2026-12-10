@@ -1531,3 +1531,211 @@ fn sqlite_v4_to_v5_lossless_migration_adds_mood_column_preserving_overrides() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn app_settings_partial_json_preserves_active_pack_id_without_prism_reset() {
+    let tmp = temp_db_dir("settings-partial-json");
+    {
+        let s = Store::open_dir(&tmp).unwrap();
+        drop(s);
+    }
+    let db_path = tmp.join("vetrobox.db");
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        // Simulate an older/partial JSON payload missing multiple fields; active_pack_id MUST survive!
+        conn.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES('settings', ?1)",
+            rusqlite::params![r#"{"active_pack_id":"xiaobailong","theme":"daylight"}"#],
+        )
+        .unwrap();
+    }
+    let s = Store::open_dir(&tmp).unwrap();
+    let cfg = s.get_settings().unwrap();
+    assert_eq!(cfg.active_pack_id, "xiaobailong");
+    assert_eq!(cfg.theme, "daylight");
+    assert_eq!(cfg.rollover_hour, 3);
+    assert_eq!(cfg.glass_blur, 9.0);
+    assert_eq!(cfg.close_action, "ask");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn daily_evening_wrap_complete_item_settles_today_occurrence_idempotently() {
+    let tmp = temp_db_dir("daily-wrap-complete");
+    let mut s = Store::open_dir(&tmp).unwrap();
+    let actor = ActorContext::default();
+
+    let daily = s
+        .create_item(
+            CreateItemInput {
+                title: "背20个单词".to_string(),
+                time_kind: Some(TimeKind::Untimed),
+                is_daily: Some(true),
+                recurrence: Some(RecurrenceRule {
+                    weekday_mask: 127,
+                    start_hhmm: Some("20:00".to_string()),
+                    duration_min: Some(25),
+                }),
+                ..Default::default()
+            },
+            &actor,
+        )
+        .unwrap();
+
+    // Clicking "已完成" on a daily_evening_wrap pet bubble calls `complete_item(daily.id)`
+    let after1 = s
+        .complete_item(&daily.id, Some("通过桌宠气泡完成".to_string()), &actor)
+        .unwrap();
+    assert_eq!(
+        after1.status,
+        ItemStatus::Pending,
+        "daily template status must remain Pending, not Completed"
+    );
+
+    let today = crate::time_util::logical_date_for_ms(crate::time_util::now_ms(), 3, 0);
+    let views1 = s.list_daily_views(&today).unwrap();
+    let dv1 = views1.iter().find(|v| v.item.id == daily.id).unwrap();
+    assert_eq!(dv1.occurrence.status, ItemStatus::Completed);
+    assert_eq!(dv1.current_streak, 1);
+
+    // Repeating complete_item on the same daily item is idempotent
+    let after2 = s.complete_item(&daily.id, None, &actor).unwrap();
+    assert_eq!(after2.status, ItemStatus::Pending);
+    let views2 = s.list_daily_views(&today).unwrap();
+    let dv2 = views2.iter().find(|v| v.item.id == daily.id).unwrap();
+    assert_eq!(dv2.occurrence.status, ItemStatus::Completed);
+    assert_eq!(dv2.current_streak, 1);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn pet_sync_state_tracks_overdue_parallel_paused_focus_and_active_pack_chain() {
+    let tmp = temp_db_dir("pet-sync-chain");
+    let mut s = Store::open_dir(&tmp).unwrap();
+    let actor = ActorContext::default();
+    let now = crate::time_util::now_ms();
+
+    let mut cfg = s.get_settings().unwrap();
+    cfg.active_pack_id = "dafeiyu".to_string();
+    s.update_settings(cfg).unwrap();
+
+    let st0 = s.get_pet_sync_state().unwrap();
+    assert_eq!(st0.settings.active_pack_id, "dafeiyu");
+    assert!(!st0.has_overdue);
+    assert!(!st0.has_active_focus);
+
+    // Create an already-overdue todo
+    let ov = s
+        .create_item(
+            CreateItemInput {
+                title: "紧急回归验收".to_string(),
+                time_kind: Some(TimeKind::Todo),
+                start_at: Some(now - 7_200_000),
+                due_at: Some(now - 60_000),
+                ..Default::default()
+            },
+            &actor,
+        )
+        .unwrap();
+    let st1 = s.get_pet_sync_state().unwrap();
+    assert!(st1.has_overdue);
+    assert!(!st1.has_active_focus);
+
+    // Start focus -> pause -> start 2nd parallel focus -> stop 2nd -> resume 1st -> complete overdue
+    let f1 = s.start_focus(Some(&ov.id), "stopwatch", None).unwrap();
+    assert!(s.get_pet_sync_state().unwrap().has_active_focus);
+
+    s.pause_focus(&f1.id).unwrap();
+    assert!(!s.get_pet_sync_state().unwrap().has_active_focus);
+
+    let other = s
+        .create_item(
+            CreateItemInput {
+                title: "并行子任务".to_string(),
+                time_kind: Some(TimeKind::Untimed),
+                ..Default::default()
+            },
+            &actor,
+        )
+        .unwrap();
+    let f2 = s.start_focus(Some(&other.id), "stopwatch", None).unwrap();
+    assert!(s.get_pet_sync_state().unwrap().has_active_focus);
+
+    s.stop_focus_by_id(Some(&f2.id), true, None, None).unwrap();
+    assert!(!s.get_pet_sync_state().unwrap().has_active_focus);
+
+    s.resume_focus(&f1.id).unwrap();
+    assert!(s.get_pet_sync_state().unwrap().has_active_focus);
+
+    // Completing overdue item auto-settles its running focus session too
+    s.complete_item(&ov.id, None, &actor).unwrap();
+    let st_end = s.get_pet_sync_state().unwrap();
+    assert!(!st_end.has_overdue);
+    assert!(!st_end.has_active_focus);
+    assert_eq!(st_end.settings.active_pack_id, "dafeiyu");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn pack_install_with_expected_id_root_precedence_and_atomic_rollback() {
+    let tmp = temp_db_dir("pack-install-atomic");
+    let packs_root = tmp.join("packs");
+    std::fs::create_dir_all(&packs_root).unwrap();
+
+    let make_zip = |path: &std::path::Path, entries: &[(&str, &[u8])]| {
+        let f = std::fs::File::create(path).unwrap();
+        let mut zw = zip::ZipWriter::new(f);
+        let opts = zip::write::SimpleFileOptions::default();
+        for (name, data) in entries {
+            zw.start_file(*name, opts).unwrap();
+            std::io::Write::write_all(&mut zw, data).unwrap();
+        }
+        zw.finish().unwrap();
+    };
+
+    // 1. Install valid v2 pack with BOTH root pack.json and decoy nested folder pack.json -> root wins
+    let good_zip = tmp.join("hero-v2.zip");
+    make_zip(
+        &good_zip,
+        &[
+            (
+                "pack.json",
+                br#"{"schema_version":2,"id":"hero","name":"Hero V2","states":{"idle":{"image":"idle.png"}}}"#,
+            ),
+            ("idle.png", b"real-idle-v2"),
+            ("decoy/pack.json", br#"{"schema_version":2,"id":"decoy","name":"Decoy"}"#),
+        ],
+    );
+    let inst = install_pack_from_path_with_expected_id(&good_zip, &packs_root, Some("hero")).unwrap();
+    assert_eq!(inst.id, "hero");
+    assert_eq!(inst.name, "Hero V2");
+    assert_eq!(std::fs::read(packs_root.join("hero").join("idle.png")).unwrap(), b"real-idle-v2");
+
+    // 2. Mismatched expected_pack_id rejected BEFORE touching installed pack
+    assert!(install_pack_from_path_with_expected_id(&good_zip, &packs_root, Some("villain")).is_err());
+    assert!(!packs_root.join("villain").exists());
+
+    // 3. Broken upgrade zip (missing idle media + cycle fallback) MUST reject & preserve existing `hero` intact!
+    let broken_upgrade = tmp.join("hero-broken.zip");
+    make_zip(
+        &broken_upgrade,
+        &[(
+            "hero/pack.json",
+            br#"{"schema_version":2,"id":"hero","name":"Broken","states":{"a":{"fallback":"b"},"b":{"fallback":"a"}}}"#,
+        )],
+    );
+    assert!(install_pack_from_path_with_expected_id(&broken_upgrade, &packs_root, Some("hero")).is_err());
+    assert_eq!(std::fs::read(packs_root.join("hero").join("idle.png")).unwrap(), b"real-idle-v2");
+    // No leftover .stage- or .bak- directories
+    let leftovers: Vec<String> = std::fs::read_dir(&packs_root)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| n.starts_with('.'))
+        .collect();
+    assert!(leftovers.is_empty(), "leftover staging/backup dirs: {leftovers:?}");
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
