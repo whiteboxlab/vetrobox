@@ -28,7 +28,7 @@ pub const EMBEDDED_SKILL_REFS: &[(&str, &str)] = &[
     ("references/pack-schema.json", EMBEDDED_PACK_SCHEMA_JSON),
 ];
 
-pub const CURRENT_CORE_VER: u32 = 4;
+pub const CURRENT_CORE_VER: u32 = 5;
 
 const CORE_START_PREFIX: &str = "<!-- vetrobox:core:start";
 const CORE_END: &str = "<!-- vetrobox:core:end -->";
