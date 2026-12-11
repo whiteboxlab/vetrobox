@@ -4,6 +4,7 @@ import { DEFAULT_PRISM_PACK, DEFAULT_SETTINGS } from "./lib/demoSeed";
 import { syncLiquidGlassFilters } from "./lib/liquidGlass";
 import { prefetchMediaBlobUrl } from "./lib/mediaCache";
 import { isAppSettingsPayload, resolveActivePackSafely } from "./lib/petPackSync";
+import { shouldShowWelcomeOnboarding } from "./lib/onboardingLogic";
 import type {
   ActionPlaybook,
   ActiveTab,
@@ -17,6 +18,7 @@ import type {
   ItemStatus,
   ModuleNotifyLevel,
   PetPack,
+  RegistryPackEntry,
   ReminderPayload,
   SignalAction,
   SignalActionType,
@@ -49,6 +51,7 @@ import { ExtensionsView } from "./components/ExtensionsView";
 import { CreateModal } from "./components/CreateModal";
 import { CloseChoiceModal, type CloseChoice } from "./components/CloseChoiceModal";
 import { DemoConfirmModal } from "./components/DemoConfirmModal";
+import { WelcomeOnboardingModal } from "./components/WelcomeOnboardingModal";
 import { IdeaDrawer } from "./components/IdeaDrawer";
 import { FocusWidget } from "./components/FocusWidget";
 import { ReminderCard } from "./components/ReminderCard";
@@ -192,6 +195,7 @@ export default function App() {
   const [closeModalOpen, setCloseModalOpen] = useState<boolean>(
     () => new URLSearchParams(window.location.search).get("open") === "close",
   );
+  const [onboardingDismissed, setOnboardingDismissed] = useState(false);
   const [ideasOpen, setIdeasOpen] = useState<boolean>(
     () => new URLSearchParams(window.location.search).get("open") === "ideas",
   );
@@ -1238,6 +1242,66 @@ export default function App() {
     await handleInstallAiTargets([]);
   }, [handleInstallAiTargets]);
 
+  const handleInstallOnboardingPack = useCallback(
+    async (entry: RegistryPackEntry) => {
+      const installedId = await api.installPackFromUrl(
+        entry.id,
+        entry.download_url,
+        entry.sha256,
+      );
+      let nextPacks = packs;
+      try {
+        nextPacks = await api.listPacks();
+        setPacks(nextPacks);
+      } catch {
+        // fallback to refresh
+      }
+      const pk = nextPacks.find((p) => p.id === installedId);
+      patchSettings(
+        {
+          active_pack_id: installedId,
+          active_bg_id: pk?.backgrounds[0]?.id ?? null,
+          pure_mode: false,
+        },
+        true,
+      );
+      await refresh();
+      pushToast("success", `已下载并启用「${entry.name}」`);
+    },
+    [packs, patchSettings, refresh, pushToast],
+  );
+
+  const handleSelectOnboardingPack = useCallback(
+    (packId: string) => {
+      const pk = packs.find((p) => p.id === packId);
+      patchSettings(
+        {
+          active_pack_id: packId,
+          active_bg_id: pk?.backgrounds[0]?.id ?? null,
+          pure_mode: false,
+        },
+        true,
+      );
+      if (pk) pushToast("success", `已切换为「${pk.name}」`);
+    },
+    [packs, patchSettings, pushToast],
+  );
+
+  const handleCompleteOnboarding = useCallback(() => {
+    setOnboardingDismissed(true);
+    patchSettings({ onboarding_completed: true }, true);
+  }, [patchSettings]);
+
+  const welcomeOnboardingOpen = useMemo(() => {
+    if (onboardingDismissed || !boot || !packsLoaded) return false;
+    return shouldShowWelcomeOnboarding({
+      settings: boot.settings,
+      packs,
+      isTauriRuntime: isTauri(),
+      search: typeof window !== "undefined" ? window.location.search : "",
+    });
+  }, [onboardingDismissed, boot, packsLoaded, packs]);
+
   const executeSeedDemo = useCallback(async () => {
     setDemoBusy(true);
     try {
@@ -2234,6 +2298,20 @@ export default function App() {
             open={closeModalOpen}
             onCancel={() => setCloseModalOpen(false)}
             onChoose={handleCloseChoice}
+          />
+
+          <WelcomeOnboardingModal
+            open={welcomeOnboardingOpen}
+            packs={packs}
+            activePackId={activePack.id}
+            aiStatus={aiStatus}
+            aiInstalling={aiInstalling}
+            onInstallAndActivatePack={handleInstallOnboardingPack}
+            onSelectInstalledPack={handleSelectOnboardingPack}
+            onInstallAiTargets={handleInstallAiTargets}
+            onNotify={(m) => pushToast("success", m)}
+            onError={(m) => pushToast("error", m)}
+            onComplete={handleCompleteOnboarding}
           />
 
           <ToastStack

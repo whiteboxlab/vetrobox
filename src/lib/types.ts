@@ -216,6 +216,7 @@ export interface AppSettings {
   evening_checkin_hhmm: string;
   custom_skill_dirs?: string[];
   close_action?: CloseAction;
+  onboarding_completed?: boolean;
 }
 
 export interface PackBackground {

@@ -470,6 +470,9 @@ pub struct AppSettings {
     /// Behavior when clicking main window `×`: "ask" | "pet" | "tray" | "quit"
     #[serde(default = "default_close_action")]
     pub close_action: String,
+    /// True once the user finishes or skips the first-launch welcome onboarding card.
+    #[serde(default)]
+    pub onboarding_completed: bool,
 }
 
 /// Lightweight desktop-pet sync snapshot avoiding full 365-day analytics / rollover queries.
@@ -504,6 +507,7 @@ impl Default for AppSettings {
             evening_checkin_hhmm: "22:00".to_string(),
             custom_skill_dirs: Vec::new(),
             close_action: default_close_action(),
+            onboarding_completed: false,
         }
     }
 }

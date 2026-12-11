@@ -26,6 +26,7 @@ import {
 } from "../reminderLogic";
 import { PetSignalRouter } from "../signalRouter";
 import { AGENTS_RULE_SNIPPET } from "../aiPrompts";
+import { shouldShowWelcomeOnboarding, summarizeOnboardingAi } from "../onboardingLogic";
 import { computeBlurStageParams, computeGaussianTap5 } from "../webglWallpaper";
 import type { PetPack, ReminderPayload, SignalRecord } from "../types";
 
@@ -542,5 +543,75 @@ describe("Global AGENTS.md Rule Snippet Lean & Trigger-First Contract", () => {
     // Must NOT bloat user's global AGENTS.md with full 45-agent table or giant CLI cheat sheet
     expect(AGENTS_RULE_SNIPPET).not.toContain("全权限命令速查");
     expect(AGENTS_RULE_SNIPPET).not.toContain("海外主流编码 Agent");
+  });
+});
+
+describe("First-Launch Welcome Onboarding Gate & AI Summary", () => {
+  it("shows ONLY on clean Tauri first launch (prism-only & !onboarding_completed) and never nags existing users", () => {
+    // Clean fresh install in Tauri -> show!
+    expect(
+      shouldShowWelcomeOnboarding({
+        settings: { onboarding_completed: false, active_pack_id: "default-prism" },
+        packs: [DEFAULT_PRISM_PACK],
+        isTauriRuntime: true,
+        search: "",
+      }),
+    ).toBe(true);
+
+    // Already completed -> never show again
+    expect(
+      shouldShowWelcomeOnboarding({
+        settings: { onboarding_completed: true, active_pack_id: "default-prism" },
+        packs: [DEFAULT_PRISM_PACK],
+        isTauriRuntime: true,
+        search: "",
+      }),
+    ).toBe(false);
+
+    // Upgrading existing user who already has a non-prism pack -> never nag!
+    expect(
+      shouldShowWelcomeOnboarding({
+        settings: { onboarding_completed: false, active_pack_id: "xiaobailong" },
+        packs: [DEFAULT_PRISM_PACK, PACK_XBL],
+        isTauriRuntime: true,
+        search: "",
+      }),
+    ).toBe(false);
+
+    // Deep links / browser preview without ?onboarding=1 -> stay out of the way
+    expect(
+      shouldShowWelcomeOnboarding({
+        settings: { onboarding_completed: false, active_pack_id: "default-prism" },
+        packs: [DEFAULT_PRISM_PACK],
+        isTauriRuntime: true,
+        search: "?tab=studio&sub=reminders",
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowWelcomeOnboarding({
+        settings: { onboarding_completed: false, active_pack_id: "default-prism" },
+        packs: [DEFAULT_PRISM_PACK],
+        isTauriRuntime: false,
+        search: "",
+      }),
+    ).toBe(false);
+
+    // Explicit ?onboarding=1 -> opens for preview/audit
+    expect(
+      shouldShowWelcomeOnboarding({
+        settings: { onboarding_completed: true, active_pack_id: "xiaobailong" },
+        packs: [DEFAULT_PRISM_PACK, PACK_XBL],
+        isTauriRuntime: false,
+        search: "?onboarding=1",
+      }),
+    ).toBe(true);
+  });
+
+  it("summarizeOnboardingAi deduplicates detected shared-pool and dedicated clients cleanly", () => {
+    expect(summarizeOnboardingAi(null)).toEqual({
+      connectedCount: 0,
+      detectedPendingTargets: [],
+      detectedLabels: [],
+    });
   });
 });

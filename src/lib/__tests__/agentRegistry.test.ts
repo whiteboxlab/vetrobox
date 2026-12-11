@@ -127,7 +127,7 @@ describe("Unified Agent Registry integrity & offline icons", () => {
     expect(getAgentIconAppearance("codex")).toBe("monochrome");
     expect(getAgentIconAppearance("grok-build")).toBe("monochrome");
     expect(getAgentIconAppearance("github-copilot")).toBe("monochrome");
-    expect(getAgentIconAppearance("agents")).toBe("monochrome");
+    expect(getAgentIconAppearance("agents")).toBe("color");
     expect(getAgentIconAppearance("augment")).toBe("monochrome");
     expect(getAgentIconAppearance("kimi-code")).toBe("light-plate");
     expect(getAgentIconAppearance("qoder")).toBe("light-plate");

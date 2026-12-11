@@ -93,7 +93,6 @@ export const AVAILABLE_AGENT_ICON_KEYS: readonly string[] = Object.freeze(
 
 // Pure black-on-transparent icons: inverted to crisp white in dark obsidian theme, native black in daylight.
 const MONOCHROME_ICON_KEYS = new Set<string>([
-  "agents",
   "augment",
   "cline",
   "codex",

@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
+  <defs>
+    <linearGradient id="agShell" x1="4" y1="3" x2="28" y2="29" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E293B"/>
+      <stop offset="52%" stop-color="#14242F"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <linearGradient id="agRim" x1="5" y1="3" x2="27" y2="29" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5EEAD4" stop-opacity="0.92"/>
+      <stop offset="52%" stop-color="#60A5FA" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#A78BFA" stop-opacity="0.88"/>
+    </linearGradient>
+    <linearGradient id="agCoreTop" x1="11" y1="9" x2="21" y2="16" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#99F6E4"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+    <linearGradient id="agCoreLeft" x1="10" y1="13" x2="16" y2="22" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.85"/>
+      <stop offset="100%" stop-color="#6366F1" stop-opacity="0.72"/>
+    </linearGradient>
+    <linearGradient id="agCoreRight" x1="22" y1="13" x2="16" y2="22" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#C4B5FD" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#818CF8" stop-opacity="0.65"/>
+    </linearGradient>
+  </defs>
+  <!-- Faceted architectural hexagon medallion -->
+  <path d="M16 2.2L27.95 9.1V22.9L16 29.8L4.05 22.9V9.1L16 2.2Z" fill="url(#agShell)" stroke="url(#agRim)" stroke-width="1.35" stroke-linejoin="round"/>
+  <!-- Inner shared-hub spoke lines connecting 3 outer standard nodes -->
+  <path d="M16 6.2V10.4M8.2 20.5L11.6 18.5M23.8 20.5L20.4 18.5" stroke="#99F6E4" stroke-opacity="0.58" stroke-width="1.25" stroke-linecap="round"/>
+  <!-- Central faceted isometric skill prism -->
+  <polygon points="16,10.2 21.2,13.2 16,16.2 10.8,13.2" fill="url(#agCoreTop)"/>
+  <polygon points="10.8,13.2 16,16.2 16,22.0 10.8,19.0" fill="url(#agCoreLeft)"/>
+  <polygon points="21.2,13.2 21.2,19.0 16,22.0 16,16.2" fill="url(#agCoreRight)"/>
+  <polyline points="10.8,13.2 16,16.2 21.2,13.2" stroke="#F8FAFC" stroke-opacity="0.72" stroke-width="0.9" stroke-linejoin="round"/>
+  <!-- Three shared ecosystem nodes -->
+  <circle cx="16" cy="6.1" r="1.75" fill="#5EEAD4"/>
+  <circle cx="8.1" cy="20.6" r="1.75" fill="#60A5FA"/>
+  <circle cx="23.9" cy="20.6" r="1.75" fill="#C4B5FD"/>
+</svg>

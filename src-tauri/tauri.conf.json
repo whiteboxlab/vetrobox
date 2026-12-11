@@ -11,7 +11,7 @@
   },
   "app": {
     "security": {
-      "csp": "default-src 'self'; img-src 'self' data: blob: vetropack: http://vetropack.localhost vetromod: http://vetromod.localhost; media-src 'self' data: blob: vetropack: http://vetropack.localhost; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-src 'self' vetromod: http://vetromod.localhost http://127.0.0.1:* http://localhost:*; connect-src 'self' ipc: http://ipc.localhost vetropack: http://vetropack.localhost"
+      "csp": "default-src 'self'; img-src 'self' data: blob: vetropack: http://vetropack.localhost vetromod: http://vetromod.localhost https://raw.githubusercontent.com; media-src 'self' data: blob: vetropack: http://vetropack.localhost; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-src 'self' vetromod: http://vetromod.localhost http://127.0.0.1:* http://localhost:*; connect-src 'self' ipc: http://ipc.localhost vetropack: http://vetropack.localhost"
     },
     "windows": [
       {
@@ -54,6 +54,20 @@
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.ico"
-    ]
+    ],
+    "windows": {
+      "nsis": {
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "headerImage": "nsis/header.bmp",
+        "uninstallerHeaderImage": "nsis/header.bmp",
+        "sidebarImage": "nsis/sidebar.bmp",
+        "languages": ["SimpChinese", "English"],
+        "customLanguageFiles": {
+          "SimpChinese": "nsis/SimpChinese.nsh"
+        },
+        "installerHooks": "nsis/hooks.nsh"
+      }
+    }
   }
 }
