@@ -25,6 +25,7 @@ import {
   resolvePackMediaForMood,
 } from "../reminderLogic";
 import { PetSignalRouter } from "../signalRouter";
+import { computeBlurStageParams, computeGaussianTap5 } from "../webglWallpaper";
 import type { PetPack, ReminderPayload, SignalRecord } from "../types";
 
 const PACK_XBL: PetPack = {
@@ -466,5 +467,66 @@ describe("Media Blob Cache Refcount Leak & Decode-Error Self-Healing", () => {
     const healed = await acquireMediaBlobUrl(src);
     expect(healed).not.toBe(first);
     releaseMediaBlobUrl(src);
+  });
+});
+
+describe("WebGL2 Zero-Moiré Separable Gaussian & Tiered Blur Schedule", () => {
+  it("produces strictly normalized, gap-free bilinear Gaussian kernels across all sigmas", () => {
+    for (const sigma of [0.45, 0.8, 1.2, 1.8, 2.35, 3.0]) {
+      const k = computeGaussianTap5(sigma);
+      const sum = k.weights[0] + 2 * (k.weights[1] + k.weights[2]);
+      expect(sum).toBeCloseTo(1.0, 6);
+      expect(k.weights[0]).toBeGreaterThan(0);
+      expect(k.weights[1]).toBeGreaterThan(0);
+      expect(k.weights[2]).toBeGreaterThanOrEqual(0);
+      // Bilinear pair offsets MUST lie strictly in [1,2] and [3,4] so zero texels are skipped
+      expect(k.offsets[0]).toBeGreaterThanOrEqual(1.0);
+      expect(k.offsets[0]).toBeLessThanOrEqual(2.0);
+      expect(k.offsets[1]).toBeGreaterThanOrEqual(3.0);
+      expect(k.offsets[1]).toBeLessThanOrEqual(4.0);
+    }
+  });
+
+  it("uses pure analytical Gaussian in blur 3..7, skips redundant high-res passes at higher blur, and stays continuous at every handoff", () => {
+    // Critical user-reported range 3..5.5: pure 1/2-res analytical Gaussian (zero pyramid aliasing, only 2 FBOs!)
+    for (const b of [3, 3.5, 4, 4.5, 5, 5.5]) {
+      const s = computeBlurStageParams(b);
+      expect(s.needBlur).toBe(true);
+      expect(s.mode).toBe("half");
+      expect(s.runHalfGauss).toBe(true);
+      expect(s.runQuarterDown).toBe(false);
+      expect(s.runEighthDown).toBe(false);
+    }
+
+    // 5.5..8.5 smooth crossfade half -> quarter
+    const s6 = computeBlurStageParams(6);
+    const s7 = computeBlurStageParams(7);
+    expect(s6.mode).toBe("half_to_quarter");
+    expect(s7.mode).toBe("half_to_quarter");
+    expect(s7.highMix).toBeGreaterThan(s6.highMix);
+
+    // At 8.5 handoff: highMix reaches 1.0 (100% quarter); at 8.51 switches to quarter-only (skips halfGauss!)
+    const s85 = computeBlurStageParams(8.5);
+    const s86 = computeBlurStageParams(8.6);
+    expect(s85.highMix).toBeCloseTo(1.0, 5);
+    expect(s86.mode).toBe("quarter");
+    expect(s86.highMix).toBe(0);
+    expect(s86.runHalfGauss).toBe(false);
+
+    // At 16.0 handoff: switches to eighth-only (skips both halfGauss and quarterGauss!)
+    const s16 = computeBlurStageParams(16.0);
+    const s161 = computeBlurStageParams(16.1);
+    expect(s16.highMix).toBeCloseTo(1.0, 5);
+    expect(s161.mode).toBe("eighth");
+    expect(s161.highMix).toBe(0);
+    expect(s161.runHalfGauss).toBe(false);
+    expect(s161.runQuarterGauss).toBe(false);
+    expect(s161.runEighthGauss).toBe(true);
+
+    // NaN / negative / >24 clamping safety
+    expect(computeBlurStageParams(0).needBlur).toBe(false);
+    expect(computeBlurStageParams(-5).needBlur).toBe(false);
+    expect(computeBlurStageParams(99).blurPx).toBe(24);
+    expect(computeBlurStageParams(Number.NaN).blurPx).toBe(9);
   });
 });
