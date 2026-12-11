@@ -1936,27 +1936,46 @@ mod tests {
                 .join("module.json");
 
             let exe_name = if cfg!(windows) { "vetrobox.exe" } else { "vetrobox" };
-            let target_profile_dir = std::env::current_exe()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .to_path_buf();
-            let cli_bin = target_profile_dir.join(exe_name);
-            if !cli_bin.is_file() {
-                let status = std::process::Command::new("cargo")
-                    .args(["build", "--bin", "vetrobox", "--manifest-path"])
-                    .arg(repo_root.join("Cargo.toml"))
-                    .status()
-                    .expect("failed to build vetrobox CLI binary for cross-process IPC test");
-                assert!(status.success(), "cargo build --bin vetrobox failed");
-            }
-            assert!(
-                cli_bin.is_file(),
-                "expected compiled vetrobox CLI at {}",
-                cli_bin.display()
-            );
+            let cur_exe = std::env::current_exe().unwrap();
+            let find_cli_bin = || -> Option<PathBuf> {
+                // Walk ancestors from current_exe (handles both `target/debug/deps/test.exe`
+                // and newer Cargo `target/debug/build/<pkg>/<hash>/out/test.exe`)
+                for anc in cur_exe.ancestors().skip(1).take(6) {
+                    let cand = anc.join(exe_name);
+                    if cand.is_file() {
+                        return Some(cand);
+                    }
+                }
+                if let Ok(td) = std::env::var("CARGO_TARGET_DIR") {
+                    let cand = PathBuf::from(td).join("debug").join(exe_name);
+                    if cand.is_file() {
+                        return Some(cand);
+                    }
+                }
+                let default_cand = repo_root.join("target").join("debug").join(exe_name);
+                if default_cand.is_file() {
+                    return Some(default_cand);
+                }
+                None
+            };
+            let cli_bin = match find_cli_bin() {
+                Some(p) => p,
+                None => {
+                    let status = std::process::Command::new("cargo")
+                        .args(["build", "--bin", "vetrobox", "--manifest-path"])
+                        .arg(repo_root.join("Cargo.toml"))
+                        .status()
+                        .expect("failed to build vetrobox CLI binary for cross-process IPC test");
+                    assert!(status.success(), "cargo build --bin vetrobox failed");
+                    find_cli_bin().unwrap_or_else(|| {
+                        panic!(
+                            "expected compiled vetrobox CLI near {} or {}",
+                            cur_exe.display(),
+                            repo_root.join("target").join("debug").display()
+                        )
+                    })
+                }
+            };
 
             let root = std::env::temp_dir().join(format!("vb-xproc-ipc-{}", uuid::Uuid::now_v7()));
             let data_dir = root.join("data");
