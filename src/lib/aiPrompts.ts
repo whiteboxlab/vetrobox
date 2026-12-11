@@ -147,14 +147,14 @@ export const SUB_WORKBENCH_BOOTSTRAP_PROMPT = `请先运行 \`vb mod spec --json
 /**
  * 扩展页「接入子工作台」弹窗：通用 CLI 推送示例。
  */
-export const SUB_WORKBENCH_CLI_EXAMPLE = `vb signal push --module my-app --kind decision --severity warn --route-hint pet --title "构建完成，请确认发布" --action "查看详情|open_module"`;
+export const SUB_WORKBENCH_CLI_EXAMPLE = `vb signal push --module my-app --kind decision --severity warn --route-hint pet --title "构建完成，请确认发布" --action "查看详情|navigate_module"`;
 
 /**
  * 子工作台舞台：无头模块的命令行推送示例。
  */
 export function buildModuleSignalExample(moduleId: string): string {
   const safeId = moduleId.trim() || "my-app";
-  return `vb signal push --module ${safeId} --kind decision --severity warn --route-hint pet --title "新事项待确认" --action "查看详情|open_module"`;
+  return `vb signal push --module ${safeId} --kind decision --severity warn --route-hint pet --title "新事项待确认" --action "查看详情|navigate_module"`;
 }
 
 /**

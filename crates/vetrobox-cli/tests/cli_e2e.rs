@@ -1021,3 +1021,208 @@ fn cli_e2e_vetropack_v2_full_ai_authoring_lifecycle_init_validate_install_export
     let list_after = env.run_json_ok(&["pack", "list", "--json"]);
     assert_eq!(list_after["active_pack_id"], "default-prism");
 }
+
+#[test]
+fn cli_native_vb_alias_preserves_pipes_ampersands_env_vars_urls_and_cjk_across_shells() {
+    let env = IsolatedEnv::new("vb-native-alias");
+    let bin_dir = env.root.join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+
+    let src_exe = Path::new(IsolatedEnv::bin_path());
+    let main_name = if cfg!(windows) { "vetrobox.exe" } else { "vetrobox" };
+    let alias_name = if cfg!(windows) { "vb.exe" } else { "vb" };
+    let dst_main = bin_dir.join(main_name);
+    let dst_alias = bin_dir.join(alias_name);
+
+    std::fs::copy(src_exe, &dst_main).unwrap();
+    #[cfg(windows)]
+    {
+        if std::fs::hard_link(&dst_main, &dst_alias).is_err() {
+            std::fs::copy(&dst_main, &dst_alias).unwrap();
+        }
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(main_name, &dst_alias).unwrap();
+    }
+
+    let orig_path = std::env::var_os("PATH").unwrap_or_default();
+    let sep = if cfg!(windows) { ";" } else { ":" };
+    let test_path = format!("{}{}{}", bin_dir.display(), sep, orig_path.to_string_lossy());
+
+    // Register a linked test module so `vb signal push --action "查看详情|navigate_module"` runs end-to-end
+    let mod_dir = env.root.join("demo-mod");
+    env.run_json_ok(&[
+        "mod",
+        "init",
+        "--id",
+        "demo",
+        "--name",
+        "Demo",
+        mod_dir.to_str().unwrap(),
+        "--json",
+    ]);
+    env.run_json_ok(&[
+        "mod",
+        "link",
+        mod_dir.join("module.json").to_str().unwrap(),
+        "--json",
+    ]);
+
+    #[cfg(windows)]
+    {
+        // Prefer pwsh if present, and ALWAYS test Windows PowerShell 5.1 (`powershell.exe`) as well
+        let mut shells: Vec<(&str, Vec<&str>)> = vec![(
+            "powershell.exe",
+            vec!["-NoProfile", "-NonInteractive", "-Command"],
+        )];
+        if Command::new("pwsh").arg("--version").output().is_ok() {
+            shells.push(("pwsh", vec!["-NoProfile", "-NonInteractive", "-Command"]));
+        }
+
+        for (shell_bin, prefix_args) in shells {
+            // 1. `vb add` with unspaced `|`, `&`, `%USERNAME%`, `%LOCALAPPDATA%`, `>`, `^`, CJK, bare URL with `|`
+            //    Force UTF-8 output encoding so Windows PowerShell 5.1 captures CJK JSON cleanly.
+            let ps_add = concat!(
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ",
+                "vb --agent opencode add '测试管道与中文' ",
+                "--link 'Docs|https://example.com/a?x=1&y=2' ",
+                "--link '中文文档|https://example.com/%E4%B8%AD%E6%96%87?a=1&b=2' ",
+                "--link 'https://fonts.googleapis.com/css?family=Inter|Roboto' ",
+                "--snippet 'Env|echo %USERNAME% %LOCALAPPDATA% & dir > NUL ^ ok' ",
+                "--snippet 'NoSpace|foo|bar&baz' ",
+                "--json"
+            );
+            let mut cmd = Command::new(shell_bin);
+            cmd.args(&prefix_args)
+                .arg(ps_add)
+                .env("PATH", &test_path)
+                .env("VETROBOX_DATA_DIR", &env.data_dir)
+                .env("USERPROFILE", &env.home_dir)
+                .env("HOME", &env.home_dir);
+            let out = cmd.output().expect("spawn PowerShell");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                out.status.success(),
+                "{shell_bin} `vb add` failed (code={:?})\nstdout={stdout}\nstderr={stderr}",
+                out.status.code()
+            );
+            let parsed: Value = serde_json::from_str(stdout.trim())
+                .unwrap_or_else(|e| panic!("{shell_bin} non-JSON stdout: {stdout} ({e})"));
+            assert_eq!(parsed["ok"], true);
+            let item = &parsed["data"];
+            assert_eq!(item["title"], "测试管道与中文");
+            let links = item["playbook"]["links"].as_array().unwrap();
+            assert_eq!(links.len(), 3);
+            assert_eq!(links[0]["label"], "Docs");
+            assert_eq!(links[0]["url"], "https://example.com/a?x=1&y=2");
+            assert_eq!(links[1]["label"], "中文文档");
+            assert_eq!(links[1]["url"], "https://example.com/%E4%B8%AD%E6%96%87?a=1&b=2");
+            assert_eq!(
+                links[2]["url"],
+                "https://fonts.googleapis.com/css?family=Inter|Roboto"
+            );
+
+            let snippets = item["playbook"]["copy_snippets"].as_array().unwrap();
+            assert_eq!(snippets.len(), 2);
+            assert_eq!(snippets[0]["label"], "Env");
+            // CRITICAL: `%USERNAME%` & `%LOCALAPPDATA%` MUST stay literal, never expanded by cmd.exe!
+            assert_eq!(
+                snippets[0]["content"],
+                "echo %USERNAME% %LOCALAPPDATA% & dir > NUL ^ ok"
+            );
+            assert_eq!(snippets[1]["label"], "NoSpace");
+            assert_eq!(snippets[1]["content"], "foo|bar&baz");
+
+            // Verify persisted DB via `vb show`
+            let id = item["id"].as_str().unwrap();
+            let tail = &id[id.len() - 8..];
+            let shown = env.run_json_ok(&["show", tail, "--json"]);
+            assert_eq!(
+                shown["playbook"]["links"][0]["url"],
+                "https://example.com/a?x=1&y=2"
+            );
+            assert_eq!(
+                shown["playbook"]["copy_snippets"][0]["content"],
+                "echo %USERNAME% %LOCALAPPDATA% & dir > NUL ^ ok"
+            );
+
+            // 2. `vb signal push --action "查看详情|navigate_module"` (also uses unspaced `|`)
+            let ps_sig = concat!(
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ",
+                "vb signal push --module demo --title '信号|测试' --action '查看详情|navigate_module' --json"
+            );
+            let out_sig = Command::new(shell_bin)
+                .args(&prefix_args)
+                .arg(ps_sig)
+                .env("PATH", &test_path)
+                .env("VETROBOX_DATA_DIR", &env.data_dir)
+                .env("USERPROFILE", &env.home_dir)
+                .env("HOME", &env.home_dir)
+                .output()
+                .expect("spawn PowerShell for signal push");
+            let sig_out = String::from_utf8_lossy(&out_sig.stdout);
+            let sig_err = String::from_utf8_lossy(&out_sig.stderr);
+            assert!(
+                out_sig.status.success(),
+                "{shell_bin} `vb signal push --action` failed: stdout={sig_out} stderr={sig_err}"
+            );
+            let sig_json: Value = serde_json::from_str(sig_out.trim()).unwrap();
+            assert_eq!(sig_json["ok"], true);
+            assert_eq!(sig_json["data"]["title"], "信号|测试");
+            assert_eq!(sig_json["data"]["actions"][0]["label"], "查看详情");
+            assert_eq!(sig_json["data"]["actions"][0]["type"], "navigate_module");
+        }
+
+        // 3. Also verify `cmd.exe` invoking native `vb.exe` with quoted `|` / `&` / CJK
+        use std::os::windows::process::CommandExt;
+        let cmd_out = Command::new("cmd.exe")
+            .arg("/d")
+            .arg("/c")
+            .raw_arg(r#"vb --agent opencode add "cmd-native" --link "Docs|https://example.com/a?x=1&y=2" --json"#)
+            .env("PATH", &test_path)
+            .env("VETROBOX_DATA_DIR", &env.data_dir)
+            .env("USERPROFILE", &env.home_dir)
+            .env("HOME", &env.home_dir)
+            .output()
+            .expect("spawn cmd.exe");
+        let cmd_stdout = String::from_utf8_lossy(&cmd_out.stdout);
+        assert!(
+            cmd_out.status.success(),
+            "cmd.exe native vb failed: stdout={cmd_stdout} stderr={}",
+            String::from_utf8_lossy(&cmd_out.stderr)
+        );
+        let cmd_json: Value = serde_json::from_str(cmd_stdout.trim()).unwrap();
+        assert_eq!(cmd_json["ok"], true);
+        assert_eq!(
+            cmd_json["data"]["playbook"]["links"][0]["url"],
+            "https://example.com/a?x=1&y=2"
+        );
+    }
+
+    #[cfg(not(windows))]
+    {
+        let out = Command::new(&dst_alias)
+            .args([
+                "--agent",
+                "opencode",
+                "add",
+                "测试管道与中文",
+                "--link",
+                "Docs|https://example.com/a?x=1&y=2",
+                "--snippet",
+                "Env|echo %USERNAME% & dir > /dev/null",
+                "--json",
+            ])
+            .env("PATH", &test_path)
+            .env("VETROBOX_DATA_DIR", &env.data_dir)
+            .env("HOME", &env.home_dir)
+            .output()
+            .expect("spawn vb alias");
+        assert!(out.status.success());
+        let parsed: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(parsed["ok"], true);
+        assert_eq!(parsed["data"]["playbook"]["links"][0]["url"], "https://example.com/a?x=1&y=2");
+    }
+}

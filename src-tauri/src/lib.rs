@@ -1868,9 +1868,11 @@ pub fn run() {
                 spawn_onboarding_preview_prefetch(handle.clone(), data_dir.clone());
             }
 
-            // Quietly heal installed AI clients' SKILL.md index on startup if modules drifted
+            // Quietly heal installed AI clients' SKILL.md index and installed CLI/vb alias on startup
             let heal_store = shared_store.clone();
+            let heal_data_dir = data_dir.clone();
             std::thread::spawn(move || {
+                let _ = ai_integration::heal_installed_cli_if_needed(&heal_data_dir);
                 if let Ok((mods, custom_dirs)) = load_modules_and_custom_dirs(&heal_store) {
                     let _ = skill_sync::sync_all_installed_clients_with_custom(
                         &mods,

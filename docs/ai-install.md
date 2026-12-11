@@ -16,7 +16,7 @@
      cargo build --release -p vetrobox-cli
      ```
 2. **把 `vetrobox` 和短别名 `vb` 注册进用户 `PATH`**：
-   - 将 `vetrobox.exe` 复制到用户可执行目录（默认 `%LOCALAPPDATA%\whiteboxlab\VetroBox\bin\`，macOS/Linux 可放 `~/.local/bin/`），同目录放一份 `vb.exe`（或同名包装脚本），写入用户级 `PATH`。
+   - 将 `vetrobox.exe` 复制到用户可执行目录（默认 `%LOCALAPPDATA%\whiteboxlab\VetroBox\data\bin\`，macOS/Linux 可放 `~/.local/bin/`），同目录放置原生 `vb.exe`（Windows 优先用 NTFS 硬链接或直接复制 `vetrobox.exe`，**严禁使用 `vb.cmd` / `vb.bat` 批处理封装**以免 `cmd.exe` 截断 `--link`/`--snippet`/`--action` 里的 `|`、`&`、`%VAR%`；macOS/Linux 放 `vb -> vetrobox` 符号链接），写入用户级 `PATH`。
    - 装完立刻验三下：
      ```bash
      vb --version
@@ -65,18 +65,17 @@
 ```markdown
 ## VetroBox 协作规则
 
-我本机装着桌面日程与任务工作台 VetroBox，你拥有命令行 `vetrobox`（短别名 `vb`）的完整读写权限。数据全在本地 SQLite，每次改动会自动记入审计日志，写错了随时可以 `vb undo` 撤回。帮我记事项、查进度、改排期、拆步骤、管提醒时直接调 `vb`，不要让我切去界面手动填。
+本机装着桌面日程与任务工作台 VetroBox，命令行 `vetrobox`（短别名 `vb`）。此处只保留每轮必须常驻的**主动触发时机**，不常用命令与完整参数一律翻 `vetrobox` Skill：
 
-1. **三板块分类（加灵感）**：
-   - **待办（`todo`）**：有明确截止时间（`--due`）一律放待办。`--start` 默认就是现在，现在能做的不用填；会议、面试、预约或必须等某时刻开始的事才填未来 `--start`。
-   - **每日任务（`--daily`）**：每天或按固定星期重复的习惯，默认凌晨 03:00 刷新，不静默丢记录。固定时段补 `--start HH:MM`，随时可做不填。
-   - **不限时任务（`--kind untimed`）**：无截止时间，必须选 `--effort short`（一次坐下来就能做完的小事）或 `--effort long`（跨多天推进、拆多步或等外部审核/回复的事，尽量用多个 `--step` 拆步骤）。
-   - **灵感（`vb idea`）**：还算不上正式任务的想法先记灵感，决定要做再 `vb idea promote`。
-2. **先查重再写，读状态别靠猜**：写之前先跑 `vb today --json --compact`（或 `vb list --search "<关键词>" --json --compact`）防重复建单；查用户完成结果跑 `vb show <id> --json` 读 `completion_note`。
-3. **复杂事项拆步骤**：超过两步或要切浏览器/线下办理的事，建单时补上多个 `--step` 及 `--detail` / `--link` / `--path` / `--snippet` / `--cost` / `--material`。
-4. **需要拍板或长任务结束，立刻发非阻塞提醒**：耗时超过 1 分钟的任务跑完、或中途卡在需要我拍板/确认/授权的节点，立刻跑 `vb --agent <规范slug> notify "<说清结果和要我做什么>" --title "<简短标题>" --level warn --json`（普通完成用 `info`，紧急报错用 `critical`）。不写库、瞬间返回，发完继续或结束本轮，不要干等。
-5. **`--agent` 只能填工具规范 slug，不要填模型名**：以本机 `vb agents --json` 为准（如 `antigravity`、`claude-code`、`codex`、`grok-build`、`devin`、`github-copilot`、`gemini-cli`、`opencode`、`openclaw`、`pi`、`zed`、`cline`、`kilo-code`、`goose`、`crush`、`droid`、`amp`、`warp`、`augment`、`junie`、`kiro`、`hermes`、`openhands`、`continue`、`dsh`、`kimi-code`、`minimax-code`、`zcode`、`doubao`、`qwen-code`、`qoder`、`qoder-cn`、`comate`、`trae`、`trae-cn`、`codebuddy`、`workbuddy`、`codearts-agent`，以及 ADE 编排底座 `orca`、`t3-code`、`mira`、`conductor`、`paradev`、`vibe-kanban`），不要填 `claude-3.7`、`gpt-5`、`deepseek-r1` 这类模型名。
-6. **常用全权限命令**：查（`today`/`week`/`untimed`/`daily`/`overdue`/`list`/`show`/`agents`）、改（`add`/`edit`/`step add|done|undone|rm`/`done`/`skip`/`defer`/`reopen`/`rm`/`undo`）、灵感（`idea add|list|edit|rm|promote`）、并行计时（`focus start|pause|resume|stop|list`）、桌宠与提醒（`notify`/`pet say|random`/`reminder list|set|test`/`phrase list|add|edit|rm|reset`）、配置与统计（`config get|set`/`stats`/`review`/`audit`/`mod list|help`）。
+1. **给我派了需要我本人去办的活 → 主动写进任务库，别只在聊天里口头交代**：
+   - **什么时候必须执行**：凡是要我离开聊天框去做的现实动作（注册、实名认证、开沙箱/申请 Key、付款、办证件、装软件、手工验收、回填配置/单号等），先 `vb today --json --compact` 查重，无重复则立刻 `vb add` 建单，并附关键 `--step` / `--link` / `--snippet`。
+   - **怎么归类**：无硬截止且一次能做完的小事 → **不限时 · 短期**（`vb add` 不传 `--due` 默认即落此，也可显式 `--kind untimed --effort short`）；跨多天或等外部审核 → `--effort long`；有硬死线 → 传 `--due` 进待办；重复例行 → `--daily`；随手点子 → `vb idea add`。
+   - 示例：`vb --agent <工具slug> add "开通沙箱并回填密钥" --kind untimed --effort short --step "注册账号" --step "创建沙箱" --json`
+2. **长任务跑完或卡在等你拍板 → 立刻发 `vb notify` 叫人（不写任务库）**：
+   - **什么时候必须执行**：① 耗时 >1 分钟的构建/测试/打包/调研跑完需要我看；② 卡在二选一、验证码或确认 push/发版/删除。
+   - 命令：`vb --agent <工具slug> notify "<结果与需要我做什么>" --title "<短标题>" --level warn --json`（普通完成 `info`，待确认 `warn`，阻塞报错 `critical`；发完继续干或结束本轮，绝不干等）。
+3. **跟进我办完的事 → 主动查库别靠猜**：跑 `vb show <id> --json` 读 `completion_note` 拿单号和结论。
+4. **身份与进阶操作**：`--agent` 只填工具名（如 `claude-code` / `codex` / `antigravity` / `opencode` / `dsh` / `trae` / `orca`），绝不填模型名；改排期、计时、提醒、台词、做角色包（`vb pack`）和子工作台（`vb mod`）一律先翻 `vetrobox` Skill，不靠记忆猜参数。
 ```
 
 ---

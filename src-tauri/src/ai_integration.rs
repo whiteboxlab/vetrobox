@@ -4,7 +4,9 @@
 //! writes to `vetrobox_core::skill_sync` so CLI and GUI share one authoritative sync path.
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use vetrobox_core::agent_registry::{
     detect_legacy_skill_duplicates, orchestrator_agents, resolve_agent_skill_path,
@@ -105,6 +107,259 @@ pub fn user_cli_bin_dir(data_dir: &Path) -> PathBuf {
             .map(|h| h.join(".local").join("bin"))
             .unwrap_or_else(|| data_dir.join("bin"))
     }
+}
+
+pub fn cli_binary_names() -> (&'static str, &'static str) {
+    if cfg!(target_os = "windows") {
+        ("vetrobox.exe", "vb.exe")
+    } else {
+        ("vetrobox", "vb")
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CliDeployReport {
+    pub main_updated: bool,
+    pub alias_updated: bool,
+    pub used_hard_link: bool,
+    pub legacy_shims_removed: Vec<String>,
+}
+
+fn sha256_file(path: &Path) -> std::io::Result<[u8; 32]> {
+    let mut f = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finalize().into())
+}
+
+fn files_identical(a: &Path, b: &Path) -> bool {
+    let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b)) else {
+        return false;
+    };
+    if !ma.is_file() || !mb.is_file() || ma.len() != mb.len() {
+        return false;
+    }
+    match (sha256_file(a), sha256_file(b)) {
+        (Ok(ha), Ok(hb)) => ha == hb,
+        _ => false,
+    }
+}
+
+fn clear_readonly_safely(path: &Path) {
+    #[cfg(windows)]
+    {
+        if let Ok(meta) = std::fs::metadata(path) {
+            let mut perms = meta.permissions();
+            if perms.readonly() {
+                #[allow(clippy::permissions_set_readonly_false)]
+                perms.set_readonly(false);
+                let _ = std::fs::set_permissions(path, perms);
+            }
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::metadata(path) {
+            let mode = meta.permissions().mode();
+            if (mode & 0o200) == 0 {
+                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode | 0o200));
+            }
+        }
+    }
+}
+
+fn remove_file_clearing_readonly(path: &Path) -> std::io::Result<()> {
+    clear_readonly_safely(path);
+    std::fs::remove_file(path)
+}
+
+fn cleanup_stale_cli_artifacts(bin_dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(bin_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let is_managed_trash = (name.starts_with(".vetrobox-") || name.starts_with(".vb-"))
+            && (name.ends_with(".old") || name.ends_with(".tmp"));
+        if is_managed_trash {
+            let _ = remove_file_clearing_readonly(&path);
+        }
+    }
+}
+
+/// Atomically replaces `dst` with `tmp_src`, safely stepping aside running/locked Windows `.exe`
+/// files by renaming them to `.old` in the same directory before swapping in the new binary.
+fn atomic_replace_binary(tmp_src: &Path, dst: &Path) -> std::result::Result<(), String> {
+    if std::fs::rename(tmp_src, dst).is_ok() {
+        return Ok(());
+    }
+    let Some(parent) = dst.parent() else {
+        let _ = std::fs::remove_file(tmp_src);
+        return Err("无效的目标 CLI 路径".to_string());
+    };
+    let stem = dst
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("vetrobox");
+    let backup = parent.join(format!(".{stem}-{}.old", uuid::Uuid::now_v7()));
+    let moved_old = if dst.exists() || dst.symlink_metadata().is_ok() {
+        if std::fs::rename(dst, &backup).is_ok() {
+            true
+        } else {
+            clear_readonly_safely(dst);
+            if std::fs::rename(dst, &backup).is_ok() {
+                true
+            } else {
+                // Fallback for non-running files where rename collided
+                let _ = remove_file_clearing_readonly(dst);
+                false
+            }
+        }
+    } else {
+        false
+    };
+
+    if let Err(err) = std::fs::rename(tmp_src, dst) {
+        if moved_old {
+            let _ = std::fs::rename(&backup, dst);
+        }
+        let _ = remove_file_clearing_readonly(tmp_src);
+        return Err(format!("替换 {} 失败：{err}", dst.display()));
+    }
+
+    if moved_old {
+        let _ = remove_file_clearing_readonly(&backup);
+    }
+    Ok(())
+}
+
+/// Deploy `vetrobox` + native `vb` alias into `bin_dir`, and purge legacy `vb.cmd` / `vb.bat`
+/// batch shims that broke PowerShell arguments containing `|`, `&`, `>`, or `%VAR%`.
+pub fn deploy_cli_binaries(
+    src_cli: &Path,
+    bin_dir: &Path,
+) -> std::result::Result<CliDeployReport, String> {
+    if !src_cli.is_file() {
+        return Err(format!("找不到源 CLI 可执行文件：{}", src_cli.display()));
+    }
+    std::fs::create_dir_all(bin_dir).map_err(|e| e.to_string())?;
+    cleanup_stale_cli_artifacts(bin_dir);
+
+    let (main_name, alias_name) = cli_binary_names();
+    let dst_main = bin_dir.join(main_name);
+    let dst_alias = bin_dir.join(alias_name);
+    let mut report = CliDeployReport::default();
+
+    // 1. Deploy / hot-upgrade `vetrobox.exe` (or `vetrobox`)
+    if !files_identical(src_cli, &dst_main) {
+        let tmp_main = bin_dir.join(format!(".vetrobox-{}.tmp", uuid::Uuid::now_v7()));
+        std::fs::copy(src_cli, &tmp_main)
+            .map_err(|e| format!("复制 CLI 到临时文件失败：{e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp_main, std::fs::Permissions::from_mode(0o755));
+        }
+        atomic_replace_binary(&tmp_main, &dst_main)?;
+        report.main_updated = true;
+    }
+
+    // 2. Deploy native `vb` alias (Windows: NTFS hard link -> copy fallback; Unix: relative symlink)
+    #[cfg(target_os = "windows")]
+    {
+        if !files_identical(&dst_main, &dst_alias) {
+            let tmp_alias = bin_dir.join(format!(".vb-{}.tmp", uuid::Uuid::now_v7()));
+            if std::fs::hard_link(&dst_main, &tmp_alias).is_ok() {
+                report.used_hard_link = true;
+            } else {
+                std::fs::copy(&dst_main, &tmp_alias)
+                    .map_err(|e| format!("创建原生 vb.exe 快捷别名失败：{e}"))?;
+            }
+            atomic_replace_binary(&tmp_alias, &dst_alias)?;
+            report.alias_updated = true;
+        }
+        for legacy in ["vb.cmd", "vb.bat"] {
+            let p = bin_dir.join(legacy);
+            if p.exists() || p.symlink_metadata().is_ok() {
+                remove_file_clearing_readonly(&p)
+                    .map_err(|e| format!("清理旧版 {legacy} 包装脚本失败：{e}"))?;
+                report.legacy_shims_removed.push(legacy.to_string());
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        let symlink_ok = std::fs::read_link(&dst_alias)
+            .map(|target| target == Path::new(main_name))
+            .unwrap_or(false);
+        if !symlink_ok {
+            let tmp_alias = bin_dir.join(format!(".vb-{}.tmp", uuid::Uuid::now_v7()));
+            let _ = std::fs::remove_file(&tmp_alias);
+            std::os::unix::fs::symlink(main_name, &tmp_alias)
+                .map_err(|e| format!("创建 vb 符号链接失败：{e}"))?;
+            atomic_replace_binary(&tmp_alias, &dst_alias)?;
+            report.alias_updated = true;
+        }
+    }
+
+    Ok(report)
+}
+
+pub fn is_cli_healthy(bin_dir: &Path) -> bool {
+    let (main_name, alias_name) = cli_binary_names();
+    let has_main = bin_dir.join(main_name).is_file();
+    let has_alias = bin_dir.join(alias_name).is_file();
+    #[cfg(target_os = "windows")]
+    let has_legacy_cmd = bin_dir.join("vb.cmd").exists() || bin_dir.join("vb.bat").exists();
+    #[cfg(not(target_os = "windows"))]
+    let has_legacy_cmd = false;
+    has_main && has_alias && !has_legacy_cmd
+}
+
+/// Quietly upgrades an already-installed user CLI and migrates away legacy `vb.cmd` shims
+/// on desktop app startup (no-op if the user has never installed the CLI).
+pub fn heal_installed_cli_if_needed_with_source(data_dir: &Path, src_cli: Option<&Path>) -> bool {
+    let bin_dir = user_cli_bin_dir(data_dir);
+    let (main_name, alias_name) = cli_binary_names();
+    let any_installed = bin_dir.join(main_name).exists()
+        || bin_dir.join(alias_name).exists()
+        || bin_dir.join("vb.cmd").exists()
+        || bin_dir.join("vb.bat").exists();
+    if !any_installed {
+        return false;
+    }
+    let Some(src) = src_cli else {
+        return false;
+    };
+    if !src.is_file() {
+        return false;
+    }
+    let needs_upgrade = !is_cli_healthy(&bin_dir) || !files_identical(src, &bin_dir.join(main_name));
+    if !needs_upgrade {
+        cleanup_stale_cli_artifacts(&bin_dir);
+        return false;
+    }
+    deploy_cli_binaries(src, &bin_dir).is_ok()
+}
+
+pub fn heal_installed_cli_if_needed(data_dir: &Path) -> bool {
+    let src = find_bundled_cli_exe();
+    heal_installed_cli_if_needed_with_source(data_dir, src.as_deref())
 }
 
 fn find_bundled_cli_exe() -> Option<PathBuf> {
@@ -242,12 +497,7 @@ pub fn inspect_status_with_custom_in(
     custom_dirs: &[String],
 ) -> AiIntegrationStatus {
     let bin_dir = user_cli_bin_dir(data_dir);
-    let bin_name = if cfg!(target_os = "windows") {
-        "vetrobox.exe"
-    } else {
-        "vetrobox"
-    };
-    let cli_installed = bin_dir.join(bin_name).is_file();
+    let cli_installed = is_cli_healthy(&bin_dir);
     let cli_in_path = is_dir_in_user_path(&bin_dir);
     let cli_source_available = find_bundled_cli_exe().is_some();
 
@@ -443,17 +693,12 @@ pub fn install_integration_with_custom_in(
         let bin_dir = user_cli_bin_dir(data_dir);
         std::fs::create_dir_all(&bin_dir).map_err(|e| e.to_string())?;
         if let Some(src_cli) = find_bundled_cli_exe() {
-            let dst_cli = bin_dir.join(if cfg!(target_os = "windows") {
-                "vetrobox.exe"
-            } else {
-                "vetrobox"
-            });
-            std::fs::copy(&src_cli, &dst_cli).map_err(|e| format!("复制 CLI 失败：{e}"))?;
-            #[cfg(target_os = "windows")]
-            {
-                let vb_cmd = bin_dir.join("vb.cmd");
-                std::fs::write(&vb_cmd, "@\"%~dp0vetrobox.exe\" %*\r\n")
-                    .map_err(|e| format!("写入 vb 快捷别名失败：{e}"))?;
+            let report = deploy_cli_binaries(&src_cli, &bin_dir)?;
+            if !report.legacy_shims_removed.is_empty() {
+                notes.push(format!(
+                    "已将旧版 {} 升级迁移为原生 vb 可执行别名，彻底修复含 | / & / % 参数截断问题",
+                    report.legacy_shims_removed.join(" / ")
+                ));
             }
             cli_installed_now = true;
             match ensure_dir_in_user_path(&bin_dir) {
@@ -733,6 +978,149 @@ mod tests {
         assert!(resolve_custom_skill_file("relative/path").is_err());
         assert!(resolve_custom_skill_file("/tmp/../etc/skills").is_err());
 
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn deploy_cli_binaries_migrates_readonly_legacy_shims_to_native_vb_idempotently() {
+        let tmp = std::env::temp_dir().join(format!("vetrobox-cli-mig-{}", uuid::Uuid::now_v7()));
+        let src_dir = tmp.join("src");
+        let bin_dir = tmp.join("bin");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&bin_dir).unwrap();
+
+        let (main_name, alias_name) = cli_binary_names();
+        let src_v1 = src_dir.join("v1");
+        let src_v2 = src_dir.join("v2");
+        std::fs::write(&src_v1, b"MZ-vetrobox-cli-v1-payload-bytes").unwrap();
+        std::fs::write(&src_v2, b"MZ-vetrobox-cli-v2-upgraded-payload-bytes").unwrap();
+
+        // Simulate legacy v0.2.1 installation: old vetrobox.exe + read-only vb.cmd + vb.bat + stale .old
+        std::fs::copy(&src_v1, bin_dir.join(main_name)).unwrap();
+        let legacy_cmd = bin_dir.join("vb.cmd");
+        let legacy_bat = bin_dir.join("vb.bat");
+        let stale_old = bin_dir.join(".vetrobox-legacy.old");
+        std::fs::write(&legacy_cmd, "@\"%~dp0vetrobox.exe\" %*\r\n").unwrap();
+        std::fs::write(&legacy_bat, "@echo off\r\n").unwrap();
+        std::fs::write(&stale_old, b"stale").unwrap();
+        let mut ro = std::fs::metadata(&legacy_cmd).unwrap().permissions();
+        ro.set_readonly(true);
+        std::fs::set_permissions(&legacy_cmd, ro).unwrap();
+
+        // Before migration, legacy vb.cmd without native vb.exe must NOT be reported healthy
+        assert!(!is_cli_healthy(&bin_dir));
+
+        let rep1 = deploy_cli_binaries(&src_v2, &bin_dir).unwrap();
+        assert!(rep1.main_updated);
+        assert!(rep1.alias_updated);
+        assert!(is_cli_healthy(&bin_dir));
+        assert!(!stale_old.exists());
+        #[cfg(target_os = "windows")]
+        {
+            assert!(!legacy_cmd.exists());
+            assert!(!legacy_bat.exists());
+            assert!(rep1.legacy_shims_removed.contains(&"vb.cmd".to_string()));
+            assert!(rep1.legacy_shims_removed.contains(&"vb.bat".to_string()));
+        }
+        assert_eq!(
+            std::fs::read(bin_dir.join(main_name)).unwrap(),
+            b"MZ-vetrobox-cli-v2-upgraded-payload-bytes"
+        );
+        assert_eq!(
+            std::fs::read(bin_dir.join(alias_name)).unwrap(),
+            b"MZ-vetrobox-cli-v2-upgraded-payload-bytes"
+        );
+
+        // Second deploy with identical source must be a zero-write idempotent no-op
+        let rep2 = deploy_cli_binaries(&src_v2, &bin_dir).unwrap();
+        assert!(!rep2.main_updated);
+        assert!(!rep2.alias_updated);
+        assert!(rep2.legacy_shims_removed.is_empty());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn startup_cli_heal_migrates_existing_install_and_skips_fresh_desktop_users() {
+        let tmp = std::env::temp_dir().join(format!("vetrobox-cli-heal-{}", uuid::Uuid::now_v7()));
+        let fresh_data = tmp.join("fresh-data");
+        let existing_data = tmp.join("existing-data");
+        let bundled = tmp.join("bundled-vetrobox.exe");
+        std::fs::create_dir_all(&fresh_data).unwrap();
+        std::fs::create_dir_all(user_cli_bin_dir(&existing_data)).unwrap();
+        std::fs::write(&bundled, b"MZ-new-bundled-cli-v022").unwrap();
+
+        // Fresh desktop-only user (never installed CLI): heal MUST NOT touch bin dir
+        assert!(!heal_installed_cli_if_needed_with_source(
+            &fresh_data,
+            Some(&bundled)
+        ));
+        assert!(!user_cli_bin_dir(&fresh_data).exists());
+
+        // Existing user with only old vetrobox.exe + legacy vb.cmd: heal MUST auto-upgrade
+        let ex_bin = user_cli_bin_dir(&existing_data);
+        let (main_name, alias_name) = cli_binary_names();
+        std::fs::write(ex_bin.join(main_name), b"MZ-old-cli-v010").unwrap();
+        std::fs::write(ex_bin.join("vb.cmd"), "@\"%~dp0vetrobox.exe\" %*\r\n").unwrap();
+        assert!(!is_cli_healthy(&ex_bin));
+
+        assert!(heal_installed_cli_if_needed_with_source(
+            &existing_data,
+            Some(&bundled)
+        ));
+        assert!(is_cli_healthy(&ex_bin));
+        assert_eq!(
+            std::fs::read(ex_bin.join(main_name)).unwrap(),
+            b"MZ-new-bundled-cli-v022"
+        );
+        assert_eq!(
+            std::fs::read(ex_bin.join(alias_name)).unwrap(),
+            b"MZ-new-bundled-cli-v022"
+        );
+        #[cfg(target_os = "windows")]
+        assert!(!ex_bin.join("vb.cmd").exists());
+
+        // Subsequent startup check is a no-op
+        assert!(!heal_installed_cli_if_needed_with_source(
+            &existing_data,
+            Some(&bundled)
+        ));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn deploy_cli_binaries_hot_replaces_even_when_old_file_is_open_for_read() {
+        let tmp = std::env::temp_dir().join(format!("vetrobox-cli-lock-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let bin_dir = tmp.join("bin");
+        let src_v1 = tmp.join("v1.exe");
+        let src_v2 = tmp.join("v2.exe");
+        std::fs::write(&src_v1, b"MZ-version-one-binary").unwrap();
+        std::fs::write(&src_v2, b"MZ-version-two-binary-longer").unwrap();
+
+        deploy_cli_binaries(&src_v1, &bin_dir).unwrap();
+        let (main_name, alias_name) = cli_binary_names();
+
+        // Hold an open handle to both binaries (simulating concurrent CLI invocation during upgrade)
+        let _hold_main = std::fs::File::open(bin_dir.join(main_name)).unwrap();
+        let _hold_alias = std::fs::File::open(bin_dir.join(alias_name)).unwrap();
+
+        let rep = deploy_cli_binaries(&src_v2, &bin_dir).unwrap();
+        assert!(rep.main_updated);
+        assert!(rep.alias_updated);
+        assert_eq!(
+            std::fs::read(bin_dir.join(main_name)).unwrap(),
+            b"MZ-version-two-binary-longer"
+        );
+        assert_eq!(
+            std::fs::read(bin_dir.join(alias_name)).unwrap(),
+            b"MZ-version-two-binary-longer"
+        );
+
+        drop(_hold_main);
+        drop(_hold_alias);
+        cleanup_stale_cli_artifacts(&bin_dir);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

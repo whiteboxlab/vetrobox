@@ -1522,29 +1522,9 @@ fn handle_add(
             .into_iter()
             .map(|t| ChecklistStep { id: new_id(), text: t, done: false })
             .collect(),
-        links: args
-            .links
-            .into_iter()
-            .map(|raw| {
-                if let Some((l, u)) = raw.split_once('|') {
-                    AnchorLink { label: l.trim().to_string(), url: u.trim().to_string() }
-                } else {
-                    AnchorLink { label: raw.trim().to_string(), url: raw.trim().to_string() }
-                }
-            })
-            .collect(),
+        links: args.links.into_iter().filter_map(|raw| parse_cli_link(&raw)).collect(),
         local_paths: args.paths,
-        copy_snippets: args
-            .snippets
-            .into_iter()
-            .map(|raw| {
-                if let Some((l, c)) = raw.split_once('|') {
-                    CopySnippet { label: l.trim().to_string(), content: c.to_string() }
-                } else {
-                    CopySnippet { label: "命令".to_string(), content: raw }
-                }
-            })
-            .collect(),
+        copy_snippets: args.snippets.into_iter().filter_map(|raw| parse_cli_snippet(&raw)).collect(),
         cost_note: args.cost,
         materials: args.materials,
     };
@@ -1708,6 +1688,66 @@ fn main() {
     }
 }
 
+fn parse_cli_link(raw: &str) -> Option<AnchorLink> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    // Bare http(s) URLs may contain `|` inside query parameters (e.g. Google Fonts) — keep intact!
+    if lower.starts_with("https://") || lower.starts_with("http://") {
+        return Some(AnchorLink {
+            label: trimmed.to_string(),
+            url: trimmed.to_string(),
+        });
+    }
+    if let Some((l, u)) = trimmed.split_once('|') {
+        let url = u.trim();
+        if url.is_empty() {
+            return None;
+        }
+        let label = l.trim();
+        Some(AnchorLink {
+            label: if label.is_empty() {
+                url.to_string()
+            } else {
+                label.to_string()
+            },
+            url: url.to_string(),
+        })
+    } else {
+        Some(AnchorLink {
+            label: trimmed.to_string(),
+            url: trimmed.to_string(),
+        })
+    }
+}
+
+fn parse_cli_snippet(raw: &str) -> Option<CopySnippet> {
+    if raw.trim().is_empty() {
+        return None;
+    }
+    if let Some((l, c)) = raw.split_once('|') {
+        if c.is_empty() {
+            return None;
+        }
+        let label = l.trim();
+        Some(CopySnippet {
+            label: if label.is_empty() {
+                "命令".to_string()
+            } else {
+                label.to_string()
+            },
+            content: c.to_string(),
+        })
+    } else {
+        Some(CopySnippet {
+            label: "命令".to_string(),
+            content: raw.to_string(),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1784,5 +1824,31 @@ mod tests {
         assert_eq!(kv.get("limit").and_then(|v| v.as_str()), Some("20"));
         assert_eq!(kv.get("dry-run").and_then(|v| v.as_bool()), Some(true));
         assert_eq!(kv.get("tag").and_then(|v| v.as_str()), Some("alpha"));
+    }
+
+    #[test]
+    fn parse_cli_link_and_snippet_preserve_pipes_in_bare_urls_and_env_tokens() {
+        let labeled = parse_cli_link("Docs|https://example.com/a?x=1&y=2").unwrap();
+        assert_eq!(labeled.label, "Docs");
+        assert_eq!(labeled.url, "https://example.com/a?x=1&y=2");
+
+        // Bare URL containing `|` in query string MUST NOT be split in half
+        let bare_pipe = parse_cli_link("https://fonts.googleapis.com/css?family=Inter|Roboto").unwrap();
+        assert_eq!(bare_pipe.label, "https://fonts.googleapis.com/css?family=Inter|Roboto");
+        assert_eq!(bare_pipe.url, "https://fonts.googleapis.com/css?family=Inter|Roboto");
+
+        // Empty label falls back to URL; empty URL dropped cleanly
+        let no_label = parse_cli_link("|https://example.com").unwrap();
+        assert_eq!(no_label.label, "https://example.com");
+        assert_eq!(no_label.url, "https://example.com");
+        assert!(parse_cli_link("Docs|   ").is_none());
+
+        // Snippet preserves `%VAR%`, `&`, `>`, `|` in content verbatim
+        let sn = parse_cli_snippet("Cmd|echo %USERNAME% | findstr a & dir > NUL").unwrap();
+        assert_eq!(sn.label, "Cmd");
+        assert_eq!(sn.content, "echo %USERNAME% | findstr a & dir > NUL");
+        let bare_sn = parse_cli_snippet("vb today --json").unwrap();
+        assert_eq!(bare_sn.label, "命令");
+        assert_eq!(bare_sn.content, "vb today --json");
     }
 }
