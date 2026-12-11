@@ -119,6 +119,9 @@
   --bubble-border: rgba(255, 255, 255, 0.135);
   --bubble-top-sheen: rgba(255, 255, 255, 0.15);
   --bubble-shadow: 0 14px 30px -10px rgba(0, 0, 0, 0.58), 0 2px 6px rgba(0, 0, 0, 0.28);
+  --preview-skeleton-bg: radial-gradient(110% 85% at 50% 0%, rgba(255, 255, 255, 0.068), transparent 62%),
+    linear-gradient(165deg, #181b23 0%, #111319 100%);
+  --preview-shimmer-band: linear-gradient(112deg, transparent 24%, rgba(255, 255, 255, 0.085) 50%, transparent 76%);
   color-scheme: dark;
 }
 
@@ -226,6 +229,9 @@
   --bubble-border: rgba(15, 23, 42, 0.12);
   --bubble-top-sheen: rgba(255, 255, 255, 0.95);
   --bubble-shadow: 0 14px 28px -10px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.06);
+  --preview-skeleton-bg: radial-gradient(110% 85% at 50% 0%, rgba(255, 255, 255, 0.92), transparent 62%),
+    linear-gradient(165deg, #f1f3f7 0%, #e5e8f0 100%);
+  --preview-shimmer-band: linear-gradient(112deg, transparent 24%, rgba(255, 255, 255, 0.85) 50%, transparent 76%);
   color-scheme: light;
 }
 
@@ -505,6 +511,29 @@
 }
 .glass-scroll::-webkit-scrollbar-thumb:hover {
   background: var(--rim-bright);
+}
+
+/* Optical glass sweep for media loading skeletons */
+@keyframes previewSweep {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(100%, 0, 0);
+  }
+}
+
+.pack-preview-shimmer {
+  background: var(--preview-shimmer-band);
+  animation: previewSweep 1.95s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pack-preview-shimmer {
+    animation: none;
+    opacity: 0;
+  }
 }
 
 /* Tauri drag region helper */

@@ -156,6 +156,11 @@ export function WelcomeOnboardingModal({
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onComplete]);
 
+  const forceLoadingPreview = useMemo(() => {
+    if (isTauri() || typeof window === "undefined") return false;
+    return new URLSearchParams(window.location.search).get("previewLoading") === "1";
+  }, []);
+
   const aiSummary = useMemo(() => summarizeOnboardingAi(aiStatus), [aiStatus]);
 
   if (!open) return null;
@@ -287,19 +292,14 @@ export function WelcomeOnboardingModal({
                           packId={rp.id}
                           name={rp.name}
                           previewUrl={rp.preview_url}
+                          sizeMb={rp.size_mb}
+                          forceLoadingState={forceLoadingPreview}
                           cachedLocalUrl={
                             cachedPreviewIds.has(rp.id)
                               ? buildPackStreamUrl("_preview_cache", `${rp.id}.webp`)
                               : null
                           }
                         />
-                        <div className="absolute top-2 right-2 z-10 flex items-center gap-1">
-                          {rp.size_mb > 0 && (
-                            <span className="px-2 py-0.5 rounded-md text-[11px] font-mono tabular bg-[#0e1015]/82 text-white border border-white/18">
-                              {rp.size_mb.toFixed(1)} MB
-                            </span>
-                          )}
-                        </div>
                       </div>
 
                       <div className="px-3.5 py-2.5 flex items-center justify-between gap-2.5">

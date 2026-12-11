@@ -1,12 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { buildPreviewRaceWaves } from "../lib/packPreviewUrl";
-
-const FALLBACK_GRADIENTS: Record<string, string> = {
-  dafeiyu: "linear-gradient(135deg, rgba(24,52,82,0.92), rgba(14,28,48,0.96))",
-  hajimi: "linear-gradient(135deg, rgba(54,36,84,0.92), rgba(24,20,44,0.96))",
-  daxiaojie: "linear-gradient(135deg, rgba(78,48,26,0.92), rgba(36,22,16,0.96))",
-  xiaobailong: "linear-gradient(135deg, rgba(48,44,86,0.92), rgba(20,22,40,0.96))",
-};
+import { PrismMark } from "./PrismOrb";
 
 export interface PackPreviewImageProps {
   packId: string;
@@ -14,21 +8,28 @@ export interface PackPreviewImageProps {
   previewUrl?: string | null;
   /** Instant local disk-cached URL (e.g. `http://vetropack.localhost/_preview_cache/dafeiyu.webp`). */
   cachedLocalUrl?: string | null;
+  /** Optional size badge rendered in the top-right corner with theme-aware contrast before/after load. */
+  sizeMb?: number;
+  /** Visual audit hook (non-Tauri preview only): freeze in loading state for screenshot verification. */
+  forceLoadingState?: boolean;
   className?: string;
   /** Max time to wait on a race wave before advancing to backup mirrors. */
   waveTimeoutMs?: number;
 }
 
 export function PackPreviewImage({
-  packId,
   name,
   previewUrl,
   cachedLocalUrl,
+  sizeMb,
+  forceLoadingState = false,
   className = "",
   waveTimeoutMs = 4200,
 }: PackPreviewImageProps) {
   const waves = useMemo(() => buildPreviewRaceWaves(previewUrl), [previewUrl]);
-  const [resolvedSrc, setResolvedSrc] = useState<string | null>(() => cachedLocalUrl ?? null);
+  const [resolvedSrc, setResolvedSrc] = useState<string | null>(() =>
+    forceLoadingState ? null : cachedLocalUrl ?? null,
+  );
   const [loaded, setLoaded] = useState(false);
   const [exhausted, setExhausted] = useState(false);
   const resolvedRef = useRef<string | null>(resolvedSrc);
@@ -37,14 +38,21 @@ export function PackPreviewImage({
   // If Rust cold-start prefetch finishes and emits `preview-cached` while remote race is still in
   // flight, immediately adopt the zero-latency local disk asset. If remote already won, never flicker.
   useEffect(() => {
-    if (!cachedLocalUrl || resolvedRef.current) return;
+    if (forceLoadingState || !cachedLocalUrl || resolvedRef.current) return;
     resolvedRef.current = cachedLocalUrl;
     setResolvedSrc(cachedLocalUrl);
     setExhausted(false);
-  }, [cachedLocalUrl]);
+  }, [cachedLocalUrl, forceLoadingState]);
 
   // Parallel wave race whenever no local cached URL has resolved yet
   useEffect(() => {
+    if (forceLoadingState) {
+      resolvedRef.current = null;
+      setResolvedSrc(null);
+      setLoaded(false);
+      setExhausted(false);
+      return;
+    }
     if (resolvedRef.current) {
       return;
     }
@@ -136,31 +144,43 @@ export function PackPreviewImage({
       cancelled = true;
       cleanupWave();
     };
-  }, [previewUrl, cachedLocalUrl, waves, waveTimeoutMs]);
-
-  const fallbackBg =
-    FALLBACK_GRADIENTS[packId] ??
-    "linear-gradient(135deg, rgba(30,36,48,0.92), rgba(14,16,22,0.96))";
+  }, [previewUrl, cachedLocalUrl, waves, waveTimeoutMs, forceLoadingState]);
 
   return (
     <div
-      className={`relative w-full h-full overflow-hidden flex items-center justify-center ${className}`}
-      style={{ background: fallbackBg }}
+      className={`relative w-full h-full overflow-hidden flex items-center justify-center border-b border-[var(--hairline)] ${className}`}
+      style={{ background: "var(--preview-skeleton-bg)" }}
     >
+      {/* Subtle optical sweep while loading */}
+      {!loaded && !exhausted && (
+        <div
+          aria-hidden="true"
+          className="pack-preview-shimmer pointer-events-none absolute inset-0"
+        />
+      )}
+
+      {/* Restrained neutral optical prism watermark (never repeats card title or muddy colors) */}
       <div
+        aria-hidden="true"
         className={`pointer-events-none select-none flex flex-col items-center gap-1.5 transition-opacity duration-200 ${
           loaded ? "opacity-0" : "opacity-100"
         }`}
       >
-        <span className="text-[17px] font-bold tracking-wide text-white/82">{name}</span>
-        {!exhausted && (
-          <span className="text-[10.5px] tracking-wider text-white/48 animate-pulse">
-            预览加载中…
+        <div
+          className={`w-9 h-9 rounded-xl bg-[var(--glass-surface-soft)] border border-[var(--hairline)] flex items-center justify-center text-[var(--text-primary)] ${
+            exhausted ? "opacity-55" : "opacity-45"
+          }`}
+        >
+          <PrismMark size={17} />
+        </div>
+        {exhausted && (
+          <span className="text-[11px] font-medium text-[var(--text-muted)] opacity-80">
+            暂无法预览
           </span>
         )}
       </div>
 
-      {resolvedSrc && (
+      {resolvedSrc && !forceLoadingState && (
         <img
           key={resolvedSrc}
           src={resolvedSrc}
@@ -178,10 +198,24 @@ export function PackPreviewImage({
               setExhausted(true);
             }
           }}
-          className={`absolute inset-0 w-full h-full object-cover transition-all duration-200 ease-out ${
-            loaded ? "opacity-100 scale-100" : "opacity-0 scale-[1.015]"
+          className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-200 ease-out ${
+            loaded ? "opacity-100" : "opacity-0"
           }`}
         />
+      )}
+
+      {typeof sizeMb === "number" && sizeMb > 0 && (
+        <div className="absolute top-2 right-2 z-10 pointer-events-none">
+          <span
+            className={`px-2 py-0.5 rounded-md text-[11px] font-mono tabular border transition-colors duration-200 ${
+              loaded
+                ? "bg-[#0e1015]/78 text-white border-white/16 backdrop-blur-sm"
+                : "bg-[var(--glass-sub-bg)] text-[var(--text-muted)] border-[var(--hairline)]"
+            }`}
+          >
+            {sizeMb.toFixed(1)} MB
+          </span>
+        </div>
       )}
     </div>
   );
