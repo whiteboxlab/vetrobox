@@ -1,6 +1,6 @@
 {
   "name": "vetrobox",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "description": "Liquid Glass AI-first desktop schedule workbench with cross-session CLI human-action anchors and customizable desktop pet.",
   "type": "module",
