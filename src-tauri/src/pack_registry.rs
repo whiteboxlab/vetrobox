@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use vetrobox_core::pack::{
     install_pack_from_path_with_expected_id, remove_installed_pack,
     validate_pack_id as core_validate_pack_id,
@@ -16,7 +16,186 @@ use vetrobox_core::pack::{
 pub const DEFAULT_REGISTRY_URL: &str =
     "https://raw.githubusercontent.com/whiteboxlab/vetrobox-packs/main/registry.json";
 
+pub const OFFICIAL_PREVIEW_PACK_IDS: [&str; 4] = [
+    "dafeiyu",
+    "hajimi",
+    "daxiaojie",
+    "xiaobailong",
+];
+
 const MAX_REGISTRY_JSON_BYTES: usize = 2 * 1024 * 1024;
+const MAX_PREVIEW_IMAGE_BYTES: usize = 2 * 1024 * 1024;
+
+pub fn preview_cache_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("preview-cache")
+}
+
+/// Validates that downloaded preview bytes represent a genuine WebP/PNG/JPEG image within size limits,
+/// preventing captive-portal HTML or 404/502 error pages from poisoning local preview cache.
+pub fn is_valid_image_bytes(bytes: &[u8]) -> bool {
+    if bytes.len() < 32 || bytes.len() > MAX_PREVIEW_IMAGE_BYTES {
+        return false;
+    }
+    let is_webp = &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP";
+    let is_png = &bytes[0..8] == b"\x89PNG\r\n\x1a\n";
+    let is_jpeg = bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF;
+    is_webp || is_png || is_jpeg
+}
+
+pub fn build_preview_race_urls(pack_id: &str) -> Vec<String> {
+    if validate_pack_id(pack_id).is_err() {
+        return Vec::new();
+    }
+    vec![
+        format!(
+            "https://raw.githubusercontent.com/whiteboxlab/vetrobox-packs/main/previews/{pack_id}-thumb.webp"
+        ),
+        format!(
+            "https://fastly.jsdelivr.net/gh/whiteboxlab/vetrobox-packs@main/previews/{pack_id}-thumb.webp"
+        ),
+        format!(
+            "https://gcore.jsdelivr.net/gh/whiteboxlab/vetrobox-packs@main/previews/{pack_id}-thumb.webp"
+        ),
+    ]
+}
+
+pub fn list_cached_preview_ids(data_dir: &Path) -> Vec<String> {
+    let dir = preview_cache_dir(data_dir);
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut ids = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let Some(stem) = name.strip_suffix(".webp") else {
+            continue;
+        };
+        if validate_pack_id(stem).is_err() {
+            continue;
+        }
+        if entry.metadata().map(|m| m.len() >= 32).unwrap_or(false) {
+            ids.push(stem.to_string());
+        }
+    }
+    ids.sort();
+    ids
+}
+
+fn run_curl_fetch_bytes(
+    url: &str,
+    connect_timeout_secs: u64,
+    max_time_secs: u64,
+    max_bytes: usize,
+) -> std::result::Result<Vec<u8>, String> {
+    let safe_url = validate_remote_url(url)?;
+    let curl_bin = if cfg!(target_os = "windows") {
+        "curl.exe"
+    } else {
+        "curl"
+    };
+    let mut cmd = std::process::Command::new(curl_bin);
+    cmd.args([
+        "-fsSL",
+        "--connect-timeout",
+        &connect_timeout_secs.to_string(),
+        "--max-time",
+        &max_time_secs.to_string(),
+        &safe_url,
+    ]);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = cmd
+        .output()
+        .map_err(|e| format!("无法调用系统下载器 ({curl_bin})：{e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            format!("下载失败（退出码 {:?}）", out.status.code())
+        } else {
+            format!("下载失败：{stderr}")
+        });
+    }
+    if out.stdout.len() > max_bytes {
+        return Err("下载内容体积超过安全上限".to_string());
+    }
+    Ok(out.stdout)
+}
+
+/// Races multiple mirror URLs in parallel for a single preview thumbnail and atomically persists
+/// the first verified image payload to `cache_dir/<pack_id>.webp`.
+pub fn download_preview_to_cache_race(
+    pack_id: &str,
+    candidates: &[String],
+    cache_dir: &Path,
+) -> std::result::Result<PathBuf, String> {
+    validate_pack_id(pack_id)?;
+    let final_path = cache_dir.join(format!("{pack_id}.webp"));
+    if final_path
+        .metadata()
+        .map(|m| m.is_file() && m.len() >= 32)
+        .unwrap_or(false)
+    {
+        return Ok(final_path);
+    }
+    if candidates.is_empty() {
+        return Err("无可用预览图地址".to_string());
+    }
+    std::fs::create_dir_all(cache_dir).map_err(|e| e.to_string())?;
+
+    let (tx, rx) = std::sync::mpsc::channel::<std::result::Result<Vec<u8>, String>>();
+    let total = candidates.len();
+    for url in candidates {
+        let tx = tx.clone();
+        let url = url.clone();
+        std::thread::spawn(move || {
+            let res = run_curl_fetch_bytes(&url, 6, 12, MAX_PREVIEW_IMAGE_BYTES).and_then(|bytes| {
+                if is_valid_image_bytes(&bytes) {
+                    Ok(bytes)
+                } else {
+                    Err("响应不是有效图片格式".to_string())
+                }
+            });
+            let _ = tx.send(res);
+        });
+    }
+    drop(tx);
+
+    let mut last_err = "预览图拉取失败".to_string();
+    for _ in 0..total {
+        match rx.recv() {
+            Ok(Ok(bytes)) => {
+                let tmp = cache_dir.join(format!(".{pack_id}-{}.tmp", uuid::Uuid::now_v7()));
+                std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
+                if let Err(e) = std::fs::rename(&tmp, &final_path) {
+                    let _ = std::fs::remove_file(&tmp);
+                    // Another concurrent winner may already have placed final_path
+                    if final_path
+                        .metadata()
+                        .map(|m| m.is_file() && m.len() >= 32)
+                        .unwrap_or(false)
+                    {
+                        return Ok(final_path);
+                    }
+                    return Err(e.to_string());
+                }
+                return Ok(final_path);
+            }
+            Ok(Err(e)) => last_err = e,
+            Err(_) => break,
+        }
+    }
+    Err(last_err)
+}
 
 /// Expand a GitHub `raw.githubusercontent.com` URL into fast multi-CDN race candidates
 /// (Fastly / Gcore / jsDelivr main + original GitHub raw fallback).
@@ -597,6 +776,104 @@ mod tests {
 
         let _ = h_err.join();
         let _ = h_fast.join();
+        drop(h_slow);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn preview_image_magic_validator_blocks_html_and_short_payloads() {
+        assert!(!is_valid_image_bytes(b""));
+        assert!(!is_valid_image_bytes(b"<html><body>404 Not Found</body></html>"));
+        assert!(!is_valid_image_bytes(b"RIFF\x00\x00\x00\x00WEBP")); // too short (<32 bytes)
+
+        let mut webp = b"RIFF\x24\x00\x00\x00WEBPVP8 ".to_vec();
+        webp.resize(64, 0xAB);
+        assert!(is_valid_image_bytes(&webp));
+
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.resize(64, 0x00);
+        assert!(is_valid_image_bytes(&png));
+
+        let mut jpg = vec![0xFF, 0xD8, 0xFF, 0xE0];
+        jpg.resize(64, 0x11);
+        assert!(is_valid_image_bytes(&jpg));
+    }
+
+    #[test]
+    fn preview_cache_race_persists_first_valid_webp_ignoring_hijacked_html_and_slow_mirror() {
+        let tmp = std::env::temp_dir().join(format!("vetrobox-prev-race-{}", uuid::Uuid::now_v7()));
+        let cache = preview_cache_dir(&tmp);
+
+        // Mirror 1: HTTP 200 captive-portal HTML (must be rejected by magic check!)
+        let l_html = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr_html = l_html.local_addr().unwrap();
+        let h_html = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = l_html.accept() {
+                let mut buf = [0u8; 512];
+                let _ = s.read(&mut buf);
+                let body = b"<html><body>ISP captive portal hijacked page</body></html>";
+                let hdr = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = s.write_all(hdr.as_bytes());
+                let _ = s.write_all(body);
+                let _ = s.flush();
+            }
+        });
+
+        // Mirror 2: stalls 3s
+        let l_slow = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr_slow = l_slow.local_addr().unwrap();
+        let h_slow = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = l_slow.accept() {
+                let mut buf = [0u8; 512];
+                let _ = s.read(&mut buf);
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                let _ = s.write_all(b"HTTP/1.1 504 Timeout\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            }
+        });
+
+        // Mirror 3: fast valid WebP bytes
+        let l_ok = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr_ok = l_ok.local_addr().unwrap();
+        let mut good_webp = b"RIFF\x38\x00\x00\x00WEBPVP8 ".to_vec();
+        good_webp.resize(96, 0x42);
+        let serve_webp = good_webp.clone();
+        let h_ok = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = l_ok.accept() {
+                let mut buf = [0u8; 512];
+                let _ = s.read(&mut buf);
+                let hdr = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/webp\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    serve_webp.len()
+                );
+                let _ = s.write_all(hdr.as_bytes());
+                let _ = s.write_all(&serve_webp);
+                let _ = s.flush();
+            }
+        });
+
+        let candidates = vec![
+            format!("http://{addr_html}/dafeiyu-thumb.webp"),
+            format!("http://{addr_slow}/dafeiyu-thumb.webp"),
+            format!("http://{addr_ok}/dafeiyu-thumb.webp"),
+        ];
+
+        let t0 = std::time::Instant::now();
+        let cached_path = download_preview_to_cache_race("dafeiyu", &candidates, &cache).unwrap();
+        let elapsed = t0.elapsed();
+
+        assert_eq!(std::fs::read(&cached_path).unwrap(), good_webp);
+        assert_eq!(list_cached_preview_ids(&tmp), vec!["dafeiyu".to_string()]);
+        assert!(
+            elapsed < std::time::Duration::from_millis(2000),
+            "preview race should win via fast valid mirror immediately, took {:?}",
+            elapsed
+        );
+
+        let _ = h_html.join();
+        let _ = h_ok.join();
         drop(h_slow);
         let _ = std::fs::remove_dir_all(&tmp);
     }

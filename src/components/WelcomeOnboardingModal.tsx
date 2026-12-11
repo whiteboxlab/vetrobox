@@ -8,7 +8,7 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import { api, isTauri } from "../lib/api";
+import { api, buildPackStreamUrl, isTauri } from "../lib/api";
 import { COPY_BUTTON_META, INSTALL_AGENTS_RULE_PROMPT } from "../lib/aiPrompts";
 import { summarizeOnboardingAi } from "../lib/onboardingLogic";
 import { createSeedRegistryManifest } from "../lib/packPreviewUrl";
@@ -41,8 +41,8 @@ function injectPackCdnPreconnect() {
   if (typeof document === "undefined" || !document.head) return;
   if (document.head.querySelector("link[data-vetrobox-pack-preconnect]")) return;
   const links: Array<{ rel: string; href: string; crossOrigin?: string }> = [
+    { rel: "preconnect", href: "https://raw.githubusercontent.com", crossOrigin: "anonymous" },
     { rel: "preconnect", href: "https://fastly.jsdelivr.net", crossOrigin: "anonymous" },
-    { rel: "dns-prefetch", href: "https://gcore.jsdelivr.net" },
   ];
   for (const cfg of links) {
     const el = document.createElement("link");
@@ -75,6 +75,7 @@ export function WelcomeOnboardingModal({
   const [regError, setRegError] = useState<string | null>(null);
   const attemptedAutoSyncRef = useRef(false);
   const [busyPackId, setBusyPackId] = useState<string | null>(null);
+  const [cachedPreviewIds, setCachedPreviewIds] = useState<ReadonlySet<string>>(() => new Set());
 
   const loadRegistry = useCallback(async () => {
     setLoadingReg(true);
@@ -99,6 +100,49 @@ export function WelcomeOnboardingModal({
       void loadRegistry();
     }
   }, [open, loadRegistry]);
+
+  // Query already-cached disk previews & subscribe to real-time Rust prefetch completions
+  useEffect(() => {
+    if (!open || !isTauri()) return;
+    let alive = true;
+    let unlisten: (() => void) | null = null;
+
+    void api.listCachedPreviews().then((ids) => {
+      if (!alive || ids.length === 0) return;
+      setCachedPreviewIds((prev) => {
+        const next = new Set(prev);
+        for (const id of ids) next.add(id);
+        return next;
+      });
+    });
+
+    void import("@tauri-apps/api/event")
+      .then(({ listen }) =>
+        listen<{ id?: string }>("vetrobox://preview-cached", (ev) => {
+          const id = ev.payload?.id;
+          if (!alive || !id) return;
+          setCachedPreviewIds((prev) => {
+            if (prev.has(id)) return prev;
+            const next = new Set(prev);
+            next.add(id);
+            return next;
+          });
+        }),
+      )
+      .then((fn) => {
+        if (!alive) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -243,6 +287,11 @@ export function WelcomeOnboardingModal({
                           packId={rp.id}
                           name={rp.name}
                           previewUrl={rp.preview_url}
+                          cachedLocalUrl={
+                            cachedPreviewIds.has(rp.id)
+                              ? buildPackStreamUrl("_preview_cache", `${rp.id}.webp`)
+                              : null
+                          }
                         />
                         <div className="absolute top-2 right-2 z-10 flex items-center gap-1">
                           {rp.size_mb > 0 && (

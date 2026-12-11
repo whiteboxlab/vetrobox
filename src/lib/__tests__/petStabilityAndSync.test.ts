@@ -29,6 +29,7 @@ import { AGENTS_RULE_SNIPPET } from "../aiPrompts";
 import { shouldShowWelcomeOnboarding, summarizeOnboardingAi } from "../onboardingLogic";
 import {
   buildPreviewCandidateUrls,
+  buildPreviewRaceWaves,
   createSeedRegistryManifest,
   DEFAULT_OFFICIAL_REGISTRY_MANIFEST,
 } from "../packPreviewUrl";
@@ -620,43 +621,50 @@ describe("First-Launch Welcome Onboarding Gate & AI Summary", () => {
     });
   });
 
-  it("buildPreviewCandidateUrls expands GitHub raw into multi-CDN priority chain + legacy jpg fallback", () => {
-    const urls = buildPreviewCandidateUrls(
-      "https://raw.githubusercontent.com/whiteboxlab/vetrobox-packs/main/previews/dafeiyu-thumb.webp",
-    );
-    expect(urls[0]).toBe(
+  it("buildPreviewCandidateUrls & buildPreviewRaceWaves race raw+fastly simultaneously and block unsafe schemes", () => {
+    const rawThumb =
+      "https://raw.githubusercontent.com/whiteboxlab/vetrobox-packs/main/previews/dafeiyu-thumb.webp";
+    const urls = buildPreviewCandidateUrls(rawThumb);
+    expect(urls[0]).toBe(rawThumb);
+    expect(urls[1]).toBe(
       "https://fastly.jsdelivr.net/gh/whiteboxlab/vetrobox-packs@main/previews/dafeiyu-thumb.webp",
     );
-    expect(urls[1]).toBe(
-      "https://gcore.jsdelivr.net/gh/whiteboxlab/vetrobox-packs@main/previews/dafeiyu-thumb.webp",
-    );
-    expect(urls[2]).toBe(
-      "https://cdn.jsdelivr.net/gh/whiteboxlab/vetrobox-packs@main/previews/dafeiyu-thumb.webp",
-    );
-    expect(urls[3]).toBe(
-      "https://raw.githubusercontent.com/whiteboxlab/vetrobox-packs/main/previews/dafeiyu-thumb.webp",
-    );
-    // Legacy -preview.jpg fallback appended for resilience before/during mirror sync
     expect(urls).toContain(
-      "https://fastly.jsdelivr.net/gh/whiteboxlab/vetrobox-packs@main/previews/dafeiyu-preview.jpg",
+      "https://gcore.jsdelivr.net/gh/whiteboxlab/vetrobox-packs@main/previews/dafeiyu-thumb.webp",
     );
     expect(urls).toContain(
       "https://raw.githubusercontent.com/whiteboxlab/vetrobox-packs/main/previews/dafeiyu-preview.jpg",
     );
 
-    // Local preview paths stay untouched
-    expect(buildPreviewCandidateUrls("/local-packs/dafeiyu/bg_v6.webp")).toEqual([
-      "/local-packs/dafeiyu/bg_v6.webp",
+    const waves = buildPreviewRaceWaves(rawThumb);
+    expect(waves).toHaveLength(3);
+    // Wave 1 races raw GitHub and Fastly jsDelivr simultaneously (winner takes all)
+    expect(waves[0]).toEqual([
+      rawThumb,
+      "https://fastly.jsdelivr.net/gh/whiteboxlab/vetrobox-packs@main/previews/dafeiyu-thumb.webp",
     ]);
-    expect(buildPreviewCandidateUrls("vetropack://dafeiyu/bg.webp")).toEqual([
-      "vetropack://dafeiyu/bg.webp",
+    expect(waves[1]).toEqual([
+      "https://gcore.jsdelivr.net/gh/whiteboxlab/vetrobox-packs@main/previews/dafeiyu-thumb.webp",
+      "https://cdn.jsdelivr.net/gh/whiteboxlab/vetrobox-packs@main/previews/dafeiyu-thumb.webp",
+    ]);
+    expect(waves[2]).toEqual([
+      "https://raw.githubusercontent.com/whiteboxlab/vetrobox-packs/main/previews/dafeiyu-preview.jpg",
+      "https://fastly.jsdelivr.net/gh/whiteboxlab/vetrobox-packs@main/previews/dafeiyu-preview.jpg",
+    ]);
+
+    // Local preview paths stay untouched as a single wave
+    expect(buildPreviewRaceWaves("/local-packs/dafeiyu/bg_v6.webp")).toEqual([
+      ["/local-packs/dafeiyu/bg_v6.webp"],
+    ]);
+    expect(buildPreviewRaceWaves("http://vetropack.localhost/_preview_cache/dafeiyu.webp")).toEqual([
+      ["http://vetropack.localhost/_preview_cache/dafeiyu.webp"],
     ]);
 
     // Unsafe / malformed URLs are strictly blocked
-    expect(buildPreviewCandidateUrls("javascript:alert(1)")).toEqual([]);
-    expect(buildPreviewCandidateUrls("file:///C:/Windows/win.ini")).toEqual([]);
-    expect(buildPreviewCandidateUrls("http://evil.example.com/a.webp")).toEqual([]);
-    expect(buildPreviewCandidateUrls("https://example.com/ok\r\nX-Injected: 1")).toEqual([]);
+    expect(buildPreviewRaceWaves("javascript:alert(1)")).toEqual([]);
+    expect(buildPreviewRaceWaves("file:///C:/Windows/win.ini")).toEqual([]);
+    expect(buildPreviewRaceWaves("http://evil.example.com/a.webp")).toEqual([]);
+    expect(buildPreviewRaceWaves("https://example.com/ok\r\nX-Injected: 1")).toEqual([]);
   });
 
   it("DEFAULT_OFFICIAL_REGISTRY_MANIFEST is pure-text metadata (0 embedded images) with valid SHA-256 hashes", () => {

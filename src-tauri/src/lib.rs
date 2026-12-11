@@ -1073,6 +1073,44 @@ async fn probe_module_health(
 }
 
 #[tauri::command]
+fn list_cached_previews(state: State<'_, AppState>) -> Vec<String> {
+    pack_registry::list_cached_preview_ids(&state.data_dir)
+}
+
+fn has_any_installed_custom_pack(data_dir: &Path) -> bool {
+    let root = packs_dir(data_dir);
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() && p.join("pack.json").is_file() {
+            return true;
+        }
+    }
+    false
+}
+
+fn spawn_onboarding_preview_prefetch(app: AppHandle, data_dir: PathBuf) {
+    let cache_dir = pack_registry::preview_cache_dir(&data_dir);
+    for pack_id in pack_registry::OFFICIAL_PREVIEW_PACK_IDS {
+        let app_clone = app.clone();
+        let cache_clone = cache_dir.clone();
+        std::thread::spawn(move || {
+            let candidates = pack_registry::build_preview_race_urls(pack_id);
+            if pack_registry::download_preview_to_cache_race(pack_id, &candidates, &cache_clone)
+                .is_ok()
+            {
+                let _ = app_clone.emit(
+                    "vetrobox://preview-cached",
+                    serde_json::json!({ "id": pack_id }),
+                );
+            }
+        });
+    }
+}
+
+#[tauri::command]
 async fn fetch_pack_registry(
     state: State<'_, AppState>,
     registry_url: Option<String>,
@@ -1245,7 +1283,14 @@ fn resolve_safe_pack_file(data_dir: &Path, pack_id: &str, rel_path: &str) -> std
     {
         return Err("invalid asset path".into());
     }
-    let root = packs_dir(data_dir).join(pack_id);
+    let root = if pack_id == "_preview_cache" {
+        if rel_path.contains('/') || rel_path.contains('\\') {
+            return Err("invalid preview cache path".into());
+        }
+        pack_registry::preview_cache_dir(data_dir)
+    } else {
+        packs_dir(data_dir).join(pack_id)
+    };
     let target = root.join(rel_path);
     let canon_root = std::fs::canonicalize(&root).map_err(err_str)?;
     let canon_target = std::fs::canonicalize(&target).map_err(err_str)?;
@@ -1817,6 +1862,12 @@ pub fn run() {
             spawn_ipc_server(handle.clone(), data_dir.clone(), shared_store.clone(), ipc_missed.clone());
             spawn_reminder_scheduler(handle.clone(), shared_store.clone(), ipc_missed.clone());
 
+            // For clean first-launch users, immediately start racing lightweight ~30KB WebP
+            // previews into local preview-cache during WebView2 init (0 network traffic for existing users).
+            if !init_settings.onboarding_completed && !has_any_installed_custom_pack(&data_dir) {
+                spawn_onboarding_preview_prefetch(handle.clone(), data_dir.clone());
+            }
+
             // Quietly heal installed AI clients' SKILL.md index on startup if modules drifted
             let heal_store = shared_store.clone();
             std::thread::spawn(move || {
@@ -1950,6 +2001,7 @@ pub fn run() {
             act_signal,
             send_test_signal,
             probe_module_health,
+            list_cached_previews,
             fetch_pack_registry,
             install_pack_from_url,
             install_pack_from_zip,
@@ -1991,6 +2043,14 @@ mod tests {
         assert!(resolve_safe_pack_file(&tmp, "demo", "../demo/bg.mp4").is_err());
         assert!(resolve_safe_pack_file(&tmp, "demo", "/etc/passwd").is_err());
         assert!(resolve_safe_pack_file(&tmp, "demo", "C:\\Windows\\win.ini").is_err());
+
+        // Preview cache virtual pack allows single-level cached files and blocks traversal
+        let cache_dir = pack_registry::preview_cache_dir(&tmp);
+        std::fs::create_dir_all(&cache_dir).unwrap();
+        std::fs::write(cache_dir.join("dafeiyu.webp"), b"RIFF0000WEBP").unwrap();
+        assert!(resolve_safe_pack_file(&tmp, "_preview_cache", "dafeiyu.webp").is_ok());
+        assert!(resolve_safe_pack_file(&tmp, "_preview_cache", "../packs/demo/bg.mp4").is_err());
+        assert!(resolve_safe_pack_file(&tmp, "_preview_cache", "sub/dafeiyu.webp").is_err());
         assert_eq!(mime_for_pack_path("loop.mp4"), "video/mp4");
         assert_eq!(mime_for_pack_path("pet.webm"), "video/webm");
         assert_eq!(parse_byte_range("bytes=0-3", 10), Some((0, 3)));

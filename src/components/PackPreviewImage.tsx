@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { buildPreviewCandidateUrls } from "../lib/packPreviewUrl";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { buildPreviewRaceWaves } from "../lib/packPreviewUrl";
 
 const FALLBACK_GRADIENTS: Record<string, string> = {
   dafeiyu: "linear-gradient(135deg, rgba(24,52,82,0.92), rgba(14,28,48,0.96))",
@@ -12,39 +12,131 @@ export interface PackPreviewImageProps {
   packId: string;
   name: string;
   previewUrl?: string | null;
+  /** Instant local disk-cached URL (e.g. `http://vetropack.localhost/_preview_cache/dafeiyu.webp`). */
+  cachedLocalUrl?: string | null;
   className?: string;
-  /** Advance to the next CDN mirror if the current one stalls without firing onError. */
-  stallTimeoutMs?: number;
+  /** Max time to wait on a race wave before advancing to backup mirrors. */
+  waveTimeoutMs?: number;
 }
 
 export function PackPreviewImage({
   packId,
   name,
   previewUrl,
+  cachedLocalUrl,
   className = "",
-  stallTimeoutMs = 4500,
+  waveTimeoutMs = 4200,
 }: PackPreviewImageProps) {
-  const candidates = useMemo(() => buildPreviewCandidateUrls(previewUrl), [previewUrl]);
-  const [candidateIndex, setCandidateIndex] = useState(0);
+  const waves = useMemo(() => buildPreviewRaceWaves(previewUrl), [previewUrl]);
+  const [resolvedSrc, setResolvedSrc] = useState<string | null>(() => cachedLocalUrl ?? null);
   const [loaded, setLoaded] = useState(false);
+  const [exhausted, setExhausted] = useState(false);
+  const resolvedRef = useRef<string | null>(resolvedSrc);
+  resolvedRef.current = resolvedSrc;
 
+  // If Rust cold-start prefetch finishes and emits `preview-cached` while remote race is still in
+  // flight, immediately adopt the zero-latency local disk asset. If remote already won, never flicker.
   useEffect(() => {
-    setCandidateIndex(0);
-    setLoaded(false);
-  }, [previewUrl]);
+    if (!cachedLocalUrl || resolvedRef.current) return;
+    resolvedRef.current = cachedLocalUrl;
+    setResolvedSrc(cachedLocalUrl);
+    setExhausted(false);
+  }, [cachedLocalUrl]);
 
-  const currentSrc = candidates[candidateIndex] ?? null;
-  const hasMoreMirrors = candidateIndex + 1 < candidates.length;
-
+  // Parallel wave race whenever no local cached URL has resolved yet
   useEffect(() => {
-    if (!currentSrc || loaded || !hasMoreMirrors || stallTimeoutMs <= 0) {
+    if (resolvedRef.current) {
       return;
     }
-    const timer = window.setTimeout(() => {
-      setCandidateIndex((prev) => (prev + 1 < candidates.length ? prev + 1 : prev));
-    }, stallTimeoutMs);
-    return () => window.clearTimeout(timer);
-  }, [currentSrc, loaded, hasMoreMirrors, stallTimeoutMs, candidates.length]);
+    if (cachedLocalUrl) {
+      resolvedRef.current = cachedLocalUrl;
+      setResolvedSrc(cachedLocalUrl);
+      setLoaded(false);
+      setExhausted(false);
+      return;
+    }
+    if (waves.length === 0) {
+      setResolvedSrc(null);
+      setLoaded(false);
+      setExhausted(true);
+      return;
+    }
+    if (waves.length === 1 && waves[0].length === 1) {
+      resolvedRef.current = waves[0][0];
+      setResolvedSrc(waves[0][0]);
+      setLoaded(false);
+      setExhausted(false);
+      return;
+    }
+
+    let cancelled = false;
+    setExhausted(false);
+
+    const activeImgs: HTMLImageElement[] = [];
+    const timers: number[] = [];
+
+    const cleanupWave = () => {
+      for (const id of timers) window.clearTimeout(id);
+      timers.length = 0;
+      for (const im of activeImgs) {
+        im.onload = null;
+        im.onerror = null;
+        im.src = "";
+      }
+      activeImgs.length = 0;
+    };
+
+    const runWave = (waveIdx: number) => {
+      if (cancelled || resolvedRef.current) return;
+      if (waveIdx >= waves.length) {
+        setExhausted(true);
+        return;
+      }
+      const urls = waves[waveIdx];
+      let settled = false;
+      let failedCount = 0;
+
+      const advance = () => {
+        if (settled || cancelled || resolvedRef.current) return;
+        settled = true;
+        cleanupWave();
+        runWave(waveIdx + 1);
+      };
+
+      const win = (winnerUrl: string) => {
+        if (settled || cancelled || resolvedRef.current) return;
+        settled = true;
+        cleanupWave();
+        resolvedRef.current = winnerUrl;
+        setResolvedSrc(winnerUrl);
+      };
+
+      if (waveIdx + 1 < waves.length && waveTimeoutMs > 0) {
+        timers.push(window.setTimeout(advance, waveTimeoutMs));
+      }
+
+      for (const url of urls) {
+        const probe = new Image();
+        probe.decoding = "async";
+        probe.onload = () => win(url);
+        probe.onerror = () => {
+          failedCount += 1;
+          if (failedCount >= urls.length) {
+            advance();
+          }
+        };
+        activeImgs.push(probe);
+        probe.src = url;
+      }
+    };
+
+    runWave(0);
+
+    return () => {
+      cancelled = true;
+      cleanupWave();
+    };
+  }, [previewUrl, cachedLocalUrl, waves, waveTimeoutMs]);
 
   const fallbackBg =
     FALLBACK_GRADIENTS[packId] ??
@@ -55,24 +147,23 @@ export function PackPreviewImage({
       className={`relative w-full h-full overflow-hidden flex items-center justify-center ${className}`}
       style={{ background: fallbackBg }}
     >
-      {/* Ambient placeholder title while loading or if completely offline */}
       <div
         className={`pointer-events-none select-none flex flex-col items-center gap-1.5 transition-opacity duration-200 ${
           loaded ? "opacity-0" : "opacity-100"
         }`}
       >
         <span className="text-[17px] font-bold tracking-wide text-white/82">{name}</span>
-        {currentSrc && (
+        {!exhausted && (
           <span className="text-[10.5px] tracking-wider text-white/48 animate-pulse">
             预览加载中…
           </span>
         )}
       </div>
 
-      {currentSrc && (
+      {resolvedSrc && (
         <img
-          key={currentSrc}
-          src={currentSrc}
+          key={resolvedSrc}
+          src={resolvedSrc}
           alt={name}
           loading="eager"
           decoding="async"
@@ -80,7 +171,12 @@ export function PackPreviewImage({
           onLoad={() => setLoaded(true)}
           onError={() => {
             setLoaded(false);
-            setCandidateIndex((prev) => prev + 1);
+            if (resolvedSrc === cachedLocalUrl && waves[0]?.[0]) {
+              resolvedRef.current = waves[0][0];
+              setResolvedSrc(waves[0][0]);
+            } else {
+              setExhausted(true);
+            }
           }}
           className={`absolute inset-0 w-full h-full object-cover transition-all duration-200 ease-out ${
             loaded ? "opacity-100 scale-100" : "opacity-0 scale-[1.015]"

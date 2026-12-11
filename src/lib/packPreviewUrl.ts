@@ -157,18 +157,72 @@ export function buildPreviewCandidateUrls(rawUrl?: string | null): string[] {
   const [, owner, repo, gitRef, filePath] = ghMatch;
   const out: string[] = [];
 
+  pushUnique(out, `https://raw.githubusercontent.com/${owner}/${repo}/${gitRef}/${filePath}`);
   for (const host of CDN_HOSTS) {
     pushUnique(out, `https://${host}/gh/${owner}/${repo}@${gitRef}/${filePath}`);
   }
-  pushUnique(out, `https://raw.githubusercontent.com/${owner}/${repo}/${gitRef}/${filePath}`);
 
   // If a lightweight `-thumb.webp` is not yet live on remote/mirror, fall back to legacy `-preview.jpg`
   if (filePath.endsWith("-thumb.webp")) {
     const legacyPath = filePath.replace(/-thumb\.webp$/, "-preview.jpg");
-    pushUnique(out, `https://fastly.jsdelivr.net/gh/${owner}/${repo}@${gitRef}/${legacyPath}`);
-    pushUnique(out, `https://gcore.jsdelivr.net/gh/${owner}/${repo}@${gitRef}/${legacyPath}`);
     pushUnique(out, `https://raw.githubusercontent.com/${owner}/${repo}/${gitRef}/${legacyPath}`);
+    pushUnique(out, `https://fastly.jsdelivr.net/gh/${owner}/${repo}@${gitRef}/${legacyPath}`);
   }
 
   return out;
+}
+
+/**
+ * Groups candidate URLs into parallel race waves so neither proxied users (where raw GitHub
+ * is fastest) nor direct mainland users (where jsDelivr Fastly/Gcore is reachable) pay
+ * serial fallback latency.
+ *
+ * - Wave 1 (simultaneous race): `[raw.githubusercontent.com, fastly.jsdelivr.net]`
+ * - Wave 2 (simultaneous race): `[gcore.jsdelivr.net, cdn.jsdelivr.net]`
+ * - Wave 3 (optional legacy jpg fallback): `[raw legacy jpg, fastly legacy jpg]`
+ * - Local/custom URLs: single wave `[[url]]`.
+ */
+export function buildPreviewRaceWaves(rawUrl?: string | null): string[][] {
+  const url = (rawUrl ?? "").trim();
+  if (!url || /[\u0000-\u001f\u007f]/.test(url)) {
+    return [];
+  }
+  if (
+    url.startsWith("/") ||
+    url.startsWith("vetropack://") ||
+    url.startsWith("http://vetropack.localhost/") ||
+    url.startsWith("https://vetropack.localhost/") ||
+    url.startsWith("data:image/") ||
+    url.startsWith("blob:") ||
+    url.startsWith("http://127.0.0.1") ||
+    url.startsWith("http://localhost")
+  ) {
+    return [[url]];
+  }
+  if (!url.startsWith("https://")) {
+    return [];
+  }
+  const ghMatch = RAW_GH_RE.exec(url) ?? JSDELIVR_GH_RE.exec(url);
+  if (!ghMatch) {
+    return [[url]];
+  }
+  const [, owner, repo, gitRef, filePath] = ghMatch;
+  const waves: string[][] = [
+    [
+      `https://raw.githubusercontent.com/${owner}/${repo}/${gitRef}/${filePath}`,
+      `https://fastly.jsdelivr.net/gh/${owner}/${repo}@${gitRef}/${filePath}`,
+    ],
+    [
+      `https://gcore.jsdelivr.net/gh/${owner}/${repo}@${gitRef}/${filePath}`,
+      `https://cdn.jsdelivr.net/gh/${owner}/${repo}@${gitRef}/${filePath}`,
+    ],
+  ];
+  if (filePath.endsWith("-thumb.webp")) {
+    const legacyPath = filePath.replace(/-thumb\.webp$/, "-preview.jpg");
+    waves.push([
+      `https://raw.githubusercontent.com/${owner}/${repo}/${gitRef}/${legacyPath}`,
+      `https://fastly.jsdelivr.net/gh/${owner}/${repo}@${gitRef}/${legacyPath}`,
+    ]);
+  }
+  return waves;
 }

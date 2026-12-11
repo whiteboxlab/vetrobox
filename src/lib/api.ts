@@ -255,7 +255,7 @@ function recomputePreviewRollover(s: BootstrapPayload): void {
   ).length;
 }
 
-function buildPackStreamUrl(packId: string, relPath?: string | null): string | undefined {
+export function buildPackStreamUrl(packId: string, relPath?: string | null): string | undefined {
   if (!relPath) return undefined;
   const cleanRel = relPath
     .replace(/\\/g, "/")
@@ -1177,6 +1177,17 @@ export const api = {
     st.clients = st.clients.filter((c) => c.id !== id);
     previewAiStatus = cloneState(st);
     return st;
+  },
+
+  async listCachedPreviews(): Promise<string[]> {
+    if (isTauri()) {
+      try {
+        return await tauriInvoke<string[]>("list_cached_previews");
+      } catch {
+        return [];
+      }
+    }
+    return [];
   },
 
   async fetchPackRegistry(registryUrl?: string): Promise<RegistryManifest> {
