@@ -16,6 +16,38 @@ use vetrobox_core::pack::{
 pub const DEFAULT_REGISTRY_URL: &str =
     "https://raw.githubusercontent.com/whiteboxlab/vetrobox-packs/main/registry.json";
 
+const MAX_REGISTRY_JSON_BYTES: usize = 2 * 1024 * 1024;
+
+/// Expand a GitHub `raw.githubusercontent.com` URL into fast multi-CDN race candidates
+/// (Fastly / Gcore / jsDelivr main + original GitHub raw fallback).
+/// Custom domains and localhost URLs are returned verbatim as a single entry.
+pub fn build_registry_candidate_urls(raw_url: &str) -> Vec<String> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if let Some(rest) = trimmed.strip_prefix("https://raw.githubusercontent.com/") {
+        let mut parts = rest.splitn(4, '/');
+        if let (Some(owner), Some(repo), Some(git_ref), Some(file_path)) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        {
+            if !owner.is_empty()
+                && !repo.is_empty()
+                && !git_ref.is_empty()
+                && !file_path.is_empty()
+            {
+                return vec![
+                    format!("https://fastly.jsdelivr.net/gh/{owner}/{repo}@{git_ref}/{file_path}"),
+                    format!("https://gcore.jsdelivr.net/gh/{owner}/{repo}@{git_ref}/{file_path}"),
+                    format!("https://cdn.jsdelivr.net/gh/{owner}/{repo}@{git_ref}/{file_path}"),
+                    trimmed.to_string(),
+                ];
+            }
+        }
+    }
+    vec![trimmed.to_string()]
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RegistryPackEntry {
     pub id: String,
@@ -138,6 +170,100 @@ pub fn compute_file_sha256(path: &Path) -> std::result::Result<String, String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
+fn run_curl_fetch_text(
+    url: &str,
+    connect_timeout_secs: u64,
+    max_time_secs: u64,
+) -> std::result::Result<String, String> {
+    let safe_url = validate_remote_url(url)?;
+    let curl_bin = if cfg!(target_os = "windows") {
+        "curl.exe"
+    } else {
+        "curl"
+    };
+    let mut cmd = std::process::Command::new(curl_bin);
+    cmd.args([
+        "-fsSL",
+        "--compressed",
+        "--connect-timeout",
+        &connect_timeout_secs.to_string(),
+        "--max-time",
+        &max_time_secs.to_string(),
+        &safe_url,
+    ]);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = cmd
+        .output()
+        .map_err(|e| format!("无法调用系统下载器 ({curl_bin})：{e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            format!("下载失败（退出码 {:?}）", out.status.code())
+        } else {
+            format!("下载失败：{stderr}")
+        });
+    }
+    if out.stdout.len() > MAX_REGISTRY_JSON_BYTES {
+        return Err("扩展包清单体积超过安全上限（2 MB）".to_string());
+    }
+    String::from_utf8(out.stdout).map_err(|e| format!("扩展包清单编码无效：{e}"))
+}
+
+fn parse_registry_manifest(
+    raw: &str,
+    packs_root: &Path,
+) -> std::result::Result<RegistryManifest, String> {
+    let mut manifest: RegistryManifest =
+        serde_json::from_str(raw).map_err(|e| format!("扩展包清单 JSON 格式无效：{e}"))?;
+    for entry in &mut manifest.packs {
+        entry.installed = packs_root.join(&entry.id).join("pack.json").is_file();
+    }
+    Ok(manifest)
+}
+
+pub fn fetch_registry_from_candidates(
+    candidates: &[String],
+    packs_root: &Path,
+) -> std::result::Result<RegistryManifest, String> {
+    if candidates.is_empty() {
+        return Err("下载地址格式无效".to_string());
+    }
+    if candidates.len() == 1 {
+        let raw = run_curl_fetch_text(&candidates[0], 10, 18)?;
+        return parse_registry_manifest(&raw, packs_root);
+    }
+
+    // Parallel multi-CDN race: the first endpoint returning a valid manifest JSON wins immediately.
+    let (tx, rx) = std::sync::mpsc::channel::<std::result::Result<RegistryManifest, String>>();
+    let total = candidates.len();
+    for url in candidates {
+        let tx = tx.clone();
+        let url = url.clone();
+        let packs_dir = packs_root.to_path_buf();
+        std::thread::spawn(move || {
+            let res = run_curl_fetch_text(&url, 6, 12)
+                .and_then(|raw| parse_registry_manifest(&raw, &packs_dir));
+            let _ = tx.send(res);
+        });
+    }
+    drop(tx);
+
+    let mut last_err = "扩展包清单拉取失败".to_string();
+    for _ in 0..total {
+        match rx.recv() {
+            Ok(Ok(manifest)) => return Ok(manifest),
+            Ok(Err(e)) => last_err = e,
+            Err(_) => break,
+        }
+    }
+    Err(last_err)
+}
+
 pub fn fetch_registry(
     registry_url: Option<&str>,
     packs_root: &Path,
@@ -146,21 +272,8 @@ pub fn fetch_registry(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(DEFAULT_REGISTRY_URL);
-    let tmp_path = std::env::temp_dir().join(format!("vetrobox-reg-{}.json", uuid::Uuid::now_v7()));
-    let dl = run_curl_download(url, &tmp_path, 20);
-    if let Err(e) = dl {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(e);
-    }
-    let text = std::fs::read_to_string(&tmp_path).map_err(|e| e.to_string());
-    let _ = std::fs::remove_file(&tmp_path);
-    let raw = text?;
-    let mut manifest: RegistryManifest =
-        serde_json::from_str(&raw).map_err(|e| format!("扩展包清单 JSON 格式无效：{e}"))?;
-    for entry in &mut manifest.packs {
-        entry.installed = packs_root.join(&entry.id).join("pack.json").is_file();
-    }
-    Ok(manifest)
+    let candidates = build_registry_candidate_urls(url);
+    fetch_registry_from_candidates(&candidates, packs_root)
 }
 
 /// Atomically validate (VetroPack v2) and extract a `.zip` pack into `packs_root/<pack_id>`.
@@ -380,6 +493,111 @@ mod tests {
         assert!(packs.join("sample").join("chibi.png").is_file());
 
         let _ = handle.join();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn registry_candidate_urls_expand_github_raw_and_keep_custom_verbatim() {
+        let expanded = build_registry_candidate_urls(DEFAULT_REGISTRY_URL);
+        assert_eq!(expanded.len(), 4);
+        assert_eq!(
+            expanded[0],
+            "https://fastly.jsdelivr.net/gh/whiteboxlab/vetrobox-packs@main/registry.json"
+        );
+        assert_eq!(
+            expanded[1],
+            "https://gcore.jsdelivr.net/gh/whiteboxlab/vetrobox-packs@main/registry.json"
+        );
+        assert_eq!(
+            expanded[2],
+            "https://cdn.jsdelivr.net/gh/whiteboxlab/vetrobox-packs@main/registry.json"
+        );
+        assert_eq!(expanded[3], DEFAULT_REGISTRY_URL);
+
+        // Custom domains & localhost must NEVER be rewritten
+        assert_eq!(
+            build_registry_candidate_urls("https://packs.example.com/registry.json"),
+            vec!["https://packs.example.com/registry.json".to_string()]
+        );
+        assert_eq!(
+            build_registry_candidate_urls("http://127.0.0.1:18888/registry.json"),
+            vec!["http://127.0.0.1:18888/registry.json".to_string()]
+        );
+        assert!(build_registry_candidate_urls("   ").is_empty());
+    }
+
+    #[test]
+    fn multi_cdn_race_wins_immediately_when_other_endpoints_fail_or_stall() {
+        let tmp = std::env::temp_dir().join(format!("vetrobox-race-{}", uuid::Uuid::now_v7()));
+        let packs = tmp.join("packs");
+        std::fs::create_dir_all(&packs).unwrap();
+
+        // Endpoint 1: returns HTTP 500 error immediately
+        let l_err = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr_err = l_err.local_addr().unwrap();
+        let h_err = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = l_err.accept() {
+                let mut buf = [0u8; 512];
+                let _ = s.read(&mut buf);
+                let _ = s.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 4\r\nConnection: close\r\n\r\nfail");
+                let _ = s.flush();
+            }
+        });
+
+        // Endpoint 2: stalls for 3 seconds before answering (simulating throttled GitHub raw)
+        let l_slow = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr_slow = l_slow.local_addr().unwrap();
+        let h_slow = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = l_slow.accept() {
+                let mut buf = [0u8; 512];
+                let _ = s.read(&mut buf);
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+                let _ = s.flush();
+            }
+        });
+
+        // Endpoint 3: fast healthy CDN mirror returning valid manifest JSON immediately
+        let l_fast = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr_fast = l_fast.local_addr().unwrap();
+        let body = br#"{"schema_version":2,"registry_name":"FastMirror","license_notice":"CC","packs":[{"id":"dafeiyu","name":"dafeiyu","version":"2.0.0","download_url":"https://example.com/a.zip"}]}"#;
+        let h_fast = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = l_fast.accept() {
+                let mut buf = [0u8; 512];
+                let _ = s.read(&mut buf);
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = s.write_all(header.as_bytes());
+                let _ = s.write_all(body);
+                let _ = s.flush();
+            }
+        });
+
+        let candidates = vec![
+            format!("http://{addr_err}/registry.json"),
+            format!("http://{addr_slow}/registry.json"),
+            format!("http://{addr_fast}/registry.json"),
+        ];
+
+        let t0 = std::time::Instant::now();
+        let manifest = fetch_registry_from_candidates(&candidates, &packs).unwrap();
+        let elapsed = t0.elapsed();
+
+        assert_eq!(manifest.registry_name, "FastMirror");
+        assert_eq!(manifest.packs.len(), 1);
+        assert_eq!(manifest.packs[0].id, "dafeiyu");
+        // Must NOT wait for the 3-second stalled endpoint!
+        assert!(
+            elapsed < std::time::Duration::from_millis(2000),
+            "expected race to return immediately via fast endpoint, took {:?}",
+            elapsed
+        );
+
+        let _ = h_err.join();
+        let _ = h_fast.join();
+        drop(h_slow);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

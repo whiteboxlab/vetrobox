@@ -27,6 +27,11 @@ import {
 import { PetSignalRouter } from "../signalRouter";
 import { AGENTS_RULE_SNIPPET } from "../aiPrompts";
 import { shouldShowWelcomeOnboarding, summarizeOnboardingAi } from "../onboardingLogic";
+import {
+  buildPreviewCandidateUrls,
+  createSeedRegistryManifest,
+  DEFAULT_OFFICIAL_REGISTRY_MANIFEST,
+} from "../packPreviewUrl";
 import { computeBlurStageParams, computeGaussianTap5 } from "../webglWallpaper";
 import type { PetPack, ReminderPayload, SignalRecord } from "../types";
 
@@ -613,5 +618,56 @@ describe("First-Launch Welcome Onboarding Gate & AI Summary", () => {
       detectedPendingTargets: [],
       detectedLabels: [],
     });
+  });
+
+  it("buildPreviewCandidateUrls expands GitHub raw into multi-CDN priority chain + legacy jpg fallback", () => {
+    const urls = buildPreviewCandidateUrls(
+      "https://raw.githubusercontent.com/whiteboxlab/vetrobox-packs/main/previews/dafeiyu-thumb.webp",
+    );
+    expect(urls[0]).toBe(
+      "https://fastly.jsdelivr.net/gh/whiteboxlab/vetrobox-packs@main/previews/dafeiyu-thumb.webp",
+    );
+    expect(urls[1]).toBe(
+      "https://gcore.jsdelivr.net/gh/whiteboxlab/vetrobox-packs@main/previews/dafeiyu-thumb.webp",
+    );
+    expect(urls[2]).toBe(
+      "https://cdn.jsdelivr.net/gh/whiteboxlab/vetrobox-packs@main/previews/dafeiyu-thumb.webp",
+    );
+    expect(urls[3]).toBe(
+      "https://raw.githubusercontent.com/whiteboxlab/vetrobox-packs/main/previews/dafeiyu-thumb.webp",
+    );
+    // Legacy -preview.jpg fallback appended for resilience before/during mirror sync
+    expect(urls).toContain(
+      "https://fastly.jsdelivr.net/gh/whiteboxlab/vetrobox-packs@main/previews/dafeiyu-preview.jpg",
+    );
+    expect(urls).toContain(
+      "https://raw.githubusercontent.com/whiteboxlab/vetrobox-packs/main/previews/dafeiyu-preview.jpg",
+    );
+
+    // Local preview paths stay untouched
+    expect(buildPreviewCandidateUrls("/local-packs/dafeiyu/bg_v6.webp")).toEqual([
+      "/local-packs/dafeiyu/bg_v6.webp",
+    ]);
+    expect(buildPreviewCandidateUrls("vetropack://dafeiyu/bg.webp")).toEqual([
+      "vetropack://dafeiyu/bg.webp",
+    ]);
+
+    // Unsafe / malformed URLs are strictly blocked
+    expect(buildPreviewCandidateUrls("javascript:alert(1)")).toEqual([]);
+    expect(buildPreviewCandidateUrls("file:///C:/Windows/win.ini")).toEqual([]);
+    expect(buildPreviewCandidateUrls("http://evil.example.com/a.webp")).toEqual([]);
+    expect(buildPreviewCandidateUrls("https://example.com/ok\r\nX-Injected: 1")).toEqual([]);
+  });
+
+  it("DEFAULT_OFFICIAL_REGISTRY_MANIFEST is pure-text metadata (0 embedded images) with valid SHA-256 hashes", () => {
+    expect(DEFAULT_OFFICIAL_REGISTRY_MANIFEST.packs).toHaveLength(4);
+    for (const p of DEFAULT_OFFICIAL_REGISTRY_MANIFEST.packs) {
+      expect(p.sha256).toMatch(/^[a-f0-9]{64}$/);
+      expect(p.preview_url).toMatch(/^https:\/\/raw\.githubusercontent\.com\/.*-thumb\.webp$/);
+      expect(p.download_url).toMatch(/^https:\/\/github\.com\/whiteboxlab\/vetrobox-packs\/releases\//);
+    }
+    const seeded = createSeedRegistryManifest(new Set(["hajimi"]));
+    expect(seeded.packs.find((p) => p.id === "hajimi")?.installed).toBe(true);
+    expect(seeded.packs.find((p) => p.id === "dafeiyu")?.installed).toBe(false);
   });
 });

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bot,
   Check,
@@ -8,9 +8,10 @@ import {
   Sparkles,
   X,
 } from "lucide-react";
-import { api } from "../lib/api";
+import { api, isTauri } from "../lib/api";
 import { COPY_BUTTON_META, INSTALL_AGENTS_RULE_PROMPT } from "../lib/aiPrompts";
 import { summarizeOnboardingAi } from "../lib/onboardingLogic";
+import { createSeedRegistryManifest } from "../lib/packPreviewUrl";
 import type {
   AiIntegrationStatus,
   PetPack,
@@ -19,6 +20,7 @@ import type {
 } from "../lib/types";
 import { AgentIcon } from "./AgentIcon";
 import { CopyPromptButton } from "./CopyPromptButton";
+import { PackPreviewImage } from "./PackPreviewImage";
 import { PrismMark } from "./PrismOrb";
 
 export interface WelcomeOnboardingModalProps {
@@ -35,12 +37,22 @@ export interface WelcomeOnboardingModalProps {
   onComplete: () => void;
 }
 
-const FALLBACK_GRADIENTS: Record<string, string> = {
-  dafeiyu: "linear-gradient(135deg, rgba(24,52,82,0.88), rgba(16,32,54,0.92))",
-  hajimi: "linear-gradient(135deg, rgba(54,36,84,0.88), rgba(26,22,46,0.92))",
-  daxiaojie: "linear-gradient(135deg, rgba(78,48,26,0.88), rgba(38,24,18,0.92))",
-  xiaobailong: "linear-gradient(135deg, rgba(48,44,86,0.88), rgba(22,24,42,0.92))",
-};
+function injectPackCdnPreconnect() {
+  if (typeof document === "undefined" || !document.head) return;
+  if (document.head.querySelector("link[data-vetrobox-pack-preconnect]")) return;
+  const links: Array<{ rel: string; href: string; crossOrigin?: string }> = [
+    { rel: "preconnect", href: "https://fastly.jsdelivr.net", crossOrigin: "anonymous" },
+    { rel: "dns-prefetch", href: "https://gcore.jsdelivr.net" },
+  ];
+  for (const cfg of links) {
+    const el = document.createElement("link");
+    el.rel = cfg.rel;
+    el.href = cfg.href;
+    if (cfg.crossOrigin) el.crossOrigin = cfg.crossOrigin;
+    el.dataset.vetroboxPackPreconnect = "1";
+    document.head.appendChild(el);
+  }
+}
 
 export function WelcomeOnboardingModal({
   open,
@@ -55,11 +67,14 @@ export function WelcomeOnboardingModal({
   onError,
   onComplete,
 }: WelcomeOnboardingModalProps) {
-  const [registry, setRegistry] = useState<RegistryManifest | null>(null);
+  const installedIds = useMemo(() => new Set(packs.map((p) => p.id)), [packs]);
+  const [registry, setRegistry] = useState<RegistryManifest | null>(() =>
+    isTauri() ? createSeedRegistryManifest(installedIds) : null,
+  );
   const [loadingReg, setLoadingReg] = useState(false);
   const [regError, setRegError] = useState<string | null>(null);
+  const attemptedAutoSyncRef = useRef(false);
   const [busyPackId, setBusyPackId] = useState<string | null>(null);
-  const [brokenPreviews, setBrokenPreviews] = useState<Record<string, boolean>>({});
 
   const loadRegistry = useCallback(async () => {
     setLoadingReg(true);
@@ -76,10 +91,14 @@ export function WelcomeOnboardingModal({
 
   useEffect(() => {
     if (!open) return;
-    if (!registry && !loadingReg) {
+    if (isTauri()) {
+      injectPackCdnPreconnect();
+    }
+    if (!attemptedAutoSyncRef.current) {
+      attemptedAutoSyncRef.current = true;
       void loadRegistry();
     }
-  }, [open, registry, loadingReg, loadRegistry]);
+  }, [open, loadRegistry]);
 
   useEffect(() => {
     if (!open) return;
@@ -93,7 +112,6 @@ export function WelcomeOnboardingModal({
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onComplete]);
 
-  const installedIds = useMemo(() => new Set(packs.map((p) => p.id)), [packs]);
   const aiSummary = useMemo(() => summarizeOnboardingAi(aiStatus), [aiStatus]);
 
   if (!open) return null;
@@ -164,15 +182,22 @@ export function WelcomeOnboardingModal({
                   可选 · CC BY-NC-SA 4.0 个人非商用
                 </span>
               </div>
-              <button
-                type="button"
-                disabled={loadingReg}
-                onClick={() => void loadRegistry()}
-                className="h-7 px-2.5 rounded-lg inline-flex items-center gap-1 text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] bg-[var(--glass-surface-soft)] border border-[var(--hairline)] hover:bg-[var(--glass-surface-hover)] cursor-pointer disabled:opacity-50 whitespace-nowrap"
-              >
-                <RefreshCw className={`w-3 h-3 ${loadingReg ? "animate-spin" : ""}`} />
-                刷新清单
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {regError && registry && (
+                  <span className="text-[11px] text-[var(--text-muted)]">
+                    远端暂不可达，已显示内置目录
+                  </span>
+                )}
+                <button
+                  type="button"
+                  disabled={loadingReg}
+                  onClick={() => void loadRegistry()}
+                  className="h-7 px-2.5 rounded-lg inline-flex items-center gap-1 text-[11.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] bg-[var(--glass-surface-soft)] border border-[var(--hairline)] hover:bg-[var(--glass-surface-hover)] cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  <RefreshCw className={`w-3 h-3 ${loadingReg ? "animate-spin" : ""}`} />
+                  刷新清单
+                </button>
+              </div>
             </div>
 
             {loadingReg && !registry ? (
@@ -184,7 +209,7 @@ export function WelcomeOnboardingModal({
                   />
                 ))}
               </div>
-            ) : regError ? (
+            ) : regError && !registry ? (
               <div className="rounded-2xl p-4 bg-[var(--glass-surface-soft)] border border-[var(--hairline)] flex items-center justify-between gap-3 flex-wrap">
                 <div className="text-[12.5px] text-[var(--text-secondary)]">
                   暂时连不上 GitHub 社区清单（不影响主程序使用，稍后可在「设置 → 外观与桌宠」随时下载）。
@@ -203,7 +228,6 @@ export function WelcomeOnboardingModal({
                   const isInstalled = installedIds.has(rp.id) || rp.installed;
                   const isActive = activePackId === rp.id;
                   const isBusy = busyPackId === rp.id;
-                  const imgBroken = Boolean(brokenPreviews[rp.id]) || !rp.preview_url;
 
                   return (
                     <div
@@ -214,31 +238,13 @@ export function WelcomeOnboardingModal({
                           : "bg-[var(--glass-surface-soft)] border-[var(--hairline)] hover:border-[var(--hairline-strong)]"
                       }`}
                     >
-                      <div
-                        className="relative aspect-[16/9] w-full overflow-hidden flex items-center justify-center"
-                        style={{
-                          background:
-                            FALLBACK_GRADIENTS[rp.id] ??
-                            "linear-gradient(135deg, rgba(30,36,48,0.88), rgba(16,18,24,0.92))",
-                        }}
-                      >
-                        {!imgBroken && rp.preview_url ? (
-                          <img
-                            src={rp.preview_url}
-                            alt={rp.name}
-                            loading="eager"
-                            decoding="async"
-                            onError={() =>
-                              setBrokenPreviews((prev) => ({ ...prev, [rp.id]: true }))
-                            }
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          <span className="text-[18px] font-bold tracking-wide text-white/85">
-                            {rp.name}
-                          </span>
-                        )}
-                        <div className="absolute top-2 right-2 flex items-center gap-1">
+                      <div className="relative aspect-[16/9] w-full overflow-hidden">
+                        <PackPreviewImage
+                          packId={rp.id}
+                          name={rp.name}
+                          previewUrl={rp.preview_url}
+                        />
+                        <div className="absolute top-2 right-2 z-10 flex items-center gap-1">
                           {rp.size_mb > 0 && (
                             <span className="px-2 py-0.5 rounded-md text-[11px] font-mono tabular bg-[#0e1015]/82 text-white border border-white/18">
                               {rp.size_mb.toFixed(1)} MB
