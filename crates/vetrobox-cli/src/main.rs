@@ -736,7 +736,7 @@ fn run(cli: Cli) -> Result<()> {
                 for d in &dailies {
                     let sid = short_tail_id(&d.item.id);
                     let hh = d.item.recurrence.as_ref().and_then(|r| r.start_hhmm.as_deref()).unwrap_or("随时");
-                    println!("{sid}  [{:<11}]  {:<5}  连胜 {:>2}天  {}", d.occurrence.status.as_str(), hh, d.current_streak, d.item.title);
+                    println!("{sid}  [{:<11}]  {:<5}  连续打卡 {:>2}天  {}", d.occurrence.status.as_str(), hh, d.current_streak, d.item.title);
                 }
                 if !untimed.is_empty() {
                     println!("\n[不限时任务 ({})]", untimed.len());
@@ -835,7 +835,7 @@ fn run(cli: Cli) -> Result<()> {
                     println!("=== 每日任务 ({}) ===", roll.logical_today);
                     for d in &dailies {
                         let hh = d.item.recurrence.as_ref().and_then(|r| r.start_hhmm.as_deref()).unwrap_or("随时");
-                        println!("{}  [{:<11}]  {:<5}  连胜 {:>2}天  {}", short_tail_id(&d.item.id), d.occurrence.status.as_str(), hh, d.current_streak, d.item.title);
+                        println!("{}  [{:<11}]  {:<5}  连续打卡 {:>2}天  {}", short_tail_id(&d.item.id), d.occurrence.status.as_str(), hh, d.current_streak, d.item.title);
                     }
                 }
             }

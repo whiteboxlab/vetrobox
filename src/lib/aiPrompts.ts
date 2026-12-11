@@ -80,135 +80,23 @@ export const COPY_BUTTON_META = {
 } as const satisfies Record<string, CopyButtonMeta>;
 
 /**
- * 规范 `--agent` 枚举表文本（与 VetroBox 内置 Agent 注册表保持一致）。
- * 提醒 AI：填的是当前运行的客户端/工具（harness）规范 slug，绝不是模型名。
- */
-const AGENT_SLUG_TABLE_MD = [
-  "- 优先以本机 `vb agents --json` 返回的规范 `slug` 为准；只能填你当前所在的客户端/工具（harness 或 ADE）名，**绝不要填模型名**（不要传 `claude-3.7`、`gpt-5`、`gemini-2.5-pro`、`deepseek-r1`、`qwen-max` 这类模型名）。",
-  "- 海外主流编码 Agent（24 个）：",
-  "  - 共享 `~/.agents/skills/`（19 个）：`antigravity`（Antigravity / `agy` CLI）、`codex`（Codex 桌面/CLI/IDE）、`grok-build`（Grok Build，原 Cursor）、`devin`（Devin 桌面/CLI，原 Windsurf）、`github-copilot`（GitHub Copilot）、`gemini-cli`（Gemini CLI 企业版）、`opencode`（OpenCode）、`openclaw`（OpenClaw）、`pi`（Pi）、`zed`（Zed）、`cline`（Cline）、`kilo-code`（Kilo Code）、`goose`（Goose）、`crush`（Crush）、`droid`（Factory Droid）、`amp`（Amp）、`warp`（Warp）、`augment`（Augment Code）、`junie`（JetBrains Junie）",
-  "  - 独立目录（5 个）：`claude-code`（Claude Code）、`kiro`（Kiro）、`hermes`（Hermes Agent）、`openhands`（OpenHands）、`continue`（Continue）",
-  "- 国内主流编码与桌面 Agent（14 个）：",
-  "  - 共享 `~/.agents/skills/`（9 个）：`dsh`（DeepSeek Harness）、`kimi-code`（Kimi Code）、`minimax-code`（MiniMax Code / `mcode`）、`zcode`（ZCode）、`doubao`（豆包任务模式/CLI）、`qwen-code`（Qwen Code）、`qoder`（Qoder）、`qoder-cn`（Qoder CN，原通义灵码）、`comate`（文心快码 Comate）",
-  "  - 独立目录（5 个）：`trae`（TRAE）、`trae-cn`（TRAE CN）、`codebuddy`（CodeBuddy / 腾讯云代码助手）、`workbuddy`（WorkBuddy）、`codearts-agent`（华为云码道 CodeArts）",
-  "- 多 Agent 编排底座 ADE（6 个，复用底层 Agent 的 Skill，发任务时可独立填自己以显示对应图标）：",
-  "  - `orca`（Orca）、`t3-code`（T3 Code）、`mira`（Mira）、`conductor`（Conductor）、`paradev`（Paradev，原 Superset）、`vibe-kanban`（Vibe Kanban）",
-  "- 如果你当前运行的工具不在注册表内，传该工具简短的小写英文短名即可，依然不要填模型名。",
-].join("\n");
-
-/**
  * (b) AGENTS.md / CLAUDE.md / GEMINI.md 全局协作规则正文。
- * 写得足够具体可执行，不省字，不写空泛套话。
+ * 故意保持极简高信噪比：只保留每轮会话都必须常驻的基础行为约定，
+ * 完整命令、参数、角色包制作与子工作台细节全部按需查阅 `vetrobox` Skill。
  */
 export const AGENTS_RULE_SNIPPET = `## VetroBox 协作规则
 
-我本机装着桌面日程与任务工作台 VetroBox，你拥有命令行 \`vetrobox\`（短别名 \`vb\`）的完整读写权限。数据全部存在本地 SQLite，每次写入都会记入审计日志，改错了随时可以 \`vb undo\` 撤回。平时帮我记事项、查进度、改排期、拆步骤、管提醒，直接调 \`vb\` 命令处理，不要让我切回界面手动填。
+本机装着桌面日程与任务工作台 VetroBox，命令行 \`vetrobox\`（短别名 \`vb\`）。此处只保留每轮必须常驻的**主动触发时机**，不常用命令与完整参数一律翻 \`vetrobox\` Skill：
 
-### 1. 三个板块怎么选（加上灵感）
-把事情写进 VetroBox 前，先按下面标准归类，别乱放：
-- **待办（\`todo\`）**：只要有明确截止时间（\`--due\`），一律放待办。开始时间（\`--start\`）默认就是现在，现在就能动手的事不用额外填 \`--start\`；只有会议、面试、预约、定时提交，或者必须等某个时间点才能开始的事，才传未来的 \`--start\`。
-- **每日任务（\`--daily\`）**：每天或按固定星期重复的习惯或例行动作（比如英语听力、健身、定时巡检），按工作台配置的跨日切点（默认凌晨 03:00）自动刷新，昨天漏打的不会静默消失。有固定时间段的补 \`--start HH:MM\`（会排在前面），全天随时可做的不填 \`--start\`，工作日可加 \`--weekdays weekdays\`。
-- **不限时任务（\`--kind untimed\`）**：没有硬截止时间的事，必须明确选 \`--effort short\` 或 \`--effort long\`：
-  - \`--effort short\`（短期不限时）：一次坐下来就能做完的小事（几分钟到半小时，比如买日用品、看一篇文章、回一封邮件、清理几个旧文件），不需要跨天跟进。
-  - \`--effort long\`（长期不限时）：要跨好几天推进、拆成多个里程碑，或者中途要等外部审核/物流/对方回复的事（比如办证件、等平台过审、跨周代码重构）。这类任务尽量用多个 \`--step\` 拆出推进步骤。
-- **灵感（\`vb idea\`）**：还算不上正式任务的想法、点子、待验证念头，先记进灵感里，等确定要做了再用 \`vb idea promote\` 转成待办或不限时任务。
-
-### 2. 写入前先查重，读状态别靠猜
-- 新建或修改任务前，先跑 \`vb today --json --compact\`（或 \`vb list --search "<关键词>" --json --compact\`）扫一遍当前列表，确认没有重复项再写；已有同类任务就直接 \`vb edit\` / \`vb step add\` 更新，不要建两条一样的。
-- 列表查询一律带 \`--json --compact\`，减少无效输出。
-- 想知道我有没有办完某件事、或者办完后留了什么单号和结论，直接跑 \`vb show <id> --json\` 读取 \`completion_note\` 字段，不要靠猜，也不要让我把已经填进工作台的结果再复述一遍。
-
-### 3. 复杂任务顺手拆清楚
-- 超过两步的事情，或者需要我切浏览器/去线下办理的事情，建单时用多个 \`--step\` 拆出清晰清单，顺手把能帮我省事的上下文一起带上：\`--detail\` 写背景说明，\`--link "标题|https://..."\` 附直达链接，\`--path\` 附本地路径，\`--snippet "标签|内容"\` 附可直接复制的命令或表单文本，\`--cost\` 记费用，\`--material\` 记所需材料。
-
-### 4. 需要我拍板或长任务结束时，必须发非阻塞提醒
-- 下面两种情况，**立刻**调用 \`vb notify\` 让桌宠弹气泡叫我回来：
-  1. 你跑完了一个耗时超过 1 分钟的后台任务（构建、全量测试、打包、批量处理、长调研等），结果好了需要我看；
-  2. 你中途卡在需要我拍板、二选一、输入验证码/授权，或者需要我确认是否推送、发布、删除的节点。
-- 调用方式：
-  \`\`\`bash
-  vb --agent <规范slug> notify "<说清出了什么结果、需要我做什么>" --title "<简短标题>" --level warn --json
-  \`\`\`
-- 普通完成用 \`--level info\`，需要决策确认用 \`--level warn\`，出错卡死用 \`--level critical\`。
-- \`vb notify\` 是纯非阻塞通知，不写任务库，执行完瞬间返回，**发完就继续往下干或者直接结束本轮，不要阻塞干等**。
-
-### 5. \`--agent\` 只能填注册表规范 slug，不要填模型名
-- 所有写入、提醒和信号命令都带上 \`--agent <slug>\`（若环境变量 \`VETROBOX_AGENT\` 已配好可省）。
-${AGENT_SLUG_TABLE_MD}
-
-### 6. 全权限命令速查
-\`\`\`bash
-# 查看与检索（优先带 --json --compact）
-vb today --json --compact
-vb week --json --compact
-vb untimed --effort long --json --compact
-vb daily --json
-vb overdue --json
-vb list --bucket todo --search "关键词" --json --compact
-vb show <id前缀或完整id> --json
-vb agents --json
-vb agents --resolve "<原始名称>" --json
-
-# 新建三板块任务
-vb --agent <slug> add "任务标题" --due "tomorrow 20:00" --priority high --step "第一步" --link "文档|https://example.com" --json
-vb --agent <slug> add "产品评审会" --start "tomorrow 10:00" --due "tomorrow 11:00" --json
-vb --agent <slug> add "每日英语听力 30 分钟" --daily --start "08:00" --minutes 30 --json
-vb --agent <slug> add "整理报销发票" --kind untimed --effort short --json
-vb --agent <slug> add "办理海外开户与审核跟进" --kind untimed --effort long --step "提交材料" --step "等审核邮件" --json
-
-# 编辑、步骤、完成、顺延与撤回
-vb edit <id> --title "新标题" --due "+48h" --priority high --json
-vb edit <id> --kind untimed --effort long --clear-due --json
-vb step add <id> "补齐验收用例" --json
-vb step done <id> 1 --json
-vb step undone <id> 1 --json
-vb step rm <id> 2 --json
-vb done <id> --note "已办完，结果已存档" --json
-vb skip <id> --reason "临时改期" --json
-vb defer <id> --due "tomorrow 18:00" --json
-vb reopen <id> --json
-vb rm <id> --json
-vb undo --json
-
-# 灵感记录与转任务
-vb --agent <slug> idea add "周末给桌宠补一组夜间台词" --tag ux --json
-vb idea list --json
-vb idea edit <id> --content "更新后的想法" --pin true --json
-vb idea promote <id> --due "+24h" --json
-vb idea rm <id> --json
-
-# 并行专注计时（支持多任务同时计时与跨重启暂停）
-vb focus start <id> --json
-vb focus pause <session_or_item_id> --json
-vb focus resume <session_or_item_id> --json
-vb focus stop <session_or_item_id> --completed --note "已收尾" --json
-vb focus list --json
-
-# 桌宠非阻塞提醒、随手说话与提醒引擎 / 语句库管理
-vb --agent <slug> notify "全量构建和测试都绿了，回来确认要不要打 tag" --title "等你拍板" --level warn --json
-vb pet say "这段代码跑通啦，记得起身活动一下" --mood idle --json
-vb pet random --category idle_chatter --json
-vb reminder list --json
-vb reminder set before_due --enabled true --json
-vb reminder test before_due --json
-vb phrase list --persona <pack_id> --json
-vb phrase add --category idle_chatter --persona <pack_id> --mood idle "今天进度挺顺的，喝口水歇一分钟" --json
-vb phrase edit <phrase_id> "修改后的台词" --mood remind --json
-vb phrase rm <phrase_id> --json
-vb phrase reset --persona <pack_id> --category idle_chatter --json
-vb pack list --json
-vb pack validate ./my-pack --strict --json
-vb pack install ./my-pack --activate --json
-
-# 设置、统计、复盘、审计与子工作台
-vb config get --json
-vb config set --rollover-hour 4 --theme obsidian --json
-vb stats --range 7 --json
-vb review --range 7 --json
-vb audit --limit 20 --json
-vb mod list --json
-vb mod <id> help --json
-\`\`\`
+1. **给我派了需要我本人去办的活 → 主动写进任务库，别只在聊天里口头交代**：
+   - **什么时候必须执行**：凡是要我离开聊天框去做的现实动作（注册、实名认证、开沙箱/申请 Key、付款、办证件、装软件、手工验收、回填配置/单号等），先 \`vb today --json --compact\` 查重，无重复则立刻 \`vb add\` 建单，并附关键 \`--step\` / \`--link\` / \`--snippet\`。
+   - **怎么归类**：无硬截止且一次能做完的小事 → **不限时 · 短期**（\`vb add\` 不传 \`--due\` 默认即落此，也可显式 \`--kind untimed --effort short\`）；跨多天或等外部审核 → \`--effort long\`；有硬死线 → 传 \`--due\` 进待办；重复例行 → \`--daily\`；随手点子 → \`vb idea add\`。
+   - 示例：\`vb --agent <工具slug> add "开通沙箱并回填密钥" --kind untimed --effort short --step "注册账号" --step "创建沙箱" --json\`
+2. **长任务跑完或卡在等你拍板 → 立刻发 \`vb notify\` 叫人（不写任务库）**：
+   - **什么时候必须执行**：① 耗时 >1 分钟的构建/测试/打包/调研跑完需要我看；② 卡在二选一、验证码或确认 push/发版/删除。
+   - 命令：\`vb --agent <工具slug> notify "<结果与需要我做什么>" --title "<短标题>" --level warn --json\`（普通完成 \`info\`，待确认 \`warn\`，阻塞报错 \`critical\`；发完继续干或结束本轮，绝不干等）。
+3. **跟进我办完的事 → 主动查库别靠猜**：跑 \`vb show <id> --json\` 读 \`completion_note\` 拿单号和结论。
+4. **身份与进阶操作**：\`--agent\` 只填工具名（如 \`claude-code\` / \`codex\` / \`antigravity\` / \`opencode\` / \`dsh\` / \`trae\` / \`orca\`），绝不填模型名；改排期、计时、提醒、台词、做角色包（\`vb pack\`）和子工作台（\`vb mod\`）一律先翻 \`vetrobox\` Skill，不靠记忆猜参数。
 `;
 
 /**

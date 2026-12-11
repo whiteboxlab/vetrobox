@@ -25,6 +25,7 @@ import {
   resolvePackMediaForMood,
 } from "../reminderLogic";
 import { PetSignalRouter } from "../signalRouter";
+import { AGENTS_RULE_SNIPPET } from "../aiPrompts";
 import { computeBlurStageParams, computeGaussianTap5 } from "../webglWallpaper";
 import type { PetPack, ReminderPayload, SignalRecord } from "../types";
 
@@ -528,5 +529,18 @@ describe("WebGL2 Zero-Moiré Separable Gaussian & Tiered Blur Schedule", () => {
     expect(computeBlurStageParams(-5).needBlur).toBe(false);
     expect(computeBlurStageParams(99).blurPx).toBe(24);
     expect(computeBlurStageParams(Number.NaN).blurPx).toBe(9);
+  });
+});
+
+describe("Global AGENTS.md Rule Snippet Lean & Trigger-First Contract", () => {
+  it("stays ultra-lean (<1200 chars), emphasizes triggers for AI-delegated short untimed tasks & vb notify, and routes rare commands to Skill", () => {
+    expect(AGENTS_RULE_SNIPPET.length).toBeLessThan(1200);
+    expect(AGENTS_RULE_SNIPPET).toContain("vb notify");
+    expect(AGENTS_RULE_SNIPPET).toContain("不限时 · 短期");
+    expect(AGENTS_RULE_SNIPPET).toContain("vetrobox` Skill");
+    expect(AGENTS_RULE_SNIPPET).toContain("什么时候必须执行");
+    // Must NOT bloat user's global AGENTS.md with full 45-agent table or giant CLI cheat sheet
+    expect(AGENTS_RULE_SNIPPET).not.toContain("全权限命令速查");
+    expect(AGENTS_RULE_SNIPPET).not.toContain("海外主流编码 Agent");
   });
 });

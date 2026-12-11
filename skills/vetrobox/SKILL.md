@@ -35,11 +35,13 @@ description: "Full-permission VetroBox local workbench CLI (`vetrobox` / `vb`) f
 
 1. **写前先查重，查询必带 `--json --compact`**：建单前先 `vb today --json --compact` 或 `vb list --search "<关键词>" --json --compact`，已有同类项直接 `vb edit` / `vb step add`。
 2. **绝不猜测用户是否办完**：想知道结果、单号或结论，直接 `vb show <id> --json` 读 `completion_note`。
-3. **长任务跑完或卡在需要用户拍板时，立刻发 `vb notify`（非阻塞）**：
-   ```bash
-   vb --agent <规范slug> notify "<说清结果和需要用户做什么>" --title "<简短标题>" --level warn --json
-   ```
-   普通完成 `--level info`，待确认 `--level warn`，报错阻塞 `--level critical`。`vb notify` 只弹内存气泡、瞬间返回，发完立刻继续或结束当前轮。
+3. **两大主动触发时机（分清「派活写任务库」与「叫人发 `vb notify`」）**：
+   - **给用户派了需要本人离开聊天框去办的现实动作 → 主动 `vb add` 写进任务库**（如注册账号、实名认证、开沙箱/申请 API Key、付款、办证件、手工验收、回填配置等，不要只口头列清单）：先 `vb today --json --compact` 查重，顺手带上 `--step`/`--link`/`--snippet`。没有硬截止、一次可做完的小事默认落 **不限时 · 短期**（`vb add` 不传 `--due` 默认即 `untimed + short`，也可显式 `--kind untimed --effort short`）；跨多天或等外部审核用 `--effort long`；有硬 DDL 才传 `--due` 进待办。
+   - **长任务跑完（>1 分钟）或中途卡在需要用户立刻拍板/确认/验证码 → 立刻发非阻塞 `vb notify`**（纯内存气泡，不写任务库，发完立刻继续或结束当前轮）：
+     ```bash
+     vb --agent <规范slug> notify "<说清结果和需要用户做什么>" --title "<简短标题>" --level warn --json
+     ```
+     普通完成 `--level info`，待确认 `--level warn`，报错阻塞 `--level critical`。
 4. **制作或修改桌宠角色包全走 `vb pack` 闭环**：先读 `references/pack-authoring.md`，再走 `vb pack init` → 准备素材与 `phrases.json` → `vb pack validate --strict --json` 直到 `ok: true` → `vb pack install --activate --json` 热加载生效。
 5. **子工作台调用前先读实时帮助**：`vb mod list --json` 与 `vb mod <id> help --json`。
 
