@@ -42,6 +42,7 @@ import {
   DEFAULT_PRISM_PACK,
   DEFAULT_SETTINGS,
 } from "./demoSeed";
+import { createSeedRegistryManifest } from "./packPreviewUrl";
 
 declare global {
   interface Window {
@@ -1196,68 +1197,14 @@ export const api = {
         registryUrl: registryUrl?.trim() || null,
       });
     }
+    const seeded = createSeedRegistryManifest(new Set());
     return {
-      schema_version: 2,
+      ...seeded,
       registry_name: "WhiteBox 社区扩展形象包（预览）",
-      license_notice: "社区角色包采用 CC BY-NC-SA 4.0 协议独立分发，与 MIT 主程序隔离。",
-      packs: [
-        {
-          id: "dafeiyu",
-          name: "大肥鱼",
-          subtitle: "DeepSeek · 深海鲸鱼娘",
-          version: "2.0.0",
-          license: "CC BY-NC-SA 4.0",
-          credit: "原设 ZipZipPipe（胖次狐）",
-          size_mb: 29.81,
-          sha256: "",
-          download_url: "https://github.com/whiteboxlab/vetrobox-packs/releases/download/v2.0.0/dafeiyu-v2.0.0.zip",
-          preview_url: "/local-packs/dafeiyu/bg_v6.webp",
-          tags: ["2k-wallpaper", "5-states"],
-          installed: false,
-        },
-        {
-          id: "hajimi",
-          name: "哈基米",
-          subtitle: "Gemini · 四角星猫耳",
-          version: "2.0.0",
-          license: "CC BY-NC-SA 4.0",
-          credit: "原设 ZipZipPipe（胖次狐）",
-          size_mb: 33.17,
-          sha256: "",
-          download_url: "https://github.com/whiteboxlab/vetrobox-packs/releases/download/v2.0.0/hajimi-v2.0.0.zip",
-          preview_url: "/local-packs/hajimi/bg_v6.webp",
-          tags: ["2k-wallpaper", "5-states"],
-          installed: false,
-        },
-        {
-          id: "daxiaojie",
-          name: "大小姐",
-          subtitle: "Claude · 橘发星芒学者",
-          version: "2.0.0",
-          license: "CC BY-NC-SA 4.0",
-          credit: "原设 ZipZipPipe（胖次狐）",
-          size_mb: 29.82,
-          sha256: "",
-          download_url: "https://github.com/whiteboxlab/vetrobox-packs/releases/download/v2.0.0/daxiaojie-v2.0.0.zip",
-          preview_url: "/local-packs/daxiaojie/bg_v6.webp",
-          tags: ["2k-wallpaper", "5-states"],
-          installed: false,
-        },
-        {
-          id: "xiaobailong",
-          name: "小白龙",
-          subtitle: "GPT · 银发紫晶白龙娘",
-          version: "2.0.0",
-          license: "CC BY-NC-SA 4.0",
-          credit: "原设 ZipZipPipe（胖次狐）",
-          size_mb: 29.64,
-          sha256: "",
-          download_url: "https://github.com/whiteboxlab/vetrobox-packs/releases/download/v2.0.0/xiaobailong-v2.0.0.zip",
-          preview_url: "/local-packs/xiaobailong/bg_v6.webp",
-          tags: ["2k-wallpaper", "5-states"],
-          installed: false,
-        },
-      ],
+      packs: seeded.packs.map((p) => ({
+        ...p,
+        preview_url: `/local-packs/${p.id}/bg_v6.webp`,
+      })),
     };
   },
 

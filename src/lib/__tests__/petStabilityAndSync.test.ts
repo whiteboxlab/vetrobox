@@ -12,12 +12,16 @@ import {
   DISMISS_BACKOFF_SCHEDULE_MS,
   PetNotificationArbiter,
 } from "../petArbiter";
+import { api } from "../api";
 import {
   createCoalescedSyncRunner,
   createLatestWinsGate,
+  createSettingsSyncGuard,
+  hasPetPackChanged,
   isAppSettingsPayload,
   resolveActivePackSafely,
   resolveReminderMood,
+  shouldMeasureGlassRegions,
 } from "../petPackSync";
 import {
   buildLivePreviewBubble,
@@ -677,5 +681,160 @@ describe("First-Launch Welcome Onboarding Gate & AI Summary", () => {
     const seeded = createSeedRegistryManifest(new Set(["hajimi"]));
     expect(seeded.packs.find((p) => p.id === "hajimi")?.installed).toBe(true);
     expect(seeded.packs.find((p) => p.id === "dafeiyu")?.installed).toBe(false);
+  });
+
+  it("browser preview fetchPackRegistry shares single source of truth with DEFAULT_OFFICIAL_REGISTRY_MANIFEST", async () => {
+    const preview = await api.fetchPackRegistry();
+    expect(preview.packs).toHaveLength(DEFAULT_OFFICIAL_REGISTRY_MANIFEST.packs.length);
+    for (let i = 0; i < DEFAULT_OFFICIAL_REGISTRY_MANIFEST.packs.length; i++) {
+      const seed = DEFAULT_OFFICIAL_REGISTRY_MANIFEST.packs[i];
+      const p = preview.packs[i];
+      expect(p.id).toBe(seed.id);
+      expect(p.version).toBe(seed.version);
+      expect(p.sha256).toBe(seed.sha256);
+      expect(p.download_url).toBe(seed.download_url);
+      expect(p.size_mb).toBe(seed.size_mb);
+      expect(p.preview_url).toBe(`/local-packs/${seed.id}/bg_v6.webp`);
+    }
+  });
+});
+
+describe("Hot-Reload Pack Diff, Settings Sync Guard & Pre-Show Glass Measurement Gate", () => {
+  it("hasPetPackChanged detects same-id manifest hot-updates across states, event_moods, avatar, and phrases", () => {
+    const clone: PetPack = structuredClone(PACK_XBL);
+    expect(hasPetPackChanged(PACK_XBL, clone)).toBe(false);
+
+    // Adding a new custom state while id & idle chibiVideoUrl stay unchanged MUST trigger re-render
+    const withCheer: PetPack = {
+      ...structuredClone(PACK_XBL),
+      states: {
+        ...structuredClone(PACK_XBL.states!),
+        cheer: { key: "cheer", label: "庆祝", imageUrl: "http://vetropack.localhost/xiaobailong/cheer.png", fallback: "idle" },
+      },
+    };
+    expect(hasPetPackChanged(PACK_XBL, withCheer)).toBe(true);
+
+    // Updating a single state's media URL or label
+    const updatedRemind = structuredClone(PACK_XBL);
+    updatedRemind.states!.remind.videoUrl = "http://vetropack.localhost/xiaobailong/remind_v2.webm";
+    expect(hasPetPackChanged(PACK_XBL, updatedRemind)).toBe(true);
+
+    // Updating avatar, name, event_moods, or phrase_count
+    expect(hasPetPackChanged(PACK_XBL, { ...clone, avatarUrl: "http://vetropack.localhost/xiaobailong/avatar_v2.png" })).toBe(true);
+    expect(hasPetPackChanged(PACK_XBL, { ...clone, name: "小白龙 v2" })).toBe(true);
+    expect(hasPetPackChanged(PACK_XBL, { ...clone, event_moods: { all_clear_celebrate: "cheer" } })).toBe(true);
+    expect(hasPetPackChanged(PACK_XBL, { ...clone, phrase_count: 82 })).toBe(true);
+  });
+
+  it("SettingsSyncGuard blocks stale refresh() from reverting newly installed active_pack_id even after fast write settles", () => {
+    const guard = createSettingsSyncGuard();
+    const initial = { ...DEFAULT_SETTINGS, active_pack_id: "default-prism", glass_blur: 9 };
+
+    // 1) Slow packs-changed refresh() starts BEFORE user activates newly installed "dafeiyu"
+    const slowRefreshStartEpoch = guard.epoch();
+
+    // 2) User installs & switches to "dafeiyu" immediately
+    guard.markLocalPatch({ active_pack_id: "dafeiyu", active_bg_id: "v4", pure_mode: false }, false);
+    const localAfterPatch = {
+      ...initial,
+      active_pack_id: "dafeiyu",
+      active_bg_id: "v4",
+      pure_mode: false,
+    };
+    const writeEp = guard.beginWrite();
+
+    // 3) Slow refresh arrives mid-write with stale "default-prism" -> MUST keep "dafeiyu"
+    const mergedMid = guard.mergeBootstrapSettings(
+      localAfterPatch,
+      { ...initial, active_pack_id: "default-prism", rollover_hour: 4 },
+      slowRefreshStartEpoch,
+    );
+    expect(mergedMid.active_pack_id).toBe("dafeiyu");
+    expect(mergedMid.active_bg_id).toBe("v4");
+    expect(mergedMid.rollover_hour).toBe(4); // unrelated remote fields still merge!
+
+    // 4) Fast write finishes BEFORE an even slower refresh (started at epoch 0) arrives -> STILL protected!
+    guard.endWrite(writeEp);
+    expect(guard.hasPendingLocalWrites()).toBe(false);
+    const mergedLate = guard.mergeBootstrapSettings(
+      localAfterPatch,
+      { ...initial, active_pack_id: "default-prism" },
+      slowRefreshStartEpoch,
+    );
+    expect(mergedLate.active_pack_id).toBe("dafeiyu");
+
+    // 5) Fresh refresh started AFTER write accepts remote CLI pack change ("hajimi")
+    const freshEpoch = guard.epoch();
+    const mergedRemoteCli = guard.mergeBootstrapSettings(
+      localAfterPatch,
+      { ...localAfterPatch, active_pack_id: "hajimi" },
+      freshEpoch,
+    );
+    expect(mergedRemoteCli.active_pack_id).toBe("hajimi");
+  });
+
+  it("SettingsSyncGuard preserves debounced slider blur while absorbing concurrent remote pack switch", () => {
+    const guard = createSettingsSyncGuard();
+    const base = { ...DEFAULT_SETTINGS, active_pack_id: "dafeiyu", glass_blur: 9 };
+
+    // User drags blur slider to 18 (180ms debounced, not yet sent to Rust)
+    const beforeSlider = guard.epoch();
+    guard.markLocalPatch({ glass_blur: 18 }, true);
+    const localWithSlider = { ...base, glass_blur: 18 };
+    expect(guard.hasPendingLocalWrites()).toBe(true);
+
+    // Concurrent CLI `vb pack use hajimi` triggers settings-changed & refresh with old glass_blur: 9
+    const afterEvent = guard.mergeSettingsEvent(localWithSlider, {
+      ...base,
+      active_pack_id: "hajimi",
+      glass_blur: 9,
+    });
+    expect(afterEvent.glass_blur).toBe(18);
+    expect(afterEvent.active_pack_id).toBe("hajimi");
+
+    const afterRefresh = guard.mergeBootstrapSettings(
+      afterEvent,
+      { ...base, active_pack_id: "hajimi", glass_blur: 9 },
+      beforeSlider,
+    );
+    expect(afterRefresh.glass_blur).toBe(18);
+    expect(afterRefresh.active_pack_id).toBe("hajimi");
+
+    // Once slider write completes, guard clears cleanly
+    const ep = guard.beginWrite();
+    guard.endWrite(ep);
+    expect(guard.hasPendingLocalWrites()).toBe(false);
+  });
+
+  it("shouldMeasureGlassRegions skips background work when hidden but allows pre-show paint before HWND maps", () => {
+    // Hidden in background -> skip (0 CPU)
+    expect(
+      shouldMeasureGlassRegions({
+        docHidden: true,
+        allowWhileHidden: false,
+        viewportW: 1380,
+        viewportH: 860,
+      }),
+    ).toBe(false);
+
+    // Rust emitted main-visible:true just before Win32 show() clears document.hidden -> allow pre-paint!
+    expect(
+      shouldMeasureGlassRegions({
+        docHidden: true,
+        allowWhileHidden: true,
+        viewportW: 1380,
+        viewportH: 860,
+      }),
+    ).toBe(true);
+
+    // Zero viewport (minimized / unlaid out) -> always skip to avoid bogus empty rects
+    expect(
+      shouldMeasureGlassRegions({
+        docHidden: false,
+        allowWhileHidden: true,
+        viewportW: 0,
+        viewportH: 0,
+      }),
+    ).toBe(false);
   });
 });

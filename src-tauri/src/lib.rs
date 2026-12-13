@@ -10,7 +10,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::window::Color;
@@ -21,6 +21,129 @@ use vetrobox_core::time_util::{logical_date_for_ms, now_ms};
 use vetrobox_core::*;
 
 const MAX_MISSED_NOTICES: usize = 10;
+const PET_POS_DEBOUNCE_MS: u64 = 350;
+const MIN_VALID_PET_COORD: i32 = -10_000;
+
+fn is_valid_pet_coord(x: i32, y: i32) -> bool {
+    x >= MIN_VALID_PET_COORD && y >= MIN_VALID_PET_COORD
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum PetPosWorkerAction {
+    Wait(Duration),
+    Flush((i32, i32)),
+    Stop,
+}
+
+/// Coalesces high-frequency 60–144Hz Windows `WindowEvent::Moved` events into a single
+/// debounced SQLite write (zero SQLite lock contention while dragging) while guaranteeing
+/// immediate flush on drop / expand / hide / quit.
+#[derive(Debug, Default)]
+struct PetPositionTracker {
+    pending: Option<(i32, i32)>,
+    last_persisted: Option<(i32, i32)>,
+    last_moved_at: Option<Instant>,
+    worker_running: bool,
+}
+
+impl PetPositionTracker {
+    fn with_initial(x: i32, y: i32) -> Self {
+        let initial = if is_valid_pet_coord(x, y) && !(x == -1 && y == -1) {
+            Some((x, y))
+        } else {
+            None
+        };
+        Self {
+            pending: None,
+            last_persisted: initial,
+            last_moved_at: None,
+            worker_running: false,
+        }
+    }
+
+    /// Record a window move in memory only. Returns `true` iff the caller should spawn the
+    /// single-flight debounce worker thread.
+    fn record_move(&mut self, x: i32, y: i32, now: Instant) -> bool {
+        if !is_valid_pet_coord(x, y) {
+            return false;
+        }
+        let pos = (x, y);
+        if self.pending == Some(pos) || (self.pending.is_none() && self.last_persisted == Some(pos))
+        {
+            return false;
+        }
+        self.pending = Some(pos);
+        self.last_moved_at = Some(now);
+        if !self.worker_running {
+            self.worker_running = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn next_worker_action(&mut self, now: Instant, debounce: Duration) -> PetPosWorkerAction {
+        let Some(pos) = self.pending else {
+            self.worker_running = false;
+            return PetPosWorkerAction::Stop;
+        };
+        if self.last_persisted == Some(pos) {
+            self.pending = None;
+            self.worker_running = false;
+            return PetPosWorkerAction::Stop;
+        }
+        let elapsed = self
+            .last_moved_at
+            .map(|t| now.saturating_duration_since(t))
+            .unwrap_or(debounce);
+        if elapsed < debounce {
+            return PetPosWorkerAction::Wait(debounce - elapsed);
+        }
+        PetPosWorkerAction::Flush(pos)
+    }
+
+    fn complete_worker_flush(&mut self, flushed: (i32, i32), ok: bool) -> bool {
+        if ok {
+            self.last_persisted = Some(flushed);
+            if self.pending == Some(flushed) {
+                self.pending = None;
+            }
+        } else if self.pending == Some(flushed) {
+            // Avoid infinite hot-retry loop on persistent IO error; next move/save will retry.
+            self.pending = None;
+        }
+        if self.pending.is_some() {
+            true
+        } else {
+            self.worker_running = false;
+            false
+        }
+    }
+
+    /// Immediately claim the latest valid coordinate for synchronous flush (e.g. drag end,
+    /// expand to main, hide to tray, or quit). Clears `pending` so the debounce worker won't
+    /// issue a duplicate SQLite write.
+    fn take_immediate_flush(&mut self, observed: Option<(i32, i32)>) -> Option<(i32, i32)> {
+        let candidate = observed
+            .filter(|&(x, y)| is_valid_pet_coord(x, y))
+            .or(self.pending)?;
+        if self.last_persisted == Some(candidate) {
+            if self.pending == Some(candidate) {
+                self.pending = None;
+            }
+            return None;
+        }
+        self.pending = None;
+        Some(candidate)
+    }
+
+    fn mark_persisted(&mut self, pos: (i32, i32)) {
+        self.last_persisted = Some(pos);
+        if self.pending == Some(pos) {
+            self.pending = None;
+        }
+    }
+}
 
 /// Push an ephemeral `vb notify` into the tray in-memory ring buffer, evicting oldest entries
 /// strictly above `cap` and returning the resulting queue length.
@@ -49,16 +172,71 @@ struct AppState {
     /// Gates frontend cold-start reveal (`reveal_main_if_allowed`) so `--minimized` /
     /// `start_minimized_to_pet` startups NEVER flash open the main window on cached first-frame paint.
     allow_initial_reveal: AtomicBool,
+    /// Debounced in-memory tracker preventing 60–144Hz SQLite write storms during pet drags.
+    pet_pos: Arc<Mutex<PetPositionTracker>>,
 }
 
-/// Map resolved UI theme (`"obsidian"` | `"daylight"`) to the exact Win32 HWND + WebView2
+#[cfg(target_os = "windows")]
+fn system_prefers_light_theme() -> bool {
+    const HKEY_CURRENT_USER: isize = -2147483647; // 0x8000_0001
+    const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegGetValueW(
+            hkey: isize,
+            subkey: *const u16,
+            value: *const u16,
+            flags: u32,
+            pdw_type: *mut u32,
+            pv_data: *mut u8,
+            pcb_data: *mut u32,
+        ) -> i32;
+    }
+    let subkey: Vec<u16> =
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\0"
+            .encode_utf16()
+            .collect();
+    let val_name: Vec<u16> = "AppsUseLightTheme\0".encode_utf16().collect();
+    let mut data: u32 = 0;
+    let mut size: u32 = std::mem::size_of::<u32>() as u32;
+    // SAFETY: All pointers are valid, null-terminated UTF-16 / properly sized u32 out buffer.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            val_name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&mut data as *mut u32).cast::<u8>(),
+            &mut size,
+        )
+    };
+    status == 0 && data != 0
+}
+
+#[cfg(not(target_os = "windows"))]
+fn system_prefers_light_theme() -> bool {
+    false
+}
+
+/// Map UI theme (`"obsidian"` | `"daylight"` | `"system"`) to the exact Win32 HWND + WebView2
 /// `DefaultBackgroundColor` and Windows DWM dark/light frame mode so hiding/showing the main
 /// window NEVER flashes white (in dark mode) or black (in light mode).
-fn theme_to_window_style(theme: &str) -> (Color, Theme) {
+fn theme_to_window_style_with_system(theme: &str, system_is_light: bool) -> (Color, Theme) {
     match theme.trim().to_ascii_lowercase().as_str() {
         "daylight" | "light" => (Color(244, 244, 246, 255), Theme::Light), // #f4f4f6
+        "system" if system_is_light => (Color(244, 244, 246, 255), Theme::Light),
         _ => (Color(11, 12, 14, 255), Theme::Dark),                         // #0b0c0e
     }
+}
+
+fn theme_to_window_style(theme: &str) -> (Color, Theme) {
+    let sys_light = if theme.trim().eq_ignore_ascii_case("system") {
+        system_prefers_light_theme()
+    } else {
+        false
+    };
+    theme_to_window_style_with_system(theme, sys_light)
 }
 
 fn apply_main_window_theme(win: &tauri::WebviewWindow, theme: &str) {
@@ -732,7 +910,7 @@ fn update_settings(app: AppHandle, state: State<'_, AppState>, mut settings: App
     }
     let saved = s.update_settings(settings).map_err(err_str)?;
     drop(s);
-    if saved.theme == "obsidian" || saved.theme == "daylight" {
+    if matches!(saved.theme.as_str(), "obsidian" | "daylight" | "system") {
         if let Some(mw) = app.get_webview_window("main") {
             apply_main_window_theme(&mw, &saved.theme);
         }
@@ -1452,18 +1630,79 @@ fn open_external_safe(target: String) -> std::result::Result<(), String> {
     Ok(())
 }
 
-fn persist_pet_outer_position(pet_win: &tauri::WebviewWindow, store: &Arc<Mutex<Store>>) {
-    let Ok(pos) = pet_win.outer_position() else { return };
-    if pos.x < -10000 || pos.y < -10000 {
-        return;
+fn write_pet_coords_to_store(store: &Arc<Mutex<Store>>, x: i32, y: i32) -> bool {
+    if !is_valid_pet_coord(x, y) {
+        return false;
     }
     if let Ok(mut s) = store.lock() {
         if let Ok(mut cfg) = s.get_settings() {
-            if cfg.pet_x != pos.x || cfg.pet_y != pos.y {
-                cfg.pet_x = pos.x;
-                cfg.pet_y = pos.y;
-                let _ = s.update_settings(cfg);
+            if cfg.pet_x != x || cfg.pet_y != y {
+                cfg.pet_x = x;
+                cfg.pet_y = y;
+                return s.update_settings(cfg).is_ok();
             }
+            return true;
+        }
+    }
+    false
+}
+
+fn schedule_pet_position_save(
+    tracker: &Arc<Mutex<PetPositionTracker>>,
+    store: &Arc<Mutex<Store>>,
+    x: i32,
+    y: i32,
+) {
+    let should_spawn = tracker
+        .lock()
+        .map(|mut t| t.record_move(x, y, Instant::now()))
+        .unwrap_or(false);
+    if !should_spawn {
+        return;
+    }
+    let tracker_bg = tracker.clone();
+    let store_bg = store.clone();
+    let debounce = Duration::from_millis(PET_POS_DEBOUNCE_MS);
+    std::thread::spawn(move || loop {
+        let action = match tracker_bg.lock() {
+            Ok(mut t) => t.next_worker_action(Instant::now(), debounce),
+            Err(_) => return,
+        };
+        match action {
+            PetPosWorkerAction::Wait(wait) => std::thread::sleep(wait),
+            PetPosWorkerAction::Stop => return,
+            PetPosWorkerAction::Flush((fx, fy)) => {
+                let ok = write_pet_coords_to_store(&store_bg, fx, fy);
+                let keep_going = tracker_bg
+                    .lock()
+                    .map(|mut t| t.complete_worker_flush((fx, fy), ok))
+                    .unwrap_or(false);
+                if !keep_going {
+                    return;
+                }
+            }
+        }
+    });
+}
+
+fn persist_pet_outer_position(
+    pet_win: &tauri::WebviewWindow,
+    tracker: &Arc<Mutex<PetPositionTracker>>,
+    store: &Arc<Mutex<Store>>,
+) {
+    let observed = pet_win
+        .outer_position()
+        .ok()
+        .map(|pos| (pos.x, pos.y))
+        .filter(|&(x, y)| is_valid_pet_coord(x, y));
+    let target = tracker
+        .lock()
+        .ok()
+        .and_then(|mut t| t.take_immediate_flush(observed));
+    let Some((tx, ty)) = target else { return };
+    if write_pet_coords_to_store(store, tx, ty) {
+        if let Ok(mut t) = tracker.lock() {
+            t.mark_persisted((tx, ty));
         }
     }
 }
@@ -1528,7 +1767,7 @@ fn expand_from_pet(
     let _ = main_win.emit("vetrobox://main-visible", true);
     if let Some(pet_win) = app.get_webview_window("pet") {
         if pet_win.is_visible().unwrap_or(false) {
-            persist_pet_outer_position(&pet_win, &state.store);
+            persist_pet_outer_position(&pet_win, &state.pet_pos, &state.store);
         }
         let _ = pet_win.hide();
         let _ = pet_win.emit("vetrobox://pet-visible", false);
@@ -1576,7 +1815,7 @@ fn collapse_to_pet(app: AppHandle, state: State<'_, AppState>) -> std::result::R
 #[tauri::command]
 fn save_pet_position(app: AppHandle, state: State<'_, AppState>) -> std::result::Result<(), String> {
     if let Some(pet_win) = app.get_webview_window("pet") {
-        persist_pet_outer_position(&pet_win, &state.store);
+        persist_pet_outer_position(&pet_win, &state.pet_pos, &state.store);
     }
     Ok(())
 }
@@ -1586,7 +1825,7 @@ fn save_pet_position(app: AppHandle, state: State<'_, AppState>) -> std::result:
 fn hide_to_tray(app: AppHandle, state: State<'_, AppState>) -> std::result::Result<(), String> {
     if let Some(pet_win) = app.get_webview_window("pet") {
         if pet_win.is_visible().unwrap_or(false) {
-            persist_pet_outer_position(&pet_win, &state.store);
+            persist_pet_outer_position(&pet_win, &state.pet_pos, &state.store);
         }
         let _ = pet_win.hide();
         let _ = pet_win.emit("vetrobox://pet-visible", false);
@@ -1603,7 +1842,7 @@ fn hide_to_tray(app: AppHandle, state: State<'_, AppState>) -> std::result::Resu
 fn quit_app(app: AppHandle, state: State<'_, AppState>) -> std::result::Result<(), String> {
     if let Some(pet_win) = app.get_webview_window("pet") {
         if pet_win.is_visible().unwrap_or(false) {
-            persist_pet_outer_position(&pet_win, &state.store);
+            persist_pet_outer_position(&pet_win, &state.pet_pos, &state.store);
         }
     }
     remove_ipc_endpoint(&state.data_dir);
@@ -1817,6 +2056,10 @@ pub fn run() {
             data_dir: data_dir.clone(),
             missed_notices,
             allow_initial_reveal: AtomicBool::new(allow_initial_reveal),
+            pet_pos: Arc::new(Mutex::new(PetPositionTracker::with_initial(
+                init_settings.pet_x,
+                init_settings.pet_y,
+            ))),
         })
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -1844,6 +2087,11 @@ pub fn run() {
                     }
                     "quit" => {
                         if let Some(st) = app.try_state::<AppState>() {
+                            if let Some(pet_win) = app.get_webview_window("pet") {
+                                if pet_win.is_visible().unwrap_or(false) {
+                                    persist_pet_outer_position(&pet_win, &st.pet_pos, &st.store);
+                                }
+                            }
                             remove_ipc_endpoint(&st.data_dir);
                         }
                         app.exit(0);
@@ -1931,17 +2179,9 @@ pub fn run() {
                 }
             } else if win.label() == "pet" {
                 if let tauri::WindowEvent::Moved(pos) = ev {
-                    if win.is_visible().unwrap_or(false) && pos.x >= -10000 && pos.y >= -10000 {
+                    if win.is_visible().unwrap_or(false) && is_valid_pet_coord(pos.x, pos.y) {
                         if let Some(st) = win.app_handle().try_state::<AppState>() {
-                            if let Ok(mut s) = st.store.lock() {
-                                if let Ok(mut cfg) = s.get_settings() {
-                                    if cfg.pet_x != pos.x || cfg.pet_y != pos.y {
-                                        cfg.pet_x = pos.x;
-                                        cfg.pet_y = pos.y;
-                                        let _ = s.update_settings(cfg);
-                                    }
-                                }
-                            }
+                            schedule_pet_position_save(&st.pet_pos, &st.store, pos.x, pos.y);
                         }
                     }
                 }
@@ -2108,26 +2348,121 @@ mod tests {
 
     #[test]
     fn window_theme_style_eliminates_white_flash_defaults() {
-        let (dark_bg, dark_theme) = theme_to_window_style("obsidian");
+        let (dark_bg, dark_theme) = theme_to_window_style_with_system("obsidian", true);
         assert_eq!(dark_bg, Color(11, 12, 14, 255));
         assert_eq!(dark_theme, Theme::Dark);
 
-        let (light_bg, light_theme) = theme_to_window_style("daylight");
+        let (light_bg, light_theme) = theme_to_window_style_with_system("daylight", false);
         assert_eq!(light_bg, Color(244, 244, 246, 255));
         assert_eq!(light_theme, Theme::Light);
 
-        let (light_alias_bg, light_alias_theme) = theme_to_window_style(" LIGHT ");
+        let (light_alias_bg, light_alias_theme) =
+            theme_to_window_style_with_system(" LIGHT ", false);
         assert_eq!(light_alias_bg, Color(244, 244, 246, 255));
         assert_eq!(light_alias_theme, Theme::Light);
 
-        // Unknown / system before frontend matchMedia sync safely defaults to dark obsidian (never white!)
-        let (sys_bg, sys_theme) = theme_to_window_style("system");
-        assert_eq!(sys_bg, Color(11, 12, 14, 255));
-        assert_eq!(sys_theme, Theme::Dark);
+        // "system" MUST follow OS light/dark preference at cold start (never flash black on light OS or white on dark OS)
+        let (sys_dark_bg, sys_dark_theme) = theme_to_window_style_with_system("system", false);
+        assert_eq!(sys_dark_bg, Color(11, 12, 14, 255));
+        assert_eq!(sys_dark_theme, Theme::Dark);
 
-        let (empty_bg, empty_theme) = theme_to_window_style("");
+        let (sys_light_bg, sys_light_theme) = theme_to_window_style_with_system("system", true);
+        assert_eq!(sys_light_bg, Color(244, 244, 246, 255));
+        assert_eq!(sys_light_theme, Theme::Light);
+
+        let (empty_bg, empty_theme) = theme_to_window_style_with_system("", true);
         assert_eq!(empty_bg, Color(11, 12, 14, 255));
         assert_eq!(empty_theme, Theme::Dark);
+
+        // Smoke-check live OS query (must never panic and always return valid style)
+        let (_live_bg, _live_theme) = theme_to_window_style("system");
+    }
+
+    #[test]
+    fn pet_position_tracker_coalesces_144hz_drag_into_single_write_and_blocks_minimized_coords() {
+        let debounce = Duration::from_millis(PET_POS_DEBOUNCE_MS);
+        let t0 = Instant::now();
+        let mut tracker = PetPositionTracker::with_initial(1200, 600);
+
+        // 1) 150 rapid 144Hz move events spawn at most ONE worker and never trigger premature flush
+        let mut spawn_count = 0usize;
+        for i in 1..=150 {
+            let now = t0 + Duration::from_millis(i * 7);
+            if tracker.record_move(1200 + i as i32, 600 - (i as i32 / 2), now) {
+                spawn_count += 1;
+            }
+        }
+        assert_eq!(spawn_count, 1, "144Hz drag must spawn strictly 1 single-flight debounce worker");
+
+        // Win32 minimized bogus coords (-32000, -32000) MUST be ignored
+        assert!(!tracker.record_move(-32000, -32000, t0 + Duration::from_millis(1060)));
+
+        // Still inside debounce window -> Wait, zero writes
+        let act_mid = tracker.next_worker_action(t0 + Duration::from_millis(1200), debounce);
+        assert!(matches!(act_mid, PetPosWorkerAction::Wait(_)));
+
+        // After 350ms idle -> exactly 1 Flush carrying the final dragged coordinate
+        let act_flush = tracker.next_worker_action(t0 + Duration::from_millis(1500), debounce);
+        assert_eq!(act_flush, PetPosWorkerAction::Flush((1350, 525)));
+        assert!(!tracker.complete_worker_flush((1350, 525), true));
+        assert_eq!(
+            tracker.next_worker_action(t0 + Duration::from_millis(2000), debounce),
+            PetPosWorkerAction::Stop
+        );
+
+        // 2) Drag + immediate release flush (save_pet_position / expand_from_pet) cancels duplicate debounce write
+        assert!(tracker.record_move(-1280, 420, t0 + Duration::from_millis(2100))); // valid negative secondary monitor!
+        let imm = tracker.take_immediate_flush(Some((-1280, 420)));
+        assert_eq!(imm, Some((-1280, 420)));
+        tracker.mark_persisted((-1280, 420));
+        assert_eq!(
+            tracker.next_worker_action(t0 + Duration::from_millis(3000), debounce),
+            PetPosWorkerAction::Stop
+        );
+        // Repeating immediate flush at same coord is a 0-write no-op
+        assert_eq!(tracker.take_immediate_flush(Some((-1280, 420))), None);
+
+        // 3) If a new drag arrives while flush is in-flight, worker continues and never drops final coordinate
+        assert!(tracker.record_move(900, 400, t0 + Duration::from_millis(3100)));
+        assert_eq!(
+            tracker.next_worker_action(t0 + Duration::from_millis(3500), debounce),
+            PetPosWorkerAction::Flush((900, 400))
+        );
+        // New move happens while (900, 400) is writing to SQLite
+        assert!(!tracker.record_move(912, 408, t0 + Duration::from_millis(3510)));
+        assert!(
+            tracker.complete_worker_flush((900, 400), true),
+            "must keep worker running to flush coordinate recorded mid-write"
+        );
+        assert_eq!(
+            tracker.next_worker_action(t0 + Duration::from_millis(3900), debounce),
+            PetPosWorkerAction::Flush((912, 408))
+        );
+        assert!(!tracker.complete_worker_flush((912, 408), true));
+    }
+
+    #[test]
+    fn pet_position_end_to_end_persists_final_drag_to_real_sqlite_store() {
+        let tmp = std::env::temp_dir().join(format!("vetrobox-petpos-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let store = Arc::new(Mutex::new(Store::open_dir(&tmp).unwrap()));
+        let tracker = Arc::new(Mutex::new(PetPositionTracker::with_initial(-1, -1)));
+
+        // Simulate 100 rapid moves in <10ms
+        for i in 0..100 {
+            schedule_pet_position_save(&tracker, &store, 800 + i, 500 + i);
+        }
+        // Immediately during drag, SQLite still holds untouched (-1, -1) -> zero mid-drag lock contention
+        let mid_cfg = store.lock().unwrap().get_settings().unwrap();
+        assert_eq!((mid_cfg.pet_x, mid_cfg.pet_y), (-1, -1));
+
+        // Wait slightly past debounce window (350ms) and verify exact final coordinate persisted
+        std::thread::sleep(Duration::from_millis(PET_POS_DEBOUNCE_MS + 180));
+        let final_cfg = store.lock().unwrap().get_settings().unwrap();
+        assert_eq!((final_cfg.pet_x, final_cfg.pet_y), (899, 599));
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

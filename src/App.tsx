@@ -3,7 +3,11 @@ import { api, isTauri } from "./lib/api";
 import { DEFAULT_PRISM_PACK, DEFAULT_SETTINGS } from "./lib/demoSeed";
 import { syncLiquidGlassFilters } from "./lib/liquidGlass";
 import { prefetchMediaBlobUrl } from "./lib/mediaCache";
-import { isAppSettingsPayload, resolveActivePackSafely } from "./lib/petPackSync";
+import {
+  createSettingsSyncGuard,
+  isAppSettingsPayload,
+  resolveActivePackSafely,
+} from "./lib/petPackSync";
 import { shouldShowWelcomeOnboarding } from "./lib/onboardingLogic";
 import type {
   ActionPlaybook,
@@ -242,6 +246,7 @@ export default function App() {
   const lastLocalMutationAtRef = useRef(0);
   const bootLoadedRef = useRef(false);
   const settingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
+  const settingsGuardRef = useRef(createSettingsSyncGuard());
   const activePackRef = useRef<PetPack>(DEFAULT_PRISM_PACK);
   const bootItemsRef = useRef<BootstrapPayload["items"]>([]);
   const bootModulesRef = useRef<BootstrapPayload["modules"]>([]);
@@ -277,11 +282,19 @@ export default function App() {
       return;
     }
     refreshInflightRef.current = true;
+    const fetchStartEpoch = settingsGuardRef.current.epoch();
     try {
       const data = await api.getBootstrap();
+      const mergedSettings = bootLoadedRef.current
+        ? settingsGuardRef.current.mergeBootstrapSettings(
+            settingsRef.current,
+            data.settings,
+            fetchStartEpoch,
+          )
+        : data.settings;
       bootLoadedRef.current = true;
-      settingsRef.current = data.settings;
-      setBoot(data);
+      settingsRef.current = mergedSettings;
+      setBoot({ ...data, settings: mergedSettings });
       if (Array.isArray(data.missed_notices) && data.missed_notices.length > 0) {
         setMissedNotices(data.missed_notices);
       }
@@ -456,7 +469,9 @@ export default function App() {
       register(
         await listen("vetrobox://settings-changed", (ev) => {
           if (isAppSettingsPayload(ev.payload)) {
-            const incoming = ev.payload;
+            const incoming = bootLoadedRef.current
+              ? settingsGuardRef.current.mergeSettingsEvent(settingsRef.current, ev.payload)
+              : ev.payload;
             bootLoadedRef.current = true;
             settingsRef.current = incoming;
             setBoot((prev) => (prev ? { ...prev, settings: incoming } : prev));
@@ -760,24 +775,33 @@ export default function App() {
   }, [effectiveTheme, effectiveGlassBlur, settings.bg_opacity]);
 
   const patchSettings = useCallback(
-    (patch: Partial<AppSettings>, immediate = false) => {
+    (patch: Partial<AppSettings>, immediate = false): Promise<void> => {
       // Never write DEFAULT_SETTINGS ("default-prism") to SQLite before initial bootstrap arrives
       if (!bootLoadedRef.current) {
-        void api
+        settingsGuardRef.current.markLocalPatch(patch, false);
+        const writeEpoch = settingsGuardRef.current.beginWrite();
+        return api
           .getBootstrap()
           .then((b) => {
             bootLoadedRef.current = true;
             const merged: AppSettings = { ...b.settings, ...patch };
             settingsRef.current = merged;
             setBoot({ ...b, settings: merged });
-            return api.updateSettings(merged);
+            return api.updateSettings(merged).then(() => undefined);
           })
           .catch((err) => {
             pushToast("error", `保存设置失败：${String(err)}`);
             void refresh();
+          })
+          .finally(() => {
+            settingsGuardRef.current.endWrite(writeEpoch);
           });
-        return;
       }
+
+      const isSliderOnly =
+        !immediate &&
+        Object.keys(patch).every((k) => k === "glass_blur" || k === "bg_opacity");
+      settingsGuardRef.current.markLocalPatch(patch, isSliderOnly);
 
       const next: AppSettings = { ...settingsRef.current, ...patch };
       settingsRef.current = next;
@@ -789,26 +813,26 @@ export default function App() {
       }
 
       const persist = async () => {
+        const writeEpoch = settingsGuardRef.current.beginWrite();
         const latest = settingsRef.current;
         try {
           await api.updateSettings(latest);
+          settingsGuardRef.current.endWrite(writeEpoch);
         } catch (err) {
+          settingsGuardRef.current.endWrite(writeEpoch);
           pushToast("error", `保存设置失败：${String(err)}`);
           void refresh();
         }
       };
 
-      const isSliderOnly =
-        !immediate &&
-        Object.keys(patch).every((k) => k === "glass_blur" || k === "bg_opacity");
       if (isSliderOnly) {
         settingsSaveTimerRef.current = window.setTimeout(() => {
           settingsSaveTimerRef.current = null;
           void persist();
         }, 180);
-      } else {
-        void persist();
+        return Promise.resolve();
       }
+      return persist();
     },
     [pushToast, refresh],
   );
@@ -1257,7 +1281,7 @@ export default function App() {
         // fallback to refresh
       }
       const pk = nextPacks.find((p) => p.id === installedId);
-      patchSettings(
+      await patchSettings(
         {
           active_pack_id: installedId,
           active_bg_id: pk?.backgrounds[0]?.id ?? null,
@@ -1799,6 +1823,7 @@ export default function App() {
           pureMode={resolvedPureMode}
           showcaseMode={showcaseMode}
           playVideo={allowBgVideoPlay}
+          windowVisible={mainVisible}
           theme={effectiveTheme}
           glassBlurPx={effectiveGlassBlur}
           expectingMedia={Boolean(activeBgUrl || activeBgVideoUrl)}

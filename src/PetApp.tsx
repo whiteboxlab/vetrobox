@@ -6,6 +6,7 @@ import { formatOverdueAgo, getCharacterVoice } from "./lib/petDialogue";
 import {
   createCoalescedSyncRunner,
   createLatestWinsGate,
+  hasPetPackChanged,
   resolveActivePackSafely,
   resolveReminderMood,
 } from "./lib/petPackSync";
@@ -85,15 +86,16 @@ export default function PetApp() {
   const packRef = useRef<PetPack>(DEFAULT_PRISM_PACK);
   packRef.current = pack;
   const packPhrasesRef = useRef<PhraseEntry[]>([]);
+  const phrasesDirtyRef = useRef(false);
   const phraseGateRef = useRef(createLatestWinsGate());
   const syncGateRef = useRef(createLatestWinsGate());
   const petStateRef = useRef<PetSyncState | null>(null);
   const previewSignalsRef = useRef<SignalRecord[]>([]);
 
-  useEffect(() => {
+  const refreshPackPhrases = useCallback((packId: string) => {
     const seq = phraseGateRef.current.begin();
     reminderApi
-      .listPetPhrases(pack.id, null)
+      .listPetPhrases(packId, null)
       .then((res) => {
         if (phraseGateRef.current.isLatest(seq)) {
           packPhrasesRef.current = res.phrases;
@@ -102,7 +104,11 @@ export default function PetApp() {
       .catch(() => {
         // Keep last valid phrase list on transient IPC error instead of wiping voice
       });
-  }, [pack.id]);
+  }, []);
+
+  useEffect(() => {
+    refreshPackPhrases(pack.id);
+  }, [pack.id, refreshPackPhrases]);
 
   const bubbleStateRef = useRef<PetBubbleState | null>(null);
   bubbleStateRef.current = bubble;
@@ -511,16 +517,25 @@ export default function PetApp() {
       if (!syncGateRef.current.isLatest(seq)) return;
 
       petStateRef.current = petState;
+      const prevPack = packRef.current;
       const active = resolveActivePackSafely(
         packs,
         petState.settings.active_pack_id,
-        packRef.current,
+        prevPack,
       );
-      if (active.id !== packRef.current.id || active.chibiVideoUrl !== packRef.current.chibiVideoUrl) {
-        packRef.current = active;
+      const packChanged = hasPetPackChanged(prevPack, active);
+      const packIdChanged = active.id !== prevPack.id;
+      packRef.current = active;
+      if (packChanged) {
         setPack(active);
-      } else {
-        packRef.current = active;
+      }
+      if (phrasesDirtyRef.current) {
+        phrasesDirtyRef.current = false;
+        // When pack.id changed, the [pack.id] effect refreshes phrases once; only fetch directly
+        // when the SAME pack's phrases/manifest were hot-updated in Phrase Studio or via `vb pack install`.
+        if (!packIdChanged) {
+          refreshPackPhrases(active.id);
+        }
       }
 
       document.documentElement.dataset.theme = resolveEffectivePetTheme(petState.settings.theme);
@@ -678,11 +693,13 @@ export default function PetApp() {
       // the pet is already switched to the new character before `collapse_to_pet` maps the window.
       register(
         await listen("vetrobox://settings-changed", () => {
+          phrasesDirtyRef.current = true;
           void syncPack();
         }),
       );
       register(
         await listen("vetrobox://packs-changed", () => {
+          phrasesDirtyRef.current = true;
           void syncPack();
         }),
       );

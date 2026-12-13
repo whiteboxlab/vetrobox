@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef } from "react";
 import { acquireMediaBlobUrl, releaseMediaBlobUrl } from "../lib/mediaCache";
+import { shouldMeasureGlassRegions } from "../lib/petPackSync";
 import { WebGLWallpaperRenderer, type GlassRect } from "../lib/webglWallpaper";
 
 interface WallpaperStageProps {
@@ -9,6 +10,7 @@ interface WallpaperStageProps {
   pureMode: boolean;
   showcaseMode?: boolean;
   playVideo: boolean;
+  windowVisible?: boolean;
   theme: "obsidian" | "daylight";
   glassBlurPx: number;
   expectingMedia?: boolean;
@@ -127,6 +129,7 @@ export const WallpaperStage = memo(function WallpaperStage({
   pureMode,
   showcaseMode = false,
   playVideo,
+  windowVisible = true,
   theme,
   glassBlurPx,
   expectingMedia = false,
@@ -366,9 +369,18 @@ export const WallpaperStage = memo(function WallpaperStage({
     let measureRaf: number | null = null;
     const radiusCache = new WeakMap<HTMLElement, number>();
 
-    const measureRegions = (forcePaint = false) => {
+    const measureRegions = (forcePaint = false, allowWhileHidden = false) => {
       measureRaf = null;
-      if (document.hidden) return;
+      if (
+        !shouldMeasureGlassRegions({
+          docHidden: document.hidden,
+          allowWhileHidden,
+          viewportW: window.innerWidth,
+          viewportH: window.innerHeight,
+        })
+      ) {
+        return;
+      }
       const nodes = document.querySelectorAll<HTMLElement>("[data-glass-region]");
       const next: GlassRect[] = [];
       for (let i = 0; i < nodes.length; i++) {
@@ -416,7 +428,7 @@ export const WallpaperStage = memo(function WallpaperStage({
       }
     };
 
-    measureNowRef.current = () => measureRegions(true);
+    measureNowRef.current = () => measureRegions(true, true);
 
     const queueMeasure = () => {
       if (document.hidden || measureRaf !== null) return;
@@ -479,6 +491,15 @@ export const WallpaperStage = memo(function WallpaperStage({
   useEffect(() => {
     requestPaint();
   }, [objectPosition, pureMode, showcaseMode, theme, glassBlurPx]);
+
+  // Pre-measure & pre-paint into the preserved WebGL2 framebuffer as soon as Rust signals
+  // `vetrobox://main-visible: true` (even a frame before Win32 maps HWND / clears `document.hidden`),
+  // covering BOTH animated video and static/pure-mode wallpapers!
+  useEffect(() => {
+    if (windowVisible) {
+      measureNowRef.current();
+    }
+  }, [windowVisible]);
 
   // Preload static wallpaper image (decoded off-main-thread before paint; never flashes over live video!)
   useEffect(() => {

@@ -8,6 +8,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
 use vetrobox_core::pack::{
     install_pack_from_path_with_expected_id, remove_installed_pack,
     validate_pack_id as core_validate_pack_id,
@@ -87,52 +91,105 @@ pub fn list_cached_preview_ids(data_dir: &Path) -> Vec<String> {
     ids
 }
 
-fn run_curl_fetch_bytes(
+fn run_curl_fetch_bytes_cancellable(
     url: &str,
     connect_timeout_secs: u64,
     max_time_secs: u64,
     max_bytes: usize,
+    compressed: bool,
+    cancel: Option<&AtomicBool>,
 ) -> std::result::Result<Vec<u8>, String> {
+    if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+        return Err("已取消".to_string());
+    }
     let safe_url = validate_remote_url(url)?;
     let curl_bin = if cfg!(target_os = "windows") {
         "curl.exe"
     } else {
         "curl"
     };
+    let tmp_out = std::env::temp_dir().join(format!("vetrobox-curl-out-{}.tmp", uuid::Uuid::now_v7()));
+    let tmp_err = std::env::temp_dir().join(format!("vetrobox-curl-err-{}.tmp", uuid::Uuid::now_v7()));
+    let out_file = std::fs::File::create(&tmp_out).map_err(|e| e.to_string())?;
+    let err_file = std::fs::File::create(&tmp_err).map_err(|e| e.to_string())?;
+
     let mut cmd = std::process::Command::new(curl_bin);
+    cmd.args(["-fsSL", "--noproxy", "127.0.0.1,localhost"]);
+    if compressed {
+        cmd.arg("--compressed");
+    }
     cmd.args([
-        "-fsSL",
         "--connect-timeout",
         &connect_timeout_secs.to_string(),
         "--max-time",
         &max_time_secs.to_string(),
         &safe_url,
-    ]);
+    ])
+    .stdout(Stdio::from(out_file))
+    .stderr(Stdio::from(err_file));
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    let out = cmd
-        .output()
-        .map_err(|e| format!("无法调用系统下载器 ({curl_bin})：{e}"))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp_out);
+            let _ = std::fs::remove_file(&tmp_err);
+            return Err(format!("无法调用系统下载器 ({curl_bin})：{e}"));
+        }
+    };
+
+    let status = loop {
+        if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_file(&tmp_out);
+            let _ = std::fs::remove_file(&tmp_err);
+            return Err("竞速已有更快源完成，已终止慢速请求".to_string());
+        }
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = std::fs::remove_file(&tmp_out);
+                let _ = std::fs::remove_file(&tmp_err);
+                return Err(format!("等待下载器退出失败：{e}"));
+            }
+        }
+    };
+
+    let err_txt = std::fs::read_to_string(&tmp_err).unwrap_or_default();
+    let _ = std::fs::remove_file(&tmp_err);
+
+    if !status.success() {
+        let _ = std::fs::remove_file(&tmp_out);
+        let stderr = err_txt.trim().to_string();
         return Err(if stderr.is_empty() {
-            format!("下载失败（退出码 {:?}）", out.status.code())
+            format!("下载失败（退出码 {:?}）", status.code())
         } else {
             format!("下载失败：{stderr}")
         });
     }
-    if out.stdout.len() > max_bytes {
+
+    let len = std::fs::metadata(&tmp_out).map(|m| m.len()).unwrap_or(0);
+    if len > max_bytes as u64 {
+        let _ = std::fs::remove_file(&tmp_out);
         return Err("下载内容体积超过安全上限".to_string());
     }
-    Ok(out.stdout)
+    let bytes = std::fs::read(&tmp_out).map_err(|e| e.to_string());
+    let _ = std::fs::remove_file(&tmp_out);
+    bytes
 }
 
 /// Races multiple mirror URLs in parallel for a single preview thumbnail and atomically persists
-/// the first verified image payload to `cache_dir/<pack_id>.webp`.
+/// the first verified image payload to `cache_dir/<pack_id>.webp`, immediately cancelling slower
+/// losing `curl` subprocesses once a valid image wins.
 pub fn download_preview_to_cache_race(
     pack_id: &str,
     candidates: &[String],
@@ -152,13 +209,23 @@ pub fn download_preview_to_cache_race(
     }
     std::fs::create_dir_all(cache_dir).map_err(|e| e.to_string())?;
 
+    let cancel = Arc::new(AtomicBool::new(false));
     let (tx, rx) = std::sync::mpsc::channel::<std::result::Result<Vec<u8>, String>>();
     let total = candidates.len();
     for url in candidates {
         let tx = tx.clone();
         let url = url.clone();
+        let cancel_bg = cancel.clone();
         std::thread::spawn(move || {
-            let res = run_curl_fetch_bytes(&url, 6, 12, MAX_PREVIEW_IMAGE_BYTES).and_then(|bytes| {
+            let res = run_curl_fetch_bytes_cancellable(
+                &url,
+                6,
+                12,
+                MAX_PREVIEW_IMAGE_BYTES,
+                false,
+                Some(&cancel_bg),
+            )
+            .and_then(|bytes| {
                 if is_valid_image_bytes(&bytes) {
                     Ok(bytes)
                 } else {
@@ -174,6 +241,7 @@ pub fn download_preview_to_cache_race(
     for _ in 0..total {
         match rx.recv() {
             Ok(Ok(bytes)) => {
+                cancel.store(true, Ordering::Release);
                 let tmp = cache_dir.join(format!(".{pack_id}-{}.tmp", uuid::Uuid::now_v7()));
                 std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
                 if let Err(e) = std::fs::rename(&tmp, &final_path) {
@@ -194,6 +262,7 @@ pub fn download_preview_to_cache_race(
             Err(_) => break,
         }
     }
+    cancel.store(true, Ordering::Release);
     Err(last_err)
 }
 
@@ -307,6 +376,8 @@ fn run_curl_download(
     let mut cmd = std::process::Command::new(curl_bin);
     cmd.args([
         "-fsSL",
+        "--noproxy",
+        "127.0.0.1,localhost",
         "--max-time",
         &timeout_secs.to_string(),
         "--connect-timeout",
@@ -353,44 +424,17 @@ fn run_curl_fetch_text(
     url: &str,
     connect_timeout_secs: u64,
     max_time_secs: u64,
+    cancel: Option<&AtomicBool>,
 ) -> std::result::Result<String, String> {
-    let safe_url = validate_remote_url(url)?;
-    let curl_bin = if cfg!(target_os = "windows") {
-        "curl.exe"
-    } else {
-        "curl"
-    };
-    let mut cmd = std::process::Command::new(curl_bin);
-    cmd.args([
-        "-fsSL",
-        "--compressed",
-        "--connect-timeout",
-        &connect_timeout_secs.to_string(),
-        "--max-time",
-        &max_time_secs.to_string(),
-        &safe_url,
-    ]);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    let out = cmd
-        .output()
-        .map_err(|e| format!("无法调用系统下载器 ({curl_bin})：{e}"))?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        return Err(if stderr.is_empty() {
-            format!("下载失败（退出码 {:?}）", out.status.code())
-        } else {
-            format!("下载失败：{stderr}")
-        });
-    }
-    if out.stdout.len() > MAX_REGISTRY_JSON_BYTES {
-        return Err("扩展包清单体积超过安全上限（2 MB）".to_string());
-    }
-    String::from_utf8(out.stdout).map_err(|e| format!("扩展包清单编码无效：{e}"))
+    let bytes = run_curl_fetch_bytes_cancellable(
+        url,
+        connect_timeout_secs,
+        max_time_secs,
+        MAX_REGISTRY_JSON_BYTES,
+        true,
+        cancel,
+    )?;
+    String::from_utf8(bytes).map_err(|e| format!("扩展包清单编码无效：{e}"))
 }
 
 fn parse_registry_manifest(
@@ -413,19 +457,22 @@ pub fn fetch_registry_from_candidates(
         return Err("下载地址格式无效".to_string());
     }
     if candidates.len() == 1 {
-        let raw = run_curl_fetch_text(&candidates[0], 10, 18)?;
+        let raw = run_curl_fetch_text(&candidates[0], 10, 18, None)?;
         return parse_registry_manifest(&raw, packs_root);
     }
 
-    // Parallel multi-CDN race: the first endpoint returning a valid manifest JSON wins immediately.
+    // Parallel multi-CDN race: the first endpoint returning a valid manifest JSON wins immediately,
+    // and slower losing `curl` processes are killed promptly via the shared cancellation flag.
+    let cancel = Arc::new(AtomicBool::new(false));
     let (tx, rx) = std::sync::mpsc::channel::<std::result::Result<RegistryManifest, String>>();
     let total = candidates.len();
     for url in candidates {
         let tx = tx.clone();
         let url = url.clone();
         let packs_dir = packs_root.to_path_buf();
+        let cancel_bg = cancel.clone();
         std::thread::spawn(move || {
-            let res = run_curl_fetch_text(&url, 6, 12)
+            let res = run_curl_fetch_text(&url, 6, 12, Some(&cancel_bg))
                 .and_then(|raw| parse_registry_manifest(&raw, &packs_dir));
             let _ = tx.send(res);
         });
@@ -435,11 +482,15 @@ pub fn fetch_registry_from_candidates(
     let mut last_err = "扩展包清单拉取失败".to_string();
     for _ in 0..total {
         match rx.recv() {
-            Ok(Ok(manifest)) => return Ok(manifest),
+            Ok(Ok(manifest)) => {
+                cancel.store(true, Ordering::Release);
+                return Ok(manifest);
+            }
             Ok(Err(e)) => last_err = e,
             Err(_) => break,
         }
     }
+    cancel.store(true, Ordering::Release);
     Err(last_err)
 }
 
@@ -876,5 +927,42 @@ mod tests {
         let _ = h_ok.join();
         drop(h_slow);
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cancellable_curl_kills_stalled_loser_promptly() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _srv = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut buf = [0u8; 256];
+                let _ = s.read(&mut buf);
+                std::thread::sleep(Duration::from_secs(8));
+            }
+        });
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_trigger = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(180));
+            cancel_trigger.store(true, Ordering::Release);
+        });
+
+        let t0 = std::time::Instant::now();
+        let res = run_curl_fetch_bytes_cancellable(
+            &format!("http://{addr}/slow.webp"),
+            6,
+            10,
+            MAX_PREVIEW_IMAGE_BYTES,
+            false,
+            Some(&cancel),
+        );
+        let elapsed = t0.elapsed();
+        assert!(res.is_err(), "cancelled stalled curl must return Err");
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "cancelled stalled curl must terminate promptly instead of waiting 8-10s, took {:?}",
+            elapsed
+        );
     }
 }
