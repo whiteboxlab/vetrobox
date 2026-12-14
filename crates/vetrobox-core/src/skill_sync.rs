@@ -738,6 +738,7 @@ pub fn build_module_spec(as_json: bool) -> String {
     "url": "http://127.0.0.1:3841",
     "health_url": "http://127.0.0.1:3841/health",
     "transparent": true,
+    "launch": { "program": ".venv/Scripts/pythonw.exe", "args": ["-m", "my_tool"], "cwd": ".", "auto_start": true },
     "start_hint": "pnpm dev"
   },
   "permissions": { "signals": true, "pulse": true, "items_write": true, "pet_bubble": true },
@@ -759,18 +760,8 @@ pub fn build_module_spec(as_json: bool) -> String {
 
 ## 4. Transparent Glass Bridge (for `local_app` / `bundle`)
 - Remove `X-Frame-Options: DENY` and return `Content-Security-Policy: frame-ancestors 'self' http://tauri.localhost http://127.0.0.1:1420`.
-- Set `html, body { background: transparent; }` and paste 8 lines in your entry script:
-```js
-window.addEventListener("message", (e) => {
-  if (e.data?.type === "vb:theme") {
-    document.documentElement.dataset.theme = e.data.theme;
-    Object.entries(e.data.tokens || {}).forEach(([k, v]) =>
-      document.documentElement.style.setProperty(k, String(v))
-    );
-  }
-});
-window.parent.postMessage({ type: "vb:ready", v: 1 }, "*");
-```
+- Add `<meta name="color-scheme" content="light dark">` and set `document.documentElement.style.colorScheme = theme === "obsidian" ? "dark" : "light"` (required by Chromium/WebView2 so cross-origin iframes stay transparent instead of painting an opaque white canvas!).
+- Set `html, body { background: transparent; }` and listen for `vb:theme` + post `{ type: "vb:ready", v: 1 }` to `window.parent`.
 "#
     .to_string()
 }

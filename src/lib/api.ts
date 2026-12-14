@@ -1737,4 +1737,35 @@ export const api = {
       checked_at: Date.now(),
     };
   },
+
+  async ensureModuleRunning(moduleId: string): Promise<import("./types").ModuleLaunchResult> {
+    if (isTauri()) {
+      return tauriInvoke<import("./types").ModuleLaunchResult>("ensure_module_running", { moduleId });
+    }
+    const probe = await this.probeModuleHealth(moduleId);
+    return {
+      module_id: moduleId,
+      reachable: probe.reachable,
+      managed: false,
+      started_now: false,
+      pid: null,
+      probe,
+      error: "浏览器预览态不支持拉起本机进程",
+      log_tail: null,
+    };
+  },
+
+  async restartModuleService(moduleId: string): Promise<import("./types").ModuleLaunchResult> {
+    if (isTauri()) {
+      return tauriInvoke<import("./types").ModuleLaunchResult>("restart_module_service", { moduleId });
+    }
+    return this.ensureModuleRunning(moduleId);
+  },
+
+  async stopModuleService(moduleId: string): Promise<boolean> {
+    if (isTauri()) {
+      return tauriInvoke<boolean>("stop_module_service", { moduleId });
+    }
+    return false;
+  },
 };

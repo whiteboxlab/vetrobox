@@ -197,6 +197,7 @@ impl Store {
                     transparent: true,
                     start_hint: None,
                     mode: Some("auto".to_string()),
+                    launch: None,
                 }),
                 webhook: None,
                 permissions: ModulePermissions {

@@ -249,6 +249,26 @@ export interface ModulePulseConfig {
   label?: string | null;
 }
 
+export interface ModuleLaunchConfig {
+  program: string;
+  args?: string[];
+  cwd?: string | null;
+  env?: Record<string, string>;
+  auto_start?: boolean;
+  ready_timeout_ms?: number | null;
+}
+
+export interface ModuleLaunchResult {
+  module_id: string;
+  reachable: boolean;
+  managed: boolean;
+  started_now: boolean;
+  pid?: number | null;
+  probe: ModuleHealthProbe;
+  error?: string | null;
+  log_tail?: string | null;
+}
+
 export interface ModuleSurfaceConfig {
   type?: "bundle" | "local_app" | null;
   entry?: string | null;
@@ -257,6 +277,7 @@ export interface ModuleSurfaceConfig {
   transparent?: boolean;
   start_hint?: string | null;
   mode?: "bridged" | "framed" | "auto" | null;
+  launch?: ModuleLaunchConfig | null;
 }
 
 export interface ModulePermissions {

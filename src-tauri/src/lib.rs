@@ -1,5 +1,6 @@
 mod ai_integration;
 mod host_platform;
+mod module_launcher;
 mod pack_registry;
 
 use base64::Engine as _;
@@ -174,6 +175,8 @@ struct AppState {
     allow_initial_reveal: AtomicBool,
     /// Debounced in-memory tracker preventing 60–144Hz SQLite write storms during pet drags.
     pet_pos: Arc<Mutex<PetPositionTracker>>,
+    /// Zero-orphan lifecycle manager for local-linked `local_app` sub-workbench servers.
+    module_launcher: Arc<module_launcher::ModuleProcessManager>,
 }
 
 #[cfg(target_os = "windows")]
@@ -1140,6 +1143,9 @@ fn set_module_enabled(
         let all = s.list_modules(true).map_err(err_str)?;
         (rec, all)
     };
+    if !enabled {
+        state.module_launcher.stop_module(&module_id);
+    }
     if let Ok((mods, custom_dirs)) = load_modules_and_custom_dirs(&state.store) {
         let _ = skill_sync::sync_all_installed_clients_with_custom(&mods, None, &custom_dirs);
     }
@@ -1154,6 +1160,7 @@ fn remove_module(
     state: State<'_, AppState>,
     module_id: String,
 ) -> std::result::Result<(), String> {
+    state.module_launcher.stop_module(&module_id);
     let all_mods = {
         let mut s = state.store.lock().map_err(err_str)?;
         s.remove_module(&module_id).map_err(err_str)?;
@@ -1248,6 +1255,44 @@ async fn probe_module_health(
         .get_module(&module_id)
         .map_err(err_str)?;
     Ok(host_platform::probe_loopback_module(&rec).await)
+}
+
+#[tauri::command]
+async fn ensure_module_running(
+    state: State<'_, AppState>,
+    module_id: String,
+) -> std::result::Result<module_launcher::ModuleLaunchResult, String> {
+    let rec = state
+        .store
+        .lock()
+        .map_err(err_str)?
+        .get_module(&module_id)
+        .map_err(err_str)?;
+    let launcher = Arc::clone(&state.module_launcher);
+    Ok(launcher.ensure_running(&rec).await)
+}
+
+#[tauri::command]
+async fn restart_module_service(
+    state: State<'_, AppState>,
+    module_id: String,
+) -> std::result::Result<module_launcher::ModuleLaunchResult, String> {
+    let rec = state
+        .store
+        .lock()
+        .map_err(err_str)?
+        .get_module(&module_id)
+        .map_err(err_str)?;
+    let launcher = Arc::clone(&state.module_launcher);
+    Ok(launcher.restart_module(&rec).await)
+}
+
+#[tauri::command]
+fn stop_module_service(
+    state: State<'_, AppState>,
+    module_id: String,
+) -> std::result::Result<bool, String> {
+    Ok(state.module_launcher.stop_module(&module_id))
 }
 
 #[tauri::command]
@@ -1845,6 +1890,7 @@ fn quit_app(app: AppHandle, state: State<'_, AppState>) -> std::result::Result<(
             persist_pet_outer_position(&pet_win, &state.pet_pos, &state.store);
         }
     }
+    state.module_launcher.stop_all();
     remove_ipc_endpoint(&state.data_dir);
     app.exit(0);
     Ok(())
@@ -2060,6 +2106,7 @@ pub fn run() {
                 init_settings.pet_x,
                 init_settings.pet_y,
             ))),
+            module_launcher: Arc::new(module_launcher::ModuleProcessManager::new(data_dir.clone())),
         })
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -2092,6 +2139,7 @@ pub fn run() {
                                     persist_pet_outer_position(&pet_win, &st.pet_pos, &st.store);
                                 }
                             }
+                            st.module_launcher.stop_all();
                             remove_ipc_endpoint(&st.data_dir);
                         }
                         app.exit(0);
@@ -2109,6 +2157,9 @@ pub fn run() {
 
             spawn_ipc_server(handle.clone(), data_dir.clone(), shared_store.clone(), ipc_missed.clone());
             spawn_reminder_scheduler(handle.clone(), shared_store.clone(), ipc_missed.clone());
+            if let Some(st) = handle.try_state::<AppState>() {
+                st.module_launcher.prewarm_auto_start_modules(shared_store.clone());
+            }
 
             // For clean first-launch users, immediately start racing lightweight ~30KB WebP
             // previews into local preview-cache during WebView2 init (0 network traffic for existing users).
@@ -2175,6 +2226,9 @@ pub fn run() {
         .on_window_event(move |win, ev| {
             if win.label() == "main" {
                 if let tauri::WindowEvent::Destroyed = ev {
+                    if let Some(st) = win.app_handle().try_state::<AppState>() {
+                        st.module_launcher.stop_all();
+                    }
                     remove_ipc_endpoint(&cleanup_dir);
                 }
             } else if win.label() == "pet" {
@@ -2243,6 +2297,9 @@ pub fn run() {
             act_signal,
             send_test_signal,
             probe_module_health,
+            ensure_module_running,
+            restart_module_service,
+            stop_module_service,
             list_cached_previews,
             fetch_pack_registry,
             install_pack_from_url,

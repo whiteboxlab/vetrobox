@@ -26,6 +26,7 @@ fn scaffold_module(dir: &Path, id: &str, name: &str, kind: ModuleKind, url: Opti
                 transparent: true,
                 start_hint: Some("python -m http.server 3841".to_string()),
                 mode: Some("auto".to_string()),
+                launch: None,
             })
         }
         ModuleKind::Bundle => {
@@ -62,6 +63,7 @@ fn scaffold_module(dir: &Path, id: &str, name: &str, kind: ModuleKind, url: Opti
                 transparent: true,
                 start_hint: None,
                 mode: Some("bridged".to_string()),
+                launch: None,
             })
         }
     };

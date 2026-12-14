@@ -3,6 +3,7 @@ import {
   ExternalLink,
   Layers,
   Loader2,
+  Play,
   RefreshCw,
   Terminal,
   WifiOff,
@@ -167,11 +168,14 @@ export function SubWorkbenchStage({
   const [bridgeModes, setBridgeModes] = useState<Record<string, BridgeMode>>({});
   const [probes, setProbes] = useState<Record<string, ModuleHealthProbe>>({});
   const [probingId, setProbingId] = useState<string | null>(null);
+  const [launchingId, setLaunchingId] = useState<string | null>(null);
+  const [launchErrors, setLaunchErrors] = useState<Record<string, { error: string; logTail?: string | null }>>({});
   const [reloadNonce, setReloadNonce] = useState<Record<string, number>>({});
 
   const iframeMapRef = useRef<Map<string, HTMLIFrameElement>>(new Map());
   const lockedSrcRef = useRef<Map<string, string>>(new Map());
   const handshakeTimersRef = useRef<Map<string, number>>(new Map());
+  const autoLaunchTriedRef = useRef<Set<string>>(new Set());
   const modulesRef = useRef(modules);
   modulesRef.current = modules;
 
@@ -187,32 +191,113 @@ export function SubWorkbenchStage({
     setLruIds((prev) => updateLruPool(prev, activeModuleId, modules, MAX_KEEP_ALIVE));
   }, [activeModuleId, modules]);
 
-  // Run Rust-side loopback health probe whenever a local_app module becomes active
-  const runHealthProbe = useCallback(async (mod: ModuleRecord) => {
-    if (resolveSurfaceKind(mod) !== "local_app") return;
-    setProbingId(mod.id);
-    try {
-      const res = await api.probeModuleHealth(mod.id);
-      setProbes((prev) => ({ ...prev, [mod.id]: res }));
-    } catch (err) {
-      setProbes((prev) => ({
-        ...prev,
-        [mod.id]: {
-          module_id: mod.id,
-          reachable: false,
-          error: String(err),
-          checked_at: Date.now(),
-        },
-      }));
-    } finally {
-      setProbingId((cur) => (cur === mod.id ? null : cur));
-    }
+  const canAutoLaunch = useCallback((mod: ModuleRecord) => {
+    return (
+      resolveSurfaceKind(mod) === "local_app" &&
+      mod.source === "local_link" &&
+      Boolean(mod.manifest.surface?.launch?.program?.trim())
+    );
   }, []);
+
+  const runModuleLaunch = useCallback(
+    async (mod: ModuleRecord, restart = false) => {
+      if (!canAutoLaunch(mod)) return;
+      setLaunchingId(mod.id);
+      setLaunchErrors((prev) => {
+        if (!(mod.id in prev)) return prev;
+        const next = { ...prev };
+        delete next[mod.id];
+        return next;
+      });
+      try {
+        const res = restart
+          ? await api.restartModuleService(mod.id)
+          : await api.ensureModuleRunning(mod.id);
+        setProbes((prev) => ({ ...prev, [mod.id]: res.probe }));
+        if (res.reachable) {
+          if (restart || res.started_now) {
+            setReloadNonce((prev) => ({ ...prev, [mod.id]: (prev[mod.id] ?? 0) + 1 }));
+          }
+          if (res.started_now) {
+            onNotify(`已自动启动「${mod.manifest.name}」本地服务`);
+          }
+        } else if (res.error) {
+          setLaunchErrors((prev) => ({
+            ...prev,
+            [mod.id]: { error: res.error!, logTail: res.log_tail ?? null },
+          }));
+        }
+      } catch (err) {
+        const msg = String(err);
+        setLaunchErrors((prev) => ({ ...prev, [mod.id]: { error: msg } }));
+        setProbes((prev) => ({
+          ...prev,
+          [mod.id]: {
+            module_id: mod.id,
+            reachable: false,
+            error: msg,
+            checked_at: Date.now(),
+          },
+        }));
+      } finally {
+        setLaunchingId((cur) => (cur === mod.id ? null : cur));
+      }
+    },
+    [canAutoLaunch, onNotify],
+  );
+
+  // Run Rust-side loopback health probe whenever a local_app module becomes active;
+  // automatically launch local_link services declaring `surface.launch` with auto_start !== false.
+  const runHealthProbe = useCallback(
+    async (mod: ModuleRecord, allowAutoLaunch = true) => {
+      if (resolveSurfaceKind(mod) !== "local_app") return;
+      setProbingId(mod.id);
+      try {
+        const res = await api.probeModuleHealth(mod.id);
+        if (res.reachable) {
+          setProbes((prev) => ({ ...prev, [mod.id]: res }));
+          setLaunchErrors((prev) => {
+            if (!(mod.id in prev)) return prev;
+            const next = { ...prev };
+            delete next[mod.id];
+            return next;
+          });
+          return;
+        }
+        const autoEnabled = mod.manifest.surface?.launch?.auto_start !== false;
+        if (
+          allowAutoLaunch &&
+          canAutoLaunch(mod) &&
+          autoEnabled &&
+          !autoLaunchTriedRef.current.has(mod.id)
+        ) {
+          autoLaunchTriedRef.current.add(mod.id);
+          setProbingId((cur) => (cur === mod.id ? null : cur));
+          await runModuleLaunch(mod, false);
+          return;
+        }
+        setProbes((prev) => ({ ...prev, [mod.id]: res }));
+      } catch (err) {
+        setProbes((prev) => ({
+          ...prev,
+          [mod.id]: {
+            module_id: mod.id,
+            reachable: false,
+            error: String(err),
+            checked_at: Date.now(),
+          },
+        }));
+      } finally {
+        setProbingId((cur) => (cur === mod.id ? null : cur));
+      }
+    },
+    [canAutoLaunch, runModuleLaunch],
+  );
 
   useEffect(() => {
     if (!activeModule) return;
     if (resolveSurfaceKind(activeModule) === "local_app") {
-      void runHealthProbe(activeModule);
+      void runHealthProbe(activeModule, true);
     }
   }, [activeModule, runHealthProbe]);
 
@@ -400,13 +485,21 @@ export function SubWorkbenchStage({
   const activeSignals = activeModule
     ? signals.filter((s) => s.module_id === activeModule.id && isSignalVisibleInQueue(s))
     : [];
+  const isLocalLaunching =
+    isShowingStage && activeSurfaceKind === "local_app" && launchingId === activeModule?.id;
   const isLocalOffline =
     isShowingStage &&
+    !isLocalLaunching &&
     activeSurfaceKind === "local_app" &&
     activeProbe !== undefined &&
     !activeProbe.reachable;
   const isLocalProbing =
-    isShowingStage && activeSurfaceKind === "local_app" && activeProbe === undefined;
+    isShowingStage &&
+    !isLocalLaunching &&
+    activeSurfaceKind === "local_app" &&
+    activeProbe === undefined;
+  const activeSupportsLaunch = activeModule ? canAutoLaunch(activeModule) : false;
+  const activeLaunchErr = activeModule ? launchErrors[activeModule.id] : undefined;
 
   const startHint = activeModule
     ? buildModuleStartHint(activeModule.id, activeModule.manifest.surface?.start_hint)
@@ -529,6 +622,10 @@ export function SubWorkbenchStage({
                 src={src}
                 sandbox={sandboxAttr}
                 onLoad={() => handleIframeLoad(mod)}
+                style={{
+                  colorScheme: theme === "obsidian" ? "dark" : "light",
+                  backgroundColor: "transparent",
+                }}
                 className={
                   isFramed
                     ? "w-full flex-1 border border-[var(--hairline-strong)] rounded-[14px] bg-[var(--glass-drawer-surface)]"
@@ -540,11 +637,15 @@ export function SubWorkbenchStage({
         );
       })}
 
-      {/* Probing Spinner for local_app */}
-      {isLocalProbing && activeModule && (
+      {/* Probing / Auto-Starting Spinner for local_app */}
+      {(isLocalProbing || isLocalLaunching) && activeModule && (
         <div className="relative z-10 flex-1 flex flex-col items-center justify-center gap-2.5 text-[13px] text-[var(--text-muted)]">
           <Loader2 className="w-5 h-5 animate-spin text-[var(--text-secondary)]" />
-          <span>正在检查「{activeModule.manifest.name}」本地服务状态…</span>
+          <span>
+            {isLocalLaunching
+              ? `正在自动启动「${activeModule.manifest.name}」本地服务…`
+              : `正在检查「${activeModule.manifest.name}」本地服务状态…`}
+          </span>
         </div>
       )}
 
@@ -592,11 +693,26 @@ export function SubWorkbenchStage({
 
             {isLocalOffline && (
               <div className="flex items-center gap-2 shrink-0">
+                {activeSupportsLaunch && (
+                  <button
+                    type="button"
+                    disabled={launchingId === activeModule.id}
+                    onClick={() => void runModuleLaunch(activeModule, false)}
+                    className="h-8.5 px-3.5 rounded-xl text-[12px] font-semibold inline-flex items-center gap-1.5 bg-[var(--accent)] text-[var(--text-on-accent)] hover:opacity-90 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                  >
+                    <Play className="w-3.5 h-3.5" />
+                    一键启动服务
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={probingId === activeModule.id}
-                  onClick={() => void runHealthProbe(activeModule)}
-                  className="h-8.5 px-3.5 rounded-xl text-[12px] font-semibold inline-flex items-center gap-1.5 bg-[var(--accent)] text-[var(--text-on-accent)] hover:opacity-90 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                  onClick={() => void runHealthProbe(activeModule, false)}
+                  className={
+                    activeSupportsLaunch
+                      ? "h-8.5 px-3 rounded-xl text-[12px] font-medium inline-flex items-center gap-1.5 bg-[var(--glass-surface-soft)] border border-[var(--hairline-strong)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                      : "h-8.5 px-3.5 rounded-xl text-[12px] font-semibold inline-flex items-center gap-1.5 bg-[var(--accent)] text-[var(--text-on-accent)] hover:opacity-90 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                  }
                 >
                   <RefreshCw
                     className={`w-3.5 h-3.5 ${
@@ -619,13 +735,17 @@ export function SubWorkbenchStage({
             )}
           </div>
 
-          {/* Local Offline Launch Hint Card — strictly manual copy, NEVER silently executes external commands */}
+          {/* Local Offline Launch Card */}
           {isLocalOffline && (
             <div className="lg-card rounded-2xl p-4 flex flex-col gap-3">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--text-primary)]">
                   <Terminal className="w-4 h-4 text-[var(--warn)]" />
-                  <span>启动本地服务后，界面会自动嵌入这里</span>
+                  <span>
+                    {activeSupportsLaunch
+                      ? "本地服务未响应，可直接一键拉起"
+                      : "启动本地服务后，界面会自动嵌入这里"}
+                  </span>
                 </div>
                 {activeModule.manifest.surface?.url && (
                   <span className="text-[11.5px] font-mono text-[var(--text-muted)]">
@@ -633,9 +753,24 @@ export function SubWorkbenchStage({
                   </span>
                 )}
               </div>
-              <p className="m-0 text-[12px] text-[var(--text-muted)] leading-relaxed">
-                出于安全隔离，VetroBox 不会在后台替你静默执行外部脚本。复制下方命令到你的终端启动后，点右上角「重试连接」即可嵌入完整界面。
-              </p>
+              {activeLaunchErr ? (
+                <div className="rounded-xl px-3.5 py-2.5 bg-[var(--danger-soft)] border border-[var(--hairline)] flex flex-col gap-1.5">
+                  <div className="text-[12px] font-medium text-[var(--danger)]">
+                    自动启动失败：{activeLaunchErr.error}
+                  </div>
+                  {activeLaunchErr.logTail && (
+                    <pre className="m-0 text-[11px] font-mono text-[var(--text-secondary)] whitespace-pre-wrap break-all max-h-32 overflow-y-auto">
+                      {activeLaunchErr.logTail}
+                    </pre>
+                  )}
+                </div>
+              ) : (
+                <p className="m-0 text-[12px] text-[var(--text-muted)] leading-relaxed">
+                  {activeSupportsLaunch
+                    ? "该子工作台已声明本机启动配置（surface.launch），点击右上角「一键启动服务」即可由 VetroBox 托管拉起并在退出时自动清理；也可复制下方命令在终端手动调试。"
+                    : "该子工作台未声明自动启动配置。复制下方命令到你的终端启动后，点右上角「重试连接」即可嵌入完整界面。"}
+                </p>
+              )}
               <div className="lg-sub rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-3">
                 <code className="text-[12px] font-mono text-[var(--text-primary)] truncate select-text">
                   {startHint}

@@ -1092,6 +1092,25 @@ pub struct ModulePulseConfig {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ModuleLaunchConfig {
+    /// Executable path (relative to `module.json` directory when containing `/` or `\`, or program name on PATH).
+    pub program: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Optional working directory relative to `module.json` directory (defaults to `.`).
+    #[serde(default)]
+    pub cwd: Option<String>,
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, String>,
+    /// Whether VetroBox should automatically start this `local_app` service on launch / selection.
+    #[serde(default = "default_true")]
+    pub auto_start: bool,
+    /// Startup health-check timeout in milliseconds (clamped 1000..=30000, default 12000).
+    #[serde(default)]
+    pub ready_timeout_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ModuleSurfaceConfig {
     #[serde(rename = "type", default)]
     pub surface_type: String,
@@ -1107,6 +1126,8 @@ pub struct ModuleSurfaceConfig {
     pub start_hint: Option<String>,
     #[serde(default)]
     pub mode: Option<String>,
+    #[serde(default)]
+    pub launch: Option<ModuleLaunchConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1563,6 +1584,32 @@ pub fn validate_module_manifest(manifest: &ModuleManifest, source: ModuleSource)
             validate_loopback_url(url)?;
             if let Some(h) = surf.health_url.as_deref().filter(|s| !s.trim().is_empty()) {
                 validate_loopback_url(h)?;
+            }
+            if let Some(launch) = &surf.launch {
+                let prog = launch.program.trim();
+                if prog.is_empty()
+                    || prog.chars().count() > 260
+                    || prog.chars().any(|c| c.is_control() || matches!(c, '|' | '&' | ';' | '>' | '<'))
+                {
+                    return Err(VetroError::Validation(
+                        "surface.launch.program must be a clean executable path or command name".to_string(),
+                    ));
+                }
+                if prog.split(['/', '\\']).any(|seg| seg == "..") {
+                    return Err(VetroError::Validation(
+                        "surface.launch.program cannot traverse above the module directory with '..'".to_string(),
+                    ));
+                }
+                if let Some(cwd) = launch.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    if cwd != "." {
+                        validate_safe_rel_path(cwd)?;
+                    }
+                }
+                if launch.args.len() > 32 {
+                    return Err(VetroError::Validation(
+                        "surface.launch.args supports at most 32 arguments".to_string(),
+                    ));
+                }
             }
         }
         ModuleKind::Bundle => {
